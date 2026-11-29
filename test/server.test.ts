@@ -53,6 +53,12 @@ describe("the API", () => {
       ],
     );
     assert.ok(v.probes[MOCK_ACCOUNT].length > 10);
+    // The mock refuses what Cloudflare refuses (a tokens page under 5), so a malformed probe fails here, not as "No access".
+    const failing = (probes: { ok: boolean; source: string; message?: string }[]) => probes.filter((p) => !p.ok).map((p) => `${p.source}: ${p.message}`);
+    assert.deepEqual(failing(v.probes[MOCK_ACCOUNT]), []);
+    // An account that never turned R2 on can still be read: it has no buckets.
+    const other = await json("/api/accounts/verify", "POST", { token: MOCK_TOKEN_2, accountIds: [MOCK_ACCOUNT_2] });
+    assert.deepEqual(failing(other.probes[MOCK_ACCOUNT_2]), []);
     const bad = await json("/api/accounts/verify", "POST", { token: "nope" });
     assert.equal(bad.token.valid, false);
     const unseen = await call("/api/accounts", { method: "POST", body: JSON.stringify({ token: MOCK_TOKEN, accountIds: [MOCK_ACCOUNT_2] }) });

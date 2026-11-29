@@ -54,6 +54,7 @@ interface Probe {
   powers: string;
   path: (acc: string, zone: string | null) => string | null;
   graphql?: boolean;
+  absent?: RegExp[];
 }
 
 /**
@@ -83,6 +84,7 @@ const PROBES: Probe[] = (() => {
       permission,
       graphql: SOURCES[lead].graphql,
       path: SOURCES[lead].probe!,
+      absent: SOURCES[lead].absent,
       powers: titles.length ? `${titles.length} check${titles.length === 1 ? "" : "s"}, e.g. ${titles.slice(0, 2).join("; ")}` : "Inventory and the Value page",
     });
   }
@@ -116,6 +118,8 @@ export async function probePermissions(token: string, accountId: string): Promis
         const err = e as ApiError;
         // 404 on optional features (e.g. no Workers subdomain) still means the token could ask.
         if (err.status === 404) return { ...base, ok: true };
+        // So does a feature the account hasn't turned on (R2), which a scan reads as having none.
+        if (p.absent?.some((re) => re.test(err.message))) return { ...base, ok: true };
         return { ...base, ok: false, status: err.status, message: err.message };
       }
     }),

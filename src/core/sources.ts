@@ -13,6 +13,8 @@ export interface Source {
   graphql?: boolean;
   /** Not a Cloudflare API read (DNS-over-HTTPS, live probes): never a permission problem. */
   external?: boolean;
+  /** Error messages that mean the feature isn't set up on the account, not that the token can't read it. */
+  absent?: RegExp[];
 }
 
 const zone = (path: string) => (_a: string, z: string | null) => z && `/zones/${z}/${path}`;
@@ -24,7 +26,7 @@ const DEFS = {
   account: { label: "Account settings", permission: "Account · Account Settings · Read", probe: account("members?per_page=5") },
   members: { label: "Account members", permission: "Account · Account Settings · Read" },
   auditLogs: { label: "Audit logs", permission: "Account · Account Settings · Read", probe: account("audit_logs?per_page=1") },
-  accountTokens: { label: "Account API tokens", permission: "Account · Account API Tokens · Read", probe: account("tokens?per_page=1") },
+  accountTokens: { label: "Account API tokens", permission: "Account · Account API Tokens · Read", probe: account("tokens?per_page=5") },
   subscriptions: { label: "Subscriptions", permission: "Account · Billing · Read", probe: account("subscriptions") },
   securityCenter: {
     label: "Security Center insights",
@@ -62,7 +64,8 @@ const DEFS = {
   workerSettings: { label: "Worker settings", permission: "Account · Workers Scripts · Read" },
   workerDomains: { label: "Worker custom domains", permission: "Account · Workers Scripts · Read" },
   pages: { label: "Pages projects", permission: "Account · Cloudflare Pages · Read", probe: account("pages/projects") },
-  r2: { label: "R2", permission: "Account · Workers R2 Storage · Read", probe: account("r2/buckets") },
+  // An account that never enabled R2 answers 403 "Please enable R2" (error 10042): it has no buckets.
+  r2: { label: "R2", permission: "Account · Workers R2 Storage · Read", probe: account("r2/buckets"), absent: [/enable R2/i] },
   accountRulesets: { label: "Account rulesets", permission: "Account · Account Rulesets · Read", probe: account("rulesets") },
   accountIpRules: {
     label: "Account IP access rules",

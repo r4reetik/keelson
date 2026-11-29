@@ -8,6 +8,7 @@ import { deepDns } from "./deep-dns.ts";
 import { probeTakeovers, takeoverCandidates } from "./probe.ts";
 import { accessLogins, dnsLookups, trafficTotals, zoneAnalytics } from "./analytics.ts";
 import { isHostRecord, unquote } from "./dns-util.ts";
+import { SOURCES } from "./sources.ts";
 import { isoSeconds, DAY_MS } from "../shared/time.ts";
 import type * as CF from "./cf-types.ts";
 import type { Api, CollectOptions, Inventory, ProgressEvent, ZoneInventory } from "./types.ts";
@@ -75,7 +76,7 @@ export async function collectInventory(
     workers: cf.get<Api[]>("workers", accountPath("workers/scripts")),
     workerDomains: cf.list<CF.WorkerDomain>("workerDomains", accountPath("workers/domains")),
     pages: cf.list<CF.PagesProject>("pages", accountPath("pages/projects"), { perPage: 10, max: 500 }),
-    r2Buckets: cf.listCursor<Api>("r2", accountPath("r2/buckets"), { key: "buckets", absent: [/enable R2/i] }),
+    r2Buckets: cf.listCursor<Api>("r2", accountPath("r2/buckets"), { key: "buckets", absent: SOURCES.r2.absent }),
     subscriptions: cf.get<Api[]>("subscriptions", accountPath("subscriptions")),
     audit: cf.list<CF.AuditEntry>("auditLogs", accountPath(`audit_logs?since=${isoSeconds(now - 7 * DAY_MS)}&direction=desc`), { perPage: 1000, max: 20_000 }),
     devices: cf.list("devices", accountPath("devices"), { max: 200 }),

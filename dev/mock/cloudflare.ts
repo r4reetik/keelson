@@ -528,6 +528,13 @@ export function installMockCloudflare(o: MockOptions = {}): () => void {
     const zone = /^\/zones\/([^/]+)/.exec(path)?.[1];
     const denied = (acc && !visible.some((a) => a.id === acc)) || (zone && !visible.some((a) => a.zone === zone));
     if (denied || o.deny?.some((re) => re.test(path))) return json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 403);
+    // Parameters Cloudflare refuses, so a probe that sends them fails in tests rather than as "No access".
+    const perPage = url.searchParams.get("per_page");
+    if (/\/accounts\/[0-9a-f]{32}\/tokens$/.test(path) && perPage !== null && !(Number(perPage) >= 5 && Number(perPage) <= 50))
+      return json({ success: false, errors: [{ code: 1001, message: "per_page must be between 5 and 50" }] }, 400);
+    // The second company never turned R2 on: Cloudflare answers every R2 request with this until it is.
+    if (acc === MOCK_ACCOUNT_2 && /^\/accounts\/[0-9a-f]{32}\/r2\//.test(path))
+      return json({ success: false, errors: [{ code: 10042, message: "Please enable R2 through the Cloudflare Dashboard." }] }, 403);
     const route = routes.find(([re]) => re.test(path));
     if (!route) return json({ success: false, errors: [{ message: `No mock for ${path}` }] }, 404);
     const body = route[1](url, init) as { __status?: number };
