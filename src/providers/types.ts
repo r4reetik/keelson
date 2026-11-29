@@ -7,7 +7,7 @@ import type { Evaluation } from "../core/engine.ts";
 import type { EngineOptions, ProgressEvent } from "../core/types.ts";
 import type { ImageBacklog } from "../core/images.ts";
 import type { CheckMeta } from "../core/checks/define.ts";
-import type { Coverage, LinkKey, PermissionProbe, ScanSnapshot, TokenInfo } from "../shared/api.ts";
+import type { Coverage, LinkKey, MachineIdentity, PermissionProbe, ScanSnapshot, TokenInfo, TrustSetup } from "../shared/api.ts";
 import type { ProviderId, ProviderInfo } from "../shared/providers.ts";
 import type { Account, AccountCache } from "../store/repo.ts";
 
@@ -62,6 +62,21 @@ export interface Provider {
   instanceOf?(token: string): string | null;
   /** Domains an account's latest snapshot shows it owns: they count as internal email domains for the entity's other accounts. */
   ownedDomains(snapshot: ScanSnapshot): string[];
+  /**
+   * For a credential that reaches accounts through a role each of them trusts for one entity (AWS): the credential with
+   * that entity's external ID in it. The server calls it with the ID of the entity the accounts go to, so the browser
+   * never chooses it. A credential that assumes no role comes back unchanged.
+   */
+  bind?(token: string, externalId: string): string;
+  /** What a role in each account must trust for this credential and entity, shown while adding accounts. */
+  trust?(token: string, externalId: string): Promise<TrustSetup | null>;
+  /**
+   * The first of `accountIds` whose role lets the credential in without the entity's external ID, so another entity
+   * could use it; null when every role refuses. Asked before accounts are added.
+   */
+  unbound?(token: string, accountIds: string[]): Promise<string | null>;
+  /** The identity of the machine Keelson runs on, for a way to sign in that uses it (PROVIDER_INFO methods with `machine`). */
+  machine?(): Promise<MachineIdentity>;
   /**
    * Lists from the entity's other accounts that this provider starts from (Sonar). When it is added, the entity's
    * accounts whose latest scan predates one of them are scanned again first.

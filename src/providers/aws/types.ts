@@ -114,9 +114,15 @@ export interface AwsSecurityGroup {
   /** Inbound rules that allow the whole internet (0.0.0.0/0 or ::/0). */
   open: { protocol: string; from: number | null; to: number | null; cidr: string }[];
   /**
+   * Every inbound rule that names an address range, one range each (0.0.0.0/0 included), with the entries of the
+   * managed prefix lists its rules name once they are read: what known addresses label. Rules that name another
+   * security group aren't addresses and aren't here.
+   */
+  inbound?: { protocol: string; from: number | null; to: number | null; cidr: string }[];
+  /**
    * Who else its inbound rules let reach ports 80 and 443: Cloudflare's ranges, or other public ranges. Managed prefix
    * lists count by their entries; `prefixLists` holds the ones whose entries couldn't be read. Private ranges and
-   * other security groups don't count. Only the kinds are kept, never the ranges. Absent when it wasn't worked out,
+   * other security groups don't count. The ranges themselves are in `inbound`. Absent when it wasn't worked out,
    * which is never taken to mean "nobody".
    */
   webFrom?: { cloudflare: boolean; other: boolean; prefixLists: string[] };
@@ -364,6 +370,8 @@ export interface AwsKubernetes {
   publicEndpoint: boolean;
   /** …from any address (publicAccessCidrs includes 0.0.0.0/0). */
   openToAll: boolean;
+  /** The ranges the public endpoint accepts (0.0.0.0/0 when it names none); empty without a public endpoint. */
+  publicAccessCidrs?: string[];
   secretsEncrypted: boolean;
   auditLogs: boolean;
   /** AWS's support status of its version: "STANDARD_SUPPORT", "EXTENDED_SUPPORT", "UNSUPPORTED"; null when unknown. */

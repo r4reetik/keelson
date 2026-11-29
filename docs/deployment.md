@@ -124,6 +124,32 @@ alert destinations and networks) is set in the web app and stored in the databas
 A platform that only answers from inside your VPN or zero trust network, or a network that inspects TLS, is set up
 on the **Networks** page, per platform: see [Networks](networks.md).
 
+## On AWS, with its role
+
+When Keelson runs on AWS it can sign in with the role the platform gives it, so no access key is created or stored: in
+Add accounts, choose AWS and **This machine's role**. Keelson asks for an hour-long session each time it scans, the way
+AWS's own SDKs do, in this order:
+
+- **EKS with a service account role (IRSA):** the pod's `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, traded with STS.
+- **ECS or Fargate:** the task role, from ECS's credentials endpoint (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`). Give the
+  task definition a task role; the execution role isn't it.
+- **EKS Pod Identity:** the pod's credentials endpoint (`AWS_CONTAINER_CREDENTIALS_FULL_URI`) and its token file.
+- **EC2:** the instance profile, through IMDSv2. Keelson in Docker on the default bridge network is one more hop away
+  from the metadata service, so set the instance's hop limit to 2:
+  `aws ec2 modify-instance-metadata-options --instance-id <id> --http-put-response-hop-limit 2 --http-tokens required`.
+  Set `AWS_EC2_METADATA_DISABLED=true` to keep Keelson from asking.
+
+Give the role AWS's managed SecurityAudit policy to scan its own account, or only `sts:AssumeRole` to scan other accounts
+through a role in each (Add accounts shows the trust policy and a CloudFormation template for it). Keelson asks STS in the
+region `AWS_REGION` names, else us-east-1, so a VPC with only an STS endpoint works when the platform sets it. Requests to
+the metadata services never go through a network chosen on the Networks page: they are answered on the machine itself.
+
+Only someone who isn't limited to some entities can scan the machine's own account. Anyone who can add accounts may use
+the machine's role to assume the roles their entity's accounts trust, with their entity's external ID.
+
+Outside AWS, Keelson signs in with a certificate (IAM Roles Anywhere) or with the OIDC token its platform gives it
+(a Kubernetes projected service account token, or Google Cloud's or Azure's metadata service), each traded for a role.
+
 ## Data, backups and upgrades
 
 The data directory holds:

@@ -3,6 +3,7 @@
 // never configured runs Vercel's defaults: the firewall on, managed rulesets off.
 
 import { defineChecks, plan } from "./define.ts";
+import { withAdmits } from "../../../core/admits.ts";
 
 /** IP rules wider than this (a /16 or bigger) let a whole network skip the firewall. */
 const WIDE_PREFIX = 16;
@@ -123,6 +124,7 @@ export default defineChecks(
           resource: `${proj.name}: ${ip.ip}`,
           pass: prefixOf(ip.ip) > WIDE_PREFIX,
           detail: `Bypass for ${ip.ip}${ip.hostname ? ` on ${ip.hostname}` : ""}`,
+          evidence: prefixOf(ip.ip) > WIDE_PREFIX ? null : withAdmits(null, [ip.ip]),
           link,
         });
       report.passIfNone("VFW-006", proj.name, proj.name);

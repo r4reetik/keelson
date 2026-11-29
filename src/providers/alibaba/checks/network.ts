@@ -8,7 +8,8 @@
 // address is a way in today, one on private interfaces needs another mistake
 // first, and one attached to nothing is waiting for its first use.
 
-import { defineChecks, isServer, opens, ruleText, usedBy } from "./define.ts";
+import { admitsOn, defineChecks, isServer, opens, ruleText, usedBy } from "./define.ts";
+import { withAdmits } from "../../../core/admits.ts";
 import type { AlibabaInterface, AlibabaRegion, AlibabaSecurityGroup, AlibabaSecurityRule } from "../types.ts";
 import type { Severity } from "../../../core/types.ts";
 import { DATABASE_PORTS } from "../../../core/ports.ts";
@@ -19,7 +20,9 @@ const isAll = (r: AlibabaSecurityRule) => r.protocol === "all";
 const covers = (r: AlibabaSecurityRule, port: number) => r.protocol === "tcp" && r.from != null && r.to != null && r.from <= port && port <= r.to;
 /** The open rules of a group that reach any of the ports, with the service each one exposes. All-traffic rules have their own check. */
 const exposed = (g: AlibabaSecurityGroup, ports: Record<number, string>) =>
-  g.open.filter((r) => !isAll(r)).flatMap((r) => Object.entries(ports).flatMap(([p, name]) => (covers(r, Number(p)) ? [{ rule: r, name }] : [])));
+  g.open
+    .filter((r) => !isAll(r))
+    .flatMap((r) => Object.entries(ports).flatMap(([p, name]) => (covers(r, Number(p)) ? [{ rule: r, name, port: Number(p) }] : [])));
 
 /** "web-1 (i-…)" or "load balancer lb-…": what an interface belongs to. */
 export function ownerText(region: AlibabaRegion, i: AlibabaInterface): string {
@@ -164,7 +167,7 @@ export default defineChecks(
           pass: !all.length,
           severity: all.length ? severity("critical") : undefined,
           detail: all.length ? `${all.map(ruleText).join("; ")}${where}` : "",
-          evidence: all.length ? chain(all) : null,
+          evidence: all.length ? withAdmits(chain(all), admitsOn([g], "all")) : null,
         });
 
         const admin = exposed(g, ADMIN_PORTS);
@@ -175,7 +178,7 @@ export default defineChecks(
           detail: admin.length
             ? `${[...new Set(admin.map((a) => a.name))].join(" and ")}: ${[...new Set(admin.map((a) => ruleText(a.rule)))].join("; ")}${where}`
             : "",
-          evidence: admin.length ? chain(admin.map((a) => a.rule)) : null,
+          evidence: admin.length ? withAdmits(chain(admin.map((a) => a.rule)), admitsOn([g], [...new Set(admin.map((a) => a.port))])) : null,
         });
 
         const db = exposed(g, DATABASE_PORTS);
@@ -184,7 +187,7 @@ export default defineChecks(
           pass: !db.length,
           severity: db.length ? severity("high") : undefined,
           detail: db.length ? `${[...new Set(db.map((a) => a.name))].join(", ")}: ${[...new Set(db.map((a) => ruleText(a.rule)))].join("; ")}${where}` : "",
-          evidence: db.length ? chain(db.map((a) => a.rule)) : null,
+          evidence: db.length ? withAdmits(chain(db.map((a) => a.rule)), admitsOn([g], [...new Set(db.map((a) => a.port))])) : null,
         });
       }
     }

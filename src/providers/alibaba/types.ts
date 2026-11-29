@@ -131,10 +131,12 @@ export interface AlibabaSecurityGroup {
   vpcId: string | null;
   /** Inbound rules that accept the whole internet (0.0.0.0/0 or ::/0), less the ones a higher-priority drop rule shadows. */
   open: AlibabaSecurityRule[];
+  /** Every inbound accept rule that names an address range (0.0.0.0/0 included), less the ones a drop rule from anywhere shadows: what known addresses label. */
+  inbound?: AlibabaSecurityRule[];
   /**
    * Who else its inbound rules let reach ports 80 and 443: Cloudflare's ranges, or other public ranges. Private ranges
-   * and other security groups don't count, and only the kinds are kept, never the ranges. Absent when its rules
-   * couldn't be read.
+   * and other security groups don't count; the ranges themselves are in `inbound`. Absent when its rules couldn't be
+   * read.
    */
   webFrom?: { cloudflare: boolean; other: boolean; prefixLists: string[] };
 }
@@ -198,6 +200,8 @@ export interface AlibabaDatabase {
   publicEndpoint: boolean;
   /** Whitelist entries that admit every address. */
   openWhitelist: string[];
+  /** Every range the whitelist admits, "0.0.0.0" and "%" read as 0.0.0.0/0, for known addresses to label. Absent in scans from before. */
+  whitelist?: string[];
   /** Connections can use TLS; null when unknown. */
   ssl: boolean | null;
   /** Transparent data encryption is on; null when unknown or not offered for the engine. */

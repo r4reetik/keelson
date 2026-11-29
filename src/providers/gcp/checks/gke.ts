@@ -3,6 +3,7 @@
 // the node's service account), versions GKE no longer offers, and node hardening.
 // Workloads inside clusters live in the Kubernetes API, which Keelson doesn't read.
 
+import { withAdmits } from "../../../core/admits.ts";
 import { defineChecks, list } from "./define.ts";
 
 const OPEN = new Set(["0.0.0.0/0", "::/0"]);
@@ -118,6 +119,8 @@ export default defineChecks(
         ...where,
         pass: !exposed,
         detail: exposed ? (k.authorizedNetworks ? "Authorized networks include 0.0.0.0/0" : "Public endpoint without authorized networks") : "",
+        // Without authorized networks the endpoint takes every address.
+        evidence: exposed ? withAdmits(null, k.authorizedNetworks ?? ["0.0.0.0/0", "::/0"]) : null,
       });
       report("GCG-002", { ...where, pass: !k.legacyAbac, detail: k.legacyAbac ? "Legacy authorization is on" : "" });
       report("GCG-003", {

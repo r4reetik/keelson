@@ -8,6 +8,7 @@ import type { ProviderId } from "./providers.ts";
 import type { Role } from "./roles.ts";
 import type { ImageBuildLink, ImagesSnapshot, WorkloadLink } from "./images.ts";
 import type { ScannerToolKey } from "./tools.ts";
+import type { AdmitsView } from "./known-addresses.ts";
 
 export type Confidence = "confirmed" | "likely";
 export type FindingSource = "custom" | "security_center";
@@ -23,6 +24,11 @@ export interface Evidence {
   chain?: EvidenceStep[];
   /** Security Center insight classes that report the same problem. */
   securityCenter?: string[];
+  /**
+   * The address ranges the rule or allowlist the finding is about lets in (0.0.0.0/0 included), as the platform names
+   * them. Labelled with the known addresses when the finding is read (`Finding.admits`), never when it is stored.
+   */
+  admits?: string[];
   [key: string]: unknown;
 }
 
@@ -63,6 +69,8 @@ export interface Finding {
   settled: boolean;
   overdue: boolean;
   due: string | null;
+  /** Whose addresses the rule it is about lets in, from `evidence.admits` and the known addresses its entity sees; null when it names none. */
+  admits: AdmitsView | null;
 }
 
 /** A finding in a short list (Overview, notifications). */
@@ -137,7 +145,8 @@ export interface TrendPoint {
 
 // ---- session and accounts
 
-export type TokenKind = "user" | "account";
+/** A user's credential, the account's own (a root key, a Cloudflare account token), or a role's session (AWS). */
+export type TokenKind = "user" | "account" | "role";
 
 export interface SessionAccount {
   id: string;
@@ -286,6 +295,31 @@ export interface VerifyResponse {
   /** Accounts whose permissions were probed (the rest are assumed alike). */
   probeLimit: number;
   templateUrl?: string;
+  /** For a platform whose credential can assume a role in each account (AWS): what that role must trust. */
+  trust?: TrustSetup;
+}
+
+/**
+ * What a role in each account must say to let Keelson in for one entity: who Keelson signs in as, the entity's external
+ * ID, the trust policy and a CloudFormation template that creates the role.
+ */
+export interface TrustSetup {
+  identity: string;
+  externalId: string;
+  roleName: string;
+  policy: string;
+  template: string;
+}
+
+/** The identity of the machine Keelson runs on (an ECS task role, an EC2 instance profile), for "This machine's role". */
+export interface MachineIdentity {
+  found: boolean;
+  /** Where it comes from: "ECS task role", "EKS Pod Identity", "EC2 instance profile". */
+  label: string | null;
+  /** The ARN AWS sees. */
+  identity: string | null;
+  /** Why there is none, when there isn't. */
+  message: string | null;
 }
 
 export interface AddAccountsResponse {
@@ -466,6 +500,8 @@ export interface LocatedItem {
   status: "found" | "released" | "outside" | "unknown";
   /** One line: "Alibaba Cloud: ECS instance web-1 (i-…) in Singapore". */
   summary: string;
+  /** The tags of the known addresses that hold an address, for the finding's entity ("Netskope"); empty when none does. */
+  known?: string[];
   /** From the finding's value to what holds it, like an evidence chain. */
   steps: { label: string; value: string; provider?: ProviderId; link?: string | null }[];
   /** For a finding about a port: whether the holder lets anyone reach it, from its security groups or listeners. */
@@ -885,6 +921,8 @@ export interface AwsLoadBalancerLink {
   /** A WAF web ACL filters it, on it or on a distribution in front of it; null when unknown or not applicable. */
   waf: boolean | null;
   listeners: AwsListenerLink[];
+  /** Every range its own security groups let in (at most 50), for known addresses. Absent without groups of its own, and in older scans. */
+  ranges?: string[];
 }
 
 export interface AwsListenerLink {
@@ -937,6 +975,8 @@ export interface AwsExposureLink {
   resource: string;
   /** Inbound rules that admit 0.0.0.0/0 or ::/0, with the groups that hold them; null when the groups couldn't be read. */
   open: { protocol: string; from: number | null; to: number | null; groups: string[] }[] | null;
+  /** Every range its security groups or firewall rules let in, on any port (at most 50), for known addresses. Absent in older scans. */
+  ranges?: string[];
 }
 
 /** One DNS record that names a host, as a platform that serves the zone lists it. */
@@ -968,6 +1008,14 @@ export interface AwsOrigin {
   resource: string;
   web: "open" | "cloudflare" | "other";
   groups: { id: string; name: string }[];
+  /**
+   * The public ranges outside Cloudflare's that its rules admit on ports 80 and 443 (at most 50), for known addresses
+   * to say whose they are. 0.0.0.0/0 and Cloudflare's ranges aren't listed: `web` and `cloudflare` say those. Absent
+   * when there are none, and in scans from before known addresses.
+   */
+  others?: string[];
+  /** Its rules admit Cloudflare's ranges on those ports too. */
+  cloudflare?: boolean;
 }
 
 /** The kinds of AWS endpoint a DNS record can point at by name. */
@@ -1126,6 +1174,13 @@ export interface ResourceRow {
   findings: SeverityCounts;
   account?: string;
   accountId?: string;
+  /**
+   * The address ranges it lets in, as a scan stores them: a security group's or firewall rule's sources, an instance's
+   * through its groups or rules, a database's whitelist or authorized networks. Replaced by `admits` when a page reads it.
+   */
+  ranges?: string[];
+  /** Whose addresses those ranges are, by the known addresses of the row's entity; joined on read, never stored. */
+  admits?: AdmitsView | null;
 }
 
 export type ResourceGroup = "Compute" | "Networking" | "Storage" | "Databases" | "Identity" | "Edge";
@@ -1313,6 +1368,10 @@ export interface SurfaceLoadBalancerRow {
   unpointed: string[];
   listeners: SurfaceListener[];
   findings: SeverityCounts;
+  /** The ranges its security groups let in, as the scan stored them. Replaced by `admits` when the page reads it. */
+  ranges?: string[];
+  /** Whose addresses those are, by the entity's known addresses; joined on read. */
+  admits?: AdmitsView | null;
 }
 
 export interface SurfaceAddressRow {
@@ -1331,6 +1390,12 @@ export interface SurfaceAddressRow {
   /** What its security groups let anyone reach ("tcp 443", "all traffic"); null when unknown or not held in AWS. */
   open?: string[] | null;
   findings: SeverityCounts;
+  /** The ranges what holds it lets in, on any port, as the scan stored them. Replaced by `admits` when the page reads it. */
+  ranges?: string[];
+  /** Whose addresses those are, by the entity's known addresses; joined on read. */
+  admits?: AdmitsView | null;
+  /** The tags of the known addresses that hold the address itself ("Head office"); joined on read. */
+  known?: string[];
 }
 
 export interface SurfaceView {

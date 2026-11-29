@@ -22,6 +22,7 @@ import {
   downloadFile,
   filterFindings,
   filtersFromParams,
+  labelsIn,
   num,
   openFor,
   plural,
@@ -187,6 +188,8 @@ export function FindingsPage() {
     (a, b) => a[1].localeCompare(b[1]),
   );
   const anySpans = findings.some((x) => x.spans.length > 0);
+  // Who the findings' rules let in, by the known addresses' tags and the built-in labels.
+  const admitted = labelsIn(findings.map((x) => x.admits));
   const anyInsights = findings.some((x) => x.source === "security_center");
   const setFilter = (key: keyof FindingFilters, v: string | null) =>
     setParams({ [FILTER_PARAMS[key]]: v === ALL ? null : v, ...(key === "status" ? { new: null } : {}) });
@@ -197,6 +200,7 @@ export function FindingsPage() {
     filters.confidence && { label: `Confidence: ${CONFIDENCE_LABEL[filters.confidence]}`, clear: () => setFilter("confidence", null) },
     filters.source && { label: `Reported by: ${SOURCE_LABEL[filters.source]}`, clear: () => setFilter("source", null) },
     filters.spans && { label: SPANS_LABEL[filters.spans], clear: () => setFilter("spans", null) },
+    filters.admits && { label: `Lets in: ${filters.admits}`, clear: () => setFilter("admits", null) },
     filters.checkId && { label: `Check: ${filters.checkId}`, clear: () => setFilter("checkId", null) },
     filters.zone && { label: `${zoneLabel}: ${filters.zone === "account" ? "Account-wide" : filters.zone}`, clear: () => setFilter("zone", null) },
   ].filter((c): c is { label: string; clear: () => void } => !!c);
@@ -341,6 +345,14 @@ export function FindingsPage() {
                 <FilterMenu label="Confidence" value={filters.confidence} options={CONFIDENCE_LABEL} onPick={(v) => setFilter("confidence", v)} />
                 {anyInsights && <FilterMenu label="Reported by" value={filters.source} options={SOURCE_LABEL} onPick={(v) => setFilter("source", v)} />}
                 {anySpans && <FilterMenu label="Correlation" value={filters.spans} options={SPANS_LABEL} onPick={(v) => setFilter("spans", v)} />}
+                {(admitted.length > 0 || filters.admits) && (
+                  <FilterMenu
+                    label="Lets in"
+                    value={filters.admits}
+                    options={Object.fromEntries([...new Set([...admitted, ...(filters.admits ? [filters.admits] : [])])].map((l) => [l, l]))}
+                    onPick={(v) => setFilter("admits", v)}
+                  />
+                )}
               </DropdownMenu.Group>
               <DropdownMenu.Separator />
               <DropdownMenu.Group>
@@ -380,7 +392,18 @@ export function FindingsPage() {
                 size="sm"
                 variant="ghost"
                 onClick={() =>
-                  setParams({ q: null, severity: null, category: null, zone: null, account: null, source: null, confidence: null, spans: null, check: null })
+                  setParams({
+                    q: null,
+                    severity: null,
+                    category: null,
+                    zone: null,
+                    account: null,
+                    source: null,
+                    confidence: null,
+                    spans: null,
+                    admits: null,
+                    check: null,
+                  })
                 }
               >
                 Clear filters

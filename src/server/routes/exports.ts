@@ -31,6 +31,8 @@ const CSV_COLUMNS = [
   "link",
   // Added when Keelson got a second provider; last, so scripts that read columns by position keep working.
   "provider",
+  // Who the finding's rule lets in, by the known addresses: "Netskope; ICICI; Internet". Added after provider for the same reason.
+  "admits",
 ] as const;
 
 export function exportRoutes(r: Routes, { repo }: AppContext) {
@@ -54,7 +56,8 @@ export function exportRoutes(r: Routes, { repo }: AppContext) {
 
   r.get("/api/export/findings.csv", (c) => {
     const { findings, name } = rows(c);
-    const cell = (f: Finding, k: (typeof CSV_COLUMNS)[number]) => (k === "owner" || k === "note" ? f.triage?.[k] : f[k]);
+    const cell = (f: Finding, k: (typeof CSV_COLUMNS)[number]) =>
+      k === "owner" || k === "note" ? f.triage?.[k] : k === "admits" ? (f.admits?.labels.join("; ") ?? "") : f[k];
     const csv = [CSV_COLUMNS.join(","), ...findings.map((f) => CSV_COLUMNS.map((k) => csvCell(cell(f, k))).join(","))].join("\r\n");
     return new Response("﻿" + csv, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${name}.csv"` } });
   });

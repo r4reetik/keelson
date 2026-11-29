@@ -443,8 +443,12 @@ async function readBuckets(client: AwsClient): Promise<AwsBucket[] | null> {
 const OPEN_CIDRS = new Set(["0.0.0.0/0", "::/0"]);
 const port = (v: string | null): number | null => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
 
+/** Prefix lists an inbound rule names, waiting for their entries (resolvePrefixLists). Never kept past the scan's reading. */
+const pendingLists = new WeakMap<NonNullable<AwsSecurityGroup["inbound"]>[number], string[]>();
+
 function toSecurityGroup(g: XmlNode): AwsSecurityGroup {
   const open: AwsSecurityGroup["open"] = [];
+  const inbound: NonNullable<AwsSecurityGroup["inbound"]> = [];
   const webFrom = { cloudflare: false, other: false, prefixLists: [] as string[] };
   for (const p of items(g, "ipPermissions")) {
     const protocol = text(p, "ipProtocol") ?? "-1";
@@ -452,6 +456,14 @@ function toSecurityGroup(g: XmlNode): AwsSecurityGroup {
       to = port(text(p, "toPort"));
     const cidrs = [...items(p, "ipRanges").map((r) => text(r, "cidrIp")), ...items(p, "ipv6Ranges").map((r) => text(r, "cidrIpv6"))];
     for (const cidr of cidrs) if (cidr && OPEN_CIDRS.has(cidr)) open.push({ protocol, from, to, cidr });
+    for (const cidr of cidrs) if (cidr) inbound.push({ protocol, from, to, cidr });
+    const lists = items(p, "prefixListIds").flatMap((pl) => text(pl, "prefixListId") ?? []);
+    // A rule that names prefix lists keeps a placeholder until their entries are read: one range per entry then.
+    if (lists.length) {
+      const holder = { protocol, from, to, cidr: "" };
+      pendingLists.set(holder, lists);
+      inbound.push(holder);
+    }
     // Who reaches the web ports, by kind only: whether an origin behind Cloudflare admits anyone but Cloudflare.
     const web = protocol === "-1" || ((protocol === "tcp" || protocol === "6") && from != null && to != null && [80, 443].some((n) => from <= n && n <= to));
     if (!web) continue;
@@ -461,7 +473,7 @@ function toSecurityGroup(g: XmlNode): AwsSecurityGroup {
       if (id && !webFrom.prefixLists.includes(id)) webFrom.prefixLists.push(id);
     }
   }
-  return { id: text(g, "groupId") ?? "", name: text(g, "groupName") ?? "", vpcId: text(g, "vpcId"), open, webFrom };
+  return { id: text(g, "groupId") ?? "", name: text(g, "groupName") ?? "", vpcId: text(g, "vpcId"), open, inbound, webFrom };
 }
 
 /** Counts who some sources on the web ports are: Cloudflare, or another public range. Open and private ones don't count here. */
@@ -480,8 +492,16 @@ const MAX_PREFIX_LISTS = 100;
  * entries like any other source. A list that can't be read stays in `prefixLists`, so its groups can't be judged.
  */
 async function resolvePrefixLists(client: AwsClient, region: string, groups: AwsSecurityGroup[]): Promise<void> {
-  const ids = [...new Set(groups.flatMap((g) => g.webFrom?.prefixLists ?? []))];
-  if (!ids.length || ids.length > MAX_PREFIX_LISTS) return;
+  const ids = [...new Set(groups.flatMap((g) => [...(g.webFrom?.prefixLists ?? []), ...(g.inbound ?? []).flatMap((r) => pendingLists.get(r) ?? [])]))];
+  // Rules whose lists aren't read name no ranges: their placeholders go.
+  const settle = (entries: Map<string, string[]>) => {
+    for (const g of groups)
+      g.inbound = (g.inbound ?? []).flatMap((r) => {
+        const lists = pendingLists.get(r);
+        return lists ? [...new Set(lists.flatMap((id) => entries.get(id) ?? []))].map((cidr) => ({ ...r, cidr })) : [r];
+      });
+  };
+  if (!ids.length || ids.length > MAX_PREFIX_LISTS) return settle(new Map());
   const entries = new Map<string, string[]>();
   let failure: unknown = null;
   await pool(ids, ITEM_CONCURRENCY, async (id) => {
@@ -497,6 +517,7 @@ async function resolvePrefixLists(client: AwsClient, region: string, groups: Aws
     }
   });
   client.note("prefixLists", entries.size > 0 || !failure, failure);
+  settle(entries);
   for (const g of groups) {
     if (!g.webFrom) continue;
     for (const id of g.webFrom.prefixLists) admit(g.webFrom, entries.get(id) ?? []);

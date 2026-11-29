@@ -461,7 +461,7 @@ function portRange(v: unknown): [number | null, number | null] {
 
 /**
  * A security group's inbound rules reduced to the ones that accept the internet, less any a drop rule of higher or
- * equal priority covers, and who else may reach ports 80 and 443. Only kinds are kept, never the ranges.
+ * equal priority covers, who else may reach ports 80 and 443, and every range its accept rules name (`inbound`).
  */
 export function toSecurityGroup(g: Json, permissions: Json[]): AlibabaSecurityGroup {
   const ingress = permissions.filter((p) => (p.Direction ?? "ingress") === "ingress");
@@ -484,13 +484,14 @@ export function toSecurityGroup(g: Json, permissions: Json[]): AlibabaSecurityGr
     (d.protocol === "all" ||
       (d.protocol === r.protocol && (d.from == null || (r.from != null && d.from <= r.from && r.to != null && d.to != null && r.to <= d.to))));
   const accepts = ingress.filter((p) => String(p.Policy ?? "Accept").toLowerCase() === "accept");
-  const open = accepts
-    .filter((p) => OPEN_CIDRS.has(String(p.SourceCidrIp || p.Ipv6SourceCidrIp)))
+  const inbound = accepts
+    .filter((p) => p.SourceCidrIp || p.Ipv6SourceCidrIp)
     .map(rule)
     .filter((r) => !drops.some((d) => covers(d, r)))
     .map(({ protocol, from, to, cidr }) => ({ protocol, from, to, cidr }))
     // Rules that differ only in what isn't kept (destination, NIC type, description) read the same: one is enough.
     .filter((r, i, all) => all.findIndex((x) => x.protocol === r.protocol && x.from === r.from && x.to === r.to && x.cidr === r.cidr) === i);
+  const open = inbound.filter((r) => OPEN_CIDRS.has(r.cidr));
   const webFrom = { cloudflare: false, other: false, prefixLists: [] as string[] };
   for (const p of accepts) {
     const r = rule(p);
@@ -502,7 +503,7 @@ export function toSecurityGroup(g: Json, permissions: Json[]): AlibabaSecurityGr
     if (inCloudflare(cidr)) webFrom.cloudflare = true;
     else webFrom.other = true;
   }
-  return { id: String(g.SecurityGroupId), name: String(g.SecurityGroupName || g.SecurityGroupId), vpcId: str(g.VpcId), open, webFrom };
+  return { id: String(g.SecurityGroupId), name: String(g.SecurityGroupName || g.SecurityGroupId), vpcId: str(g.VpcId), open, inbound, webFrom };
 }
 
 /** A start-up script, base64 as ECS returns it, scanned for credentials and dropped. Only the kind found is returned. */
@@ -787,6 +788,7 @@ async function readDatabases(client: AlibabaClient, region: string): Promise<Ali
       engine: String(db.Engine ?? "database"),
       publicEndpoint: listOf<Json>(net?.DBInstanceNetInfos?.DBInstanceNetInfo).some((i) => i.IPType === "Public") || db.DBInstanceNetType === "Internet",
       openWhitelist: everyone(entries),
+      whitelist: ranges(entries),
       ssl: sslOn,
       tde: tde?.TDEStatus ? tde.TDEStatus === "Enabled" : null,
     });
@@ -796,6 +798,16 @@ async function readDatabases(client: AlibabaClient, region: string): Promise<Ali
 
 /** Whitelist entries that admit every address. */
 const everyone = (entries: string[]) => [...new Set(entries.map((x) => x.trim()).filter((x) => x === "0.0.0.0/0" || x === "0.0.0.0" || x === "%"))];
+
+/** Every whitelist entry as a range, for known addresses: "0.0.0.0" and "%" admit every address. */
+const ranges = (entries: string[]) => [
+  ...new Set(
+    entries
+      .map((x) => x.trim())
+      .filter(Boolean)
+      .map((x) => (x === "0.0.0.0" || x === "%" ? "0.0.0.0/0" : x)),
+  ),
+];
 
 /** Whitelist groups, less the hidden ones Alibaba Cloud's own services (DAS, DMS, DTS) add. */
 const whitelist = (groups: Json[]) =>
@@ -836,6 +848,7 @@ async function readRedis(client: AlibabaClient, region: string): Promise<Alibaba
       engine: `${db.InstanceType === "Tair" ? "Tair" : "Redis"}${db.EngineVersion ? ` ${db.EngineVersion}` : ""}`,
       publicEndpoint: listOf<Json>(net?.NetInfoItems?.InstanceNetInfo).some((i) => i.IPType === "Public" || String(i.DBInstanceNetType) === "0"),
       openWhitelist: everyone(whitelist(listOf<Json>(ips?.SecurityIpGroups?.SecurityIpGroup))),
+      whitelist: ranges(whitelist(listOf<Json>(ips?.SecurityIpGroups?.SecurityIpGroup))),
       ssl: ssl?.SSLEnabled ? ssl.SSLEnabled === "Enable" : null,
       tde: null,
       // On Tair, "Close" turns password authentication off for clients in the VPC.
@@ -879,6 +892,7 @@ async function readMongo(client: AlibabaClient, region: string): Promise<Alibaba
       engine: `MongoDB${db.EngineVersion ? ` ${db.EngineVersion}` : ""}`,
       publicEndpoint: addresses.some((x) => String(x.NetworkType).toLowerCase() === "public"),
       openWhitelist: everyone([...whitelist(listOf<Json>(ips?.SecurityIpGroups?.SecurityIpGroup)), ...String(ips?.SecurityIps ?? "").split(",")]),
+      whitelist: ranges([...whitelist(listOf<Json>(ips?.SecurityIpGroups?.SecurityIpGroup)), ...String(ips?.SecurityIps ?? "").split(",")]),
       ssl: ssl?.SSLStatus ? ssl.SSLStatus === "Open" : null,
       tde: null,
       passwordFree: mode === "Open" ? true : mode === "Close" ? false : null,

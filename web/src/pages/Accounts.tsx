@@ -31,6 +31,8 @@ import {
   isProvider,
   PLATFORMS,
   PROVIDER_INFO,
+  boundToEntity,
+  methodsOf,
   sameName,
   score,
   useApi,
@@ -40,7 +42,7 @@ import {
   type Severity,
 } from "../lib.ts";
 import { AccountName, DialogHeader, ListCard, NoRows, Page, PageState, Terms } from "../components/ui.tsx";
-import { CredentialFields, joinCredential } from "../components/connect.tsx";
+import { CredentialFields, draftCredential, emptyDraft, methodOf, type Draft } from "../components/connect.tsx";
 
 type Account = AccountRow;
 type Entity = AccountsResponse["entities"][number];
@@ -591,19 +593,24 @@ function TokenDialog({ account, onClose, onSaved }: { account: Account; onClose:
   const info = PROVIDER_INFO[account.provider];
   // An optional credential (Sonar's Shodan key) can be added later, or removed by saving it empty.
   const optional = info.fields.every((f) => f.optional);
-  const [values, setValues] = useState<string[]>(() => info.fields.map(() => ""));
-  const token = joinCredential(values);
+  const [draft, setDraft] = useState<Draft>(() => emptyDraft(account.provider));
+  const token = draftCredential(account.provider, draft);
+  const cred = methodOf(account.provider, draft).credential;
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   return (
     <Dialog.Root open onOpenChange={(o: boolean) => !o && onClose()}>
       <Dialog size="lg" className="p-6">
         <DialogHeader
-          title={optional ? `${capitalize(info.credential)} for ${account.display}` : `Replace the ${info.credential} for ${account.display}`}
+          title={
+            optional
+              ? `${capitalize(info.credential)} for ${account.display}`
+              : `Replace the ${methodsOf(info).length > 1 ? "credential" : info.credential} for ${account.display}`
+          }
           description={
             optional
               ? `Keelson checks the key with ${info.apiHost} before saving it. Leave it empty and save to stop using a key.`
-              : `The new ${info.label} ${info.credential} must be able to read this ${info.account}. Other accounts keep theirs.`
+              : `The new ${info.label} ${cred} must be able to read this ${info.account}. Other accounts keep theirs.`
           }
         />
         <form
@@ -622,10 +629,10 @@ function TokenDialog({ account, onClose, onSaved }: { account: Account; onClose:
         >
           <CredentialFields
             provider={account.provider}
-            values={values}
-            onChange={setValues}
+            draft={draft}
+            onChange={setDraft}
             error={err || undefined}
-            description="Stored only on this machine, readable by your user only."
+            description={`Stored only on this machine, readable by your user only.${boundToEntity(info, draft.method, draft.values) ? " Keelson assumes the role with the external ID of the entity this account is in." : ""}`}
           />
           <div className="mt-6 flex justify-end gap-2">
             <Dialog.Close

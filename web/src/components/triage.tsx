@@ -24,6 +24,7 @@ import { AccountName, ConfidenceBadge, FormGrid, PlatformMark, ReopenedBadge, Se
 import { useShell } from "../shell.tsx";
 import { DEPENDENCY_EVIDENCE_KEYS, DependencyEvidenceView } from "./dependencies.tsx";
 import { LocatedSection } from "./located.tsx";
+import { AdmitsSection } from "./admits.tsx";
 import { copyText } from "./selection.tsx";
 
 type Editable = Pick<Triage, "status" | "owner" | "note" | "dueDate" | "acceptUntil">;
@@ -95,7 +96,7 @@ export function FindingHeader({ f, actions, hideTitle }: { f: Finding; actions?:
 /** What was found, why it matters, how to fix it, and the evidence. */
 export function FindingBody({ f }: { f: Finding }) {
   const chain = f.evidence?.chain;
-  const shown = new Set(["securityCenter", "chain", "image", ...DEPENDENCY_EVIDENCE_KEYS]);
+  const shown = new Set(["securityCenter", "chain", "image", "admits", ...DEPENDENCY_EVIDENCE_KEYS]);
   // Image findings name their images: each opens on its own page, with its packages, where it runs and where to fix it.
   const images = (f.evidence?.image as { images?: { key?: string; repository: string; tag: string | null }[] } | undefined)?.images?.filter((i) => i.key) ?? [];
   const rest = f.evidence ? Object.fromEntries(Object.entries(f.evidence).filter(([k]) => !shown.has(k))) : {};
@@ -104,6 +105,8 @@ export function FindingBody({ f }: { f: Finding }) {
   return (
     <div className="flex flex-col gap-4 text-sm">
       {f.detail && <Section label="What we found">{f.detail}</Section>}
+      {/* Whose addresses the rule lets in, from the known addresses. */}
+      <AdmitsSection admits={f.admits} />
       {/* What the finding names, found (or not) in the entity's other accounts. */}
       <LocatedSection fingerprint={f.fingerprint} />
       {/* A dependency's upgrade and where it's used are what to act on, so they come before the explanation. */}

@@ -6,7 +6,8 @@ import { defineChecks } from "./define.ts";
 import { proxiedZone } from "./helpers.ts";
 import { rulesetName, WEAK_SECURITY_LEVELS } from "../cf-constants.ts";
 import type { Rule, Ruleset } from "../cf-types.ts";
-import { broadNetwork, hostsIn, spoofableOnly } from "./expr.ts";
+import { broadNetwork, cidrsIn, hostsIn, spoofableOnly } from "./expr.ts";
+import { withAdmits } from "../admits.ts";
 import type { Api, ZoneInventory } from "../types.ts";
 
 const WEAK_CONFIG: Record<string, (v: Api) => string | null> = {
@@ -175,6 +176,7 @@ export default defineChecks(
           resource: label(r),
           pass: !broad,
           detail: broad ? `This rule skips ${skipped(r)} for ${broad}.` : "",
+          evidence: broad ? withAdmits(null, cidrsIn(String(r.expression || ""))) : null,
           link: d.zone(zone, "security/waf/custom-rules"),
         });
       }

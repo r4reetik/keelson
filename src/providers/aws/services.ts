@@ -522,6 +522,8 @@ async function readKubernetes(client: AwsClient, region: string): Promise<AwsKub
       version: str(c.version),
       publicEndpoint: vpc.endpointPublicAccess === true,
       openToAll: vpc.endpointPublicAccess === true && (cidrs.length === 0 || cidrs.includes("0.0.0.0/0")),
+      // EKS reads no ranges as every address.
+      publicAccessCidrs: vpc.endpointPublicAccess === true ? (cidrs.length ? cidrs : ["0.0.0.0/0"]) : [],
       secretsEncrypted: arr(c.encryptionConfig).some((e) => arr(e?.resources).includes("secrets")),
       auditLogs: arr(c.logging?.clusterLogging).some((l) => l?.enabled === true && arr(l?.types).includes("audit")),
       versionStatus: c.version ? (versions.get(c.version) ?? null) : null,

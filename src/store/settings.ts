@@ -55,6 +55,11 @@ export class SettingsRepo {
     this.#s.run("DELETE FROM settings WHERE key = ?", key);
   }
 
+  /** Saves a raw value under a key Settings doesn't expose (entities' external IDs). */
+  put(key: string, value: unknown): void {
+    this.#s.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, JSON.stringify(value));
+  }
+
   overrides(): Overrides {
     const rows = this.#s.all<{ check_id: string; disabled: number; severity: string | null }>("SELECT * FROM check_overrides");
     return {

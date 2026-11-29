@@ -6,6 +6,7 @@
 import { defineChecks } from "./define.ts";
 import { zoneOf } from "./helpers.ts";
 import { ipInCidr } from "./expr.ts";
+import { originAdmits, withAdmits } from "../admits.ts";
 import { hostName as host, isHostRecord, unquote } from "../dns-util.ts";
 import { TUNNEL_CNAME as TUNNEL } from "../cf-constants.ts";
 import { alibabaEndpointOf, awsEndpointOf } from "../links.ts";
@@ -373,14 +374,18 @@ export default defineChecks(
             ? `${name} is proxied, but its origin ${r.type === "CNAME" ? target : ips.join(", ")} is public: ${where}.${verdict ? verdict.detail : lock ? "" : " The origin isn't locked to Cloudflare, so it can be attacked directly."}`
             : "",
           evidence: unique.length
-            ? {
-                chain: [
-                  { label: "Proxied hostname", value: `${name} → ${r.type === "CNAME" ? target : ips.join(", ")}` },
-                  ...unique,
-                  { label: "Origin lock", value: lock || "None: no Tunnel, Authenticated Origin Pulls or origin-auth header" },
-                  ...(verdict?.steps ?? []),
-                ],
-              }
+            ? withAdmits(
+                {
+                  chain: [
+                    { label: "Proxied hostname", value: `${name} → ${r.type === "CNAME" ? target : ips.join(", ")}` },
+                    ...unique,
+                    { label: "Origin lock", value: lock || "None: no Tunnel, Authenticated Origin Pulls or origin-auth header" },
+                    ...(verdict?.steps ?? []),
+                  ],
+                },
+                // Who the origin's rules let in on the web ports, when a cloud in the entity says.
+                verdict ? originAdmits((awsOrigin ?? aliOrigin ?? gcpOrigin)!) : [],
+              )
             : null,
           link: d.zone(z.name, "dns/records"),
         });

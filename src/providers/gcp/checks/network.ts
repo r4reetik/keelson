@@ -5,6 +5,7 @@
 // a port back. Also the default and legacy networks, and flow logs where something
 // runs.
 
+import { withAdmits } from "../../../core/admits.ts";
 import { DATABASE_PORTS } from "../../../core/ports.ts";
 import { allPorts, appliesTo, covers, defineChecks, deniedFor, list, openToAll, ruleText } from "./define.ts";
 import { GLOBAL, type GcpFirewallRule, type GcpInstance } from "../types.ts";
@@ -112,6 +113,7 @@ export default defineChecks(
           pass: false,
           severity: exposed.length ? base : inside.length ? lower(base) : "low",
           detail: `${what}: ${ruleText(r)} on network ${r.network}. ${exposed.length ? `Reaches ${names(exposed)}` : inside.length ? `Reaches only instances without a public address: ${names(inside)}` : "No running instance has a matching tag or service account"}`,
+          evidence: withAdmits(null, r.sources),
           link: d.firewall(r.name),
         });
       };

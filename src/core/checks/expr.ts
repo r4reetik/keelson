@@ -2,6 +2,8 @@
 // a rule targets, which IP ranges and networks it trusts, and which request
 // fields it keys on. Not a full parser: it reads the common, documented forms.
 
+import { contains, parseCidr } from "../../shared/cidr.ts";
+
 /** Hostnames a rule targets through `http.host eq "x"` or `http.host in {"a" "b"}`. */
 export function hostsIn(expr: string): string[] {
   const out = new Set<string>();
@@ -60,12 +62,9 @@ export function spoofableOnly(expr: string): string[] | null {
   return used.length ? used : null;
 }
 
-/** IPv4 address in CIDR? (IPv6 compared as exact strings.) */
+/** Is the address in the range? IPv4 and IPv6 (src/shared/cidr.ts). */
 export function ipInCidr(ip: string, cidr: string): boolean {
-  if (ip.includes(":") || cidr.includes(":")) return ip.toLowerCase() === cidr.split("/")[0].toLowerCase();
-  const [base, lenStr] = cidr.split("/");
-  const len = lenStr ? Number(lenStr) : 32;
-  const toInt = (a: string) => a.split(".").reduce((n, o) => (n << 8) + Number(o), 0) >>> 0;
-  const mask = len === 0 ? 0 : (~0 << (32 - len)) >>> 0;
-  return (toInt(ip) & mask) === (toInt(base) & mask);
+  const a = parseCidr(ip);
+  const range = parseCidr(cidr);
+  return !!a && !!range && contains(range, a);
 }

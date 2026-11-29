@@ -7,7 +7,8 @@ import type { AwsExposureLink, AwsLoadBalancerLink, AwsOrigin, AwsTargetLink, Pr
 import type { Result } from "../../core/types.ts";
 import type { WorkloadLink } from "../../shared/images.ts";
 import type { RegistryImage } from "../../core/images.ts";
-import { opens, opensWeb, ruleText } from "./checks/define.ts";
+import { admitsOn, opens, opensWeb, ruleText } from "./checks/define.ts";
+import { originRanges, rangesField } from "../../core/admits.ts";
 import { GLOBAL, type AwsInventory, type AwsRegion, type AwsSecurityGroup } from "./types.ts";
 
 export { addressHistory } from "../../core/addresses.ts";
@@ -72,14 +73,16 @@ export function ownAddresses(inv: AwsInventory): string[] | null {
 }
 
 /** Who a set of security groups lets reach ports 80 and 443, or null when Keelson can't tell (see AwsOrigin). */
-export function webAccess(groups: AwsSecurityGroup[]): Pick<AwsOrigin, "web" | "groups"> | null {
+export function webAccess(groups: AwsSecurityGroup[]): Pick<AwsOrigin, "web" | "groups" | "others" | "cloudflare"> | null {
   const named = (gs: AwsSecurityGroup[]) => gs.map((g) => ({ id: g.id, name: g.name }));
+  // Who else the groups let in on the web ports, for known addresses to name.
+  const ranges = originRanges(admitsOn(groups, [80, 443]));
   const open = groups.filter(opensWeb);
-  if (open.length) return { web: "open", groups: named(open) };
+  if (open.length) return { web: "open", groups: named(open), ...ranges };
   if (!groups.length || groups.some((g) => !g.webFrom || g.webFrom.prefixLists.length)) return null;
-  if (groups.some((g) => g.webFrom!.other)) return { web: "other", groups: named(groups) };
+  if (groups.some((g) => g.webFrom!.other)) return { web: "other", groups: named(groups), ...ranges };
   // No rule for the web ports at all: Cloudflare can't reach it there either, so it's served some other way.
-  if (groups.some((g) => g.webFrom!.cloudflare)) return { web: "cloudflare", groups: named(groups) };
+  if (groups.some((g) => g.webFrom!.cloudflare)) return { web: "cloudflare", groups: named(groups), ...ranges };
   return null;
 }
 
@@ -173,6 +176,7 @@ export function loadBalancerLinks(inv: AwsInventory): AwsLoadBalancerLink[] | nu
         type: lb.type,
         internetFacing: lb.internetFacing,
         web: access?.web ?? null,
+        ...rangesField(r.securityGroups ? admitsOn(groupsOf(lb.securityGroups), "any") : []),
         waf:
           lb.type !== "application"
             ? null
@@ -221,7 +225,9 @@ export function exposureLinks(inv: AwsInventory): AwsExposureLink[] | null {
         else acc.push(o);
         return acc;
       }, []);
-      return [{ ip: i.publicIp, account, region: r.name, resource: resourceOf(r, i.kind, i.owner, i.id), open: merged ?? null }];
+      // Who else its groups let in, on any port, for known addresses.
+      const ranges = rangesField(admitsOn(r.securityGroups?.filter((g) => i.securityGroups.includes(g.id)) ?? [], "any"));
+      return [{ ip: i.publicIp, account, region: r.name, resource: resourceOf(r, i.kind, i.owner, i.id), open: merged ?? null, ...ranges }];
     }),
   );
 }

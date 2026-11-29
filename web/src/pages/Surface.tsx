@@ -7,11 +7,14 @@
 // picked to copy their names, addresses or open ports, or download them.
 
 import { useState } from "react";
-import { Badge, Button, Dialog, Input, Switch, Table, Tabs, Link } from "@cloudflare/kumo";
+import { Badge, Button, Dialog, Input, Select, Switch, Table, Tabs, Link } from "@cloudflare/kumo";
 import { BroadcastIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
 import {
+  admitsText,
   dateTime,
+  hasLabel,
+  labelsIn,
   navigate,
   num,
   plural,
@@ -20,6 +23,7 @@ import {
   setParams,
   totalScored,
   useLocation,
+  type AdmitsView,
   type SeverityCounts,
   type SurfaceHostRoute,
   type SurfaceListener,
@@ -28,6 +32,7 @@ import {
 } from "../lib.ts";
 import { Card, DialogHeader, ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText } from "../components/ui.tsx";
 import { MoreNames } from "../components/full-list.tsx";
+import { AdmitsLabels, LabelBadge } from "../components/admits.tsx";
 import { CopyMenu, DownloadCsvButton, SelectPage, SelectRow, SelectionBar, downloadCsv, useSelection, type CopyItem } from "../components/selection.tsx";
 
 const TITLE = "Attack surface";
@@ -35,6 +40,7 @@ const DESCRIPTION =
   "Sonar: what each entity exposes to the internet. Hostnames from its DNS, certificate logs, Shodan, load balancer rules and Amass, followed to the load balancers and servers behind them, the addresses they point at with what is open there, and its domains.";
 
 const VIEWS = ["hosts", "balancers", "addresses", "domains"] as const;
+const ALL = "all";
 type View = (typeof VIEWS)[number];
 
 function Findings({ counts }: { counts: SeverityCounts }) {
@@ -175,6 +181,12 @@ function RouteDialog({
             <dd>{SCHEME(lb.internetFacing)}</dd>
             <dt className="text-kumo-subtle">Its security groups admit</dt>
             <dd>{lb.web ? WEB[lb.web] : "Not known (no groups of its own, or a prefix list that couldn't be read)"}</dd>
+            {lb.admits && (
+              <>
+                <dt className="text-kumo-subtle">They let in</dt>
+                <dd>{admitsText(lb.admits.labels)}</dd>
+              </>
+            )}
             <dt className="text-kumo-subtle">WAF web ACL</dt>
             <dd>{lb.waf == null ? "Not known" : lb.waf ? "Yes" : "None"}</dd>
             <dt className="text-kumo-subtle">Hostnames that point at it</dt>
@@ -218,7 +230,7 @@ export function SurfacePage() {
   const { params } = useLocation();
   const { data, error, loading, reload } = useScopedApi<SurfaceResponse>("/api/surface");
   const [open, setOpen] = useState<{ host?: string; lb?: string; accountId?: string } | null>(null);
-  const selection = useSelection(["view", "q", "issues"].map((k) => params.get(k)));
+  const selection = useSelection(["view", "q", "issues", "admits"].map((k) => params.get(k)));
   // Before Sonar watches any entity in view, this page is where it's offered.
   const watched = shellView.accounts.some((a) => PROVIDER_INFO[a.provider].perEntity);
   if (!watched) {
@@ -263,21 +275,29 @@ export function SurfacePage() {
   const q = (params.get("q") || "").toLowerCase();
   const issuesOnly = params.get("issues") === "1";
   const keep = (text: string, counts: SeverityCounts) => (!q || text.toLowerCase().includes(q)) && (!issuesOnly || totalScored(counts) > 0);
+  // Who load balancers and addresses let in, by the known addresses: a filter for those two views.
+  const letsIn = params.get("admits");
+  const lets = (admits: AdmitsView | null | undefined) => !letsIn || hasLabel(admits, letsIn);
   const byFindings = <T extends { findings: SeverityCounts }>(a: T, b: T) => totalScored(b.findings) - totalScored(a.findings);
 
   const hosts = s.hosts
     .filter((h) => keep(`${h.name} ${h.points} ${h.servedBy} ${h.account || ""}`, h.findings))
     .sort((a, b) => byFindings(a, b) || a.name.localeCompare(b.name));
   const addresses = s.addresses
-    .filter((a) => keep(`${a.ip} ${a.hosts.join(" ")} ${a.shodan?.products.join(" ") ?? ""} ${a.account || ""}`, a.findings))
+    .filter(
+      (a) =>
+        keep(`${a.ip} ${a.hosts.join(" ")} ${a.shodan?.products.join(" ") ?? ""} ${(a.known ?? []).join(" ")} ${a.account || ""}`, a.findings) &&
+        lets(a.admits),
+    )
     .sort(
       (a, b) => byFindings(a, b) || (b.shodan?.ports.length ?? 0) - (a.shodan?.ports.length ?? 0) || a.ip.localeCompare(b.ip, undefined, { numeric: true }),
     );
   const domains = s.domains.filter((d) => keep(`${d.name} ${d.account || ""}`, d.findings)).sort((a, b) => byFindings(a, b) || a.name.localeCompare(b.name));
   const allBalancers = s.loadBalancers ?? [];
   const balancers = allBalancers
-    .filter((b) => keep(`${b.name} ${b.region} ${b.hosts.join(" ")} ${b.awsAccount} ${b.account ?? ""}`, b.findings))
+    .filter((b) => keep(`${b.name} ${b.region} ${b.hosts.join(" ")} ${b.awsAccount} ${b.account ?? ""}`, b.findings) && lets(b.admits))
     .sort((a, b) => byFindings(a, b) || b.hosts.length - a.hosts.length || a.name.localeCompare(b.name));
+  const admitted = labelsIn([...(view === "addresses" ? s.addresses : view === "balancers" ? allBalancers : []).map((r) => r.admits)]);
   const shown = {
     hosts: [hosts.length, s.hosts.length],
     balancers: [balancers.length, allBalancers.length],
@@ -293,6 +313,9 @@ export function SurfacePage() {
   const lbNamed = (name: string | null, accountId?: string) => allBalancers.find((b) => b.name === name && b.accountId === accountId) ?? null;
   const openHost = open?.host ? s.hosts.find((h) => h.name === open.host && h.accountId === open.accountId) : undefined;
   const openLb = open?.lb ? lbNamed(open.lb, open.accountId) : openHost?.route ? lbNamed(openHost.route.loadBalancer, openHost.accountId) : null;
+  // The column shows once a scan recorded ranges for any row: older scans have none.
+  const lbAdmits = allBalancers.some((b) => b.admits);
+  const ipAdmits = s.addresses.some((a) => a.admits);
   const account = (a?: string) => multi && a && <div className="max-w-80 truncate text-sm text-kumo-subtle">{a}</div>;
 
   // Picking rows: each view names its rows by account and name (or address), since entities can share a hostname.
@@ -335,8 +358,17 @@ export function SurfacePage() {
         ]),
       balancers: () =>
         downloadCsv("keelson-load-balancers", [
-          ["load balancer", "cloud account", "region", "type", "internet-facing", "hostnames", "critical", "high", "medium", "low"],
-          ...pickedLbs.map((b) => [b.name, b.awsAccount, b.region, typeOf(b), b.internetFacing, b.hosts.join(" "), ...counts(b.findings)]),
+          ["load balancer", "cloud account", "region", "type", "internet-facing", "hostnames", "lets in", "critical", "high", "medium", "low"],
+          ...pickedLbs.map((b) => [
+            b.name,
+            b.awsAccount,
+            b.region,
+            typeOf(b),
+            b.internetFacing,
+            b.hosts.join(" "),
+            b.admits?.labels.join("; ") ?? "",
+            ...counts(b.findings),
+          ]),
         ]),
       addresses: () =>
         downloadCsv("keelson-addresses", [
@@ -348,6 +380,8 @@ export function SurfacePage() {
             "hostnames",
             "open ports (Shodan)",
             "open to anyone",
+            "lets in",
+            "known as",
             "known vulnerabilities",
             "critical",
             "high",
@@ -362,6 +396,8 @@ export function SurfacePage() {
             a.hosts.join(" "),
             a.shodan?.ports.join(" ") ?? "",
             a.open?.join("; ") ?? "",
+            a.admits?.labels.join("; ") ?? "",
+            (a.known ?? []).join("; "),
             a.shodan?.vulns ?? "",
             ...counts(a.findings),
           ]),
@@ -403,6 +439,18 @@ export function SurfacePage() {
                 value={params.get("q") || ""}
                 onChange={(e) => setParams({ q: e.target.value || null })}
               />
+              {(view === "balancers" || view === "addresses") && (admitted.length > 0 || letsIn) && (
+                <Select
+                  aria-label="Lets in"
+                  className="min-w-36 flex-1 sm:w-52 sm:flex-none"
+                  value={letsIn ?? ALL}
+                  onValueChange={(v) => setParams({ admits: v === ALL ? null : String(v) })}
+                  items={{
+                    [ALL]: "Lets in anyone",
+                    ...Object.fromEntries([...new Set([...admitted, ...(letsIn ? [letsIn] : [])])].map((l) => [l, `Lets in: ${l}`])),
+                  }}
+                />
+              )}
               <span className="inline-flex items-center gap-2 text-sm text-kumo-subtle">
                 <Switch aria-label="Only with open findings" checked={issuesOnly} onCheckedChange={(v: boolean) => setParams({ issues: v ? "1" : null })} />
                 <span aria-hidden>Only with open findings</span>
@@ -494,6 +542,7 @@ export function SurfacePage() {
                   <Table.Head className="whitespace-nowrap">Hostnames</Table.Head>
                   <Table.Head className="whitespace-nowrap">Rules</Table.Head>
                   <Table.Head className="whitespace-nowrap">Targets</Table.Head>
+                  {lbAdmits && <Table.Head className="whitespace-nowrap">Lets in</Table.Head>}
                   <Table.Head className="whitespace-nowrap">Open findings</Table.Head>
                 </Table.Row>
               </Table.Header>
@@ -532,6 +581,11 @@ export function SurfacePage() {
                           </>
                         )}
                       </Table.Cell>
+                      {lbAdmits && (
+                        <Table.Cell className="min-w-36 max-w-64">
+                          <AdmitsLabels admits={b.admits} />
+                        </Table.Cell>
+                      )}
                       <Table.Cell>
                         <Findings counts={b.findings} />
                       </Table.Cell>
@@ -556,6 +610,7 @@ export function SurfacePage() {
                   <Table.Head className="whitespace-nowrap">Hostnames</Table.Head>
                   <Table.Head className="whitespace-nowrap">Open ports (Shodan)</Table.Head>
                   <Table.Head className="whitespace-nowrap">Security groups admit anyone to</Table.Head>
+                  {ipAdmits && <Table.Head className="whitespace-nowrap">Lets in</Table.Head>}
                   <Table.Head className="whitespace-nowrap">Known vulnerabilities</Table.Head>
                   <Table.Head className="whitespace-nowrap">Open findings</Table.Head>
                 </Table.Row>
@@ -572,6 +627,9 @@ export function SurfacePage() {
                           {a.ip}
                         </Link>
                         {a.origin && <Badge variant="neutral">Origin</Badge>}
+                        {a.known?.map((t) => (
+                          <LabelBadge key={t} label={t} />
+                        ))}
                       </span>
                       {account(a.account)}
                     </Table.Cell>
@@ -610,6 +668,11 @@ export function SurfacePage() {
                         <span className="font-sans text-kumo-subtle">Nothing</span>
                       )}
                     </Table.Cell>
+                    {ipAdmits && (
+                      <Table.Cell className="min-w-36 max-w-64">
+                        <AdmitsLabels admits={a.admits} />
+                      </Table.Cell>
+                    )}
                     <Table.Cell className="whitespace-nowrap tabular-nums">
                       {a.shodan?.seen ? (
                         a.shodan.vulns ? (

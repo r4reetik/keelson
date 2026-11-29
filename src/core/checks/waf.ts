@@ -4,6 +4,7 @@
 import { defineChecks } from "./define.ts";
 import { proxiedZone } from "./helpers.ts";
 import { prefixLength } from "./expr.ts";
+import { withAdmits } from "../admits.ts";
 import { RULESET, WEAK_SECURITY_LEVELS } from "../cf-constants.ts";
 import type { Inventory, ZoneInventory } from "../types.ts";
 
@@ -192,6 +193,11 @@ export default defineChecks(
       if (t === "ip_range" && prefixLength(v) <= BROAD_ALLOW_PREFIX) return `${v} (${(2 ** (32 - prefixLength(v))).toLocaleString("en-US")} addresses)`;
       return null;
     };
+    /** The range an allow rule lets past the WAF, for known addresses to name. */
+    const ranges = (r: { configuration?: { target?: string; value?: string } }) =>
+      r.configuration?.target === "ip" || r.configuration?.target === "ip_range" || r.configuration?.target === "ip6"
+        ? [String(r.configuration.value ?? "")]
+        : [];
     for (const r of inv.accountIpRules || []) {
       const why = broadAllow(r);
       report("WAF-020", {
@@ -199,6 +205,7 @@ export default defineChecks(
         pass: !why,
         link: d.ipRules,
         detail: `An account-wide IP Access rule allows ${why}${r.notes ? ` ("${r.notes}")` : ""} to skip security on every zone.`,
+        evidence: why ? withAdmits(null, ranges(r)) : null,
       });
     }
 
@@ -305,6 +312,7 @@ export default defineChecks(
           pass: !why,
           link: d.zone(zone, "security/waf/tools"),
           detail: `An IP Access rule on ${zone} allows ${why}${r.notes ? ` ("${r.notes}")` : ""} to skip the WAF, rate limiting and bot protection.`,
+          evidence: why ? withAdmits(null, ranges(r)) : null,
         });
       }
 

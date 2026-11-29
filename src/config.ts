@@ -5,8 +5,9 @@
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, chmodSync, rmSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
+import { fieldKey, methodsOf, namedParts, PROVIDER_INFO, type CredentialField, type ProviderId } from "./shared/providers.ts";
 
-export type TokenKind = "user" | "account" | null;
+export type TokenKind = "user" | "account" | "role" | null;
 
 export interface StoredToken {
   token: string;
@@ -64,9 +65,9 @@ export class TokenVault {
     this.#write();
   }
 
-  hint(id: string): string | null {
+  hint(id: string, provider?: ProviderId): string | null {
     const t = this.#tokens[id];
-    return t ? maskToken(t.token) : null;
+    return t ? maskToken(t.token, provider) : null;
   }
 
   #write(): void {
@@ -96,7 +97,20 @@ export function removeLegacyConfig(dataDir: string): void {
 }
 
 /** "…a1b2" — the only part of a token ever shown in the UI or logs. */
-export const maskToken = (t: string): string => {
+export const maskToken = (t: string, provider?: ProviderId): string => {
+  // A credential of named parts (an AWS role) says how it signs in, the end of the part that names it, and the role it assumes.
+  const named = namedParts(t);
+  if (named) {
+    const m = provider ? methodsOf(PROVIDER_INFO[provider]).find((x) => x.id === named.method) : undefined;
+    if (!m) return "Saved";
+    const value = (pick: (f: CredentialField) => boolean | undefined) => {
+      const i = m.fields.findIndex(pick);
+      return i < 0 ? "" : (named.parts[fieldKey(m.fields[i], i)] ?? "");
+    };
+    const id = value((f) => f.hint);
+    const role = value((f) => f.bindsEntity);
+    return `${m.label}${id ? ` …${id.slice(-4)}` : ""}${role ? ` → ${role}` : ""}`;
+  }
   // A private key always ends in "-----", which tells nothing apart; the App ID before it isn't secret and does (GitHub).
   const app = /^([^:\s]{1,40}):[\s\S]*-----BEGIN [A-Z ]+-----/.exec(t);
   if (app) return `App ${app[1]}`;

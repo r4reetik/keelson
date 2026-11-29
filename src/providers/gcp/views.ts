@@ -4,13 +4,14 @@
 // Cloud's own words.
 
 import { inCloudflare, isInternal } from "../../core/cloudflare-ranges.ts";
+import { originRanges, rangesField } from "../../core/admits.ts";
 import { addressHistory } from "../../core/addresses.ts";
 import { appliesTo, covers, dashFor, openToAll, OPEN } from "./checks/define.ts";
 import type { AddressHistory, AwsExposureLink, AwsOrigin, ProviderLinks, ResourceRow, ResourcesView } from "../../shared/api.ts";
 import type { WorkloadLink } from "../../shared/images.ts";
 import type { Result } from "../../core/types.ts";
 import { countBySeverity, type SeverityCounts } from "../../shared/severity.ts";
-import { GLOBAL, type GcpInstance, type GcpInventory } from "./types.ts";
+import { GLOBAL, type GcpFirewallRule, type GcpInstance, type GcpInventory } from "./types.ts";
 
 /** The project's buckets, by name; null when they couldn't be listed. */
 export function ownEndpoints(inv: GcpInventory): NonNullable<ProviderLinks["gcpEndpoints"]> | null {
@@ -32,17 +33,18 @@ export function ownAddresses(inv: GcpInventory): string[] | null {
 }
 
 /** Who an instance's firewall rules let in on ports 80 and 443, in the shape AWS's origins use. */
-export function webFrom(inv: GcpInventory, i: GcpInstance): { web: AwsOrigin["web"]; rules: string[] } | null {
+export function webFrom(inv: GcpInventory, i: GcpInstance): { web: AwsOrigin["web"]; rules: string[]; ranges: string[] } | null {
   if (!inv.firewalls) return null;
   const rules = inv.firewalls.filter(
     (r) => r.action === "allow" && r.direction === "INGRESS" && !r.disabled && appliesTo(r, i) && (covers(r, 80) || covers(r, 443)),
   );
   if (!rules.length) return null;
-  const open = rules.filter(openToAll);
-  if (open.length) return { web: "open", rules: open.map((r) => r.name) };
+  // Every range the rules admit on the web ports, for known addresses to name.
   const sources = rules.flatMap((r) => r.sources);
+  const open = rules.filter(openToAll);
+  if (open.length) return { web: "open", rules: open.map((r) => r.name), ranges: sources };
   const other = sources.some((s) => !inCloudflare(s) && !isInternal(s));
-  return { web: other ? "other" : "cloudflare", rules: rules.map((r) => r.name) };
+  return { web: other ? "other" : "cloudflare", rules: rules.map((r) => r.name), ranges: sources };
 }
 
 export function ownOrigins(inv: GcpInventory): AwsOrigin[] | null {
@@ -53,7 +55,17 @@ export function ownOrigins(inv: GcpInventory): AwsOrigin[] | null {
       .flatMap((ip): AwsOrigin[] => {
         const w = webFrom(inv, i);
         return w
-          ? [{ kind: "ip", name: ip, region: i.region, resource: `instance ${i.name}`, web: w.web, groups: w.rules.map((r) => ({ id: r, name: r })) }]
+          ? [
+              {
+                kind: "ip",
+                name: ip,
+                region: i.region,
+                resource: `instance ${i.name}`,
+                web: w.web,
+                groups: w.rules.map((r) => ({ id: r, name: r })),
+                ...originRanges(w.ranges),
+              },
+            ]
           : [];
       }),
   );
@@ -85,9 +97,14 @@ export function exposureLinks(inv: GcpInventory): AwsExposureLink[] | null {
                 }),
               )
           : null,
+        ...rangesField(rulesFor(inv, i).flatMap((r) => r.sources)),
       })),
   );
 }
+
+/** The enabled ingress allow rules that apply to an instance: who may reach it, on some port. */
+const rulesFor = (inv: GcpInventory, i: GcpInstance) =>
+  (inv.firewalls ?? []).filter((r) => r.action === "allow" && r.direction === "INGRESS" && !r.disabled && appliesTo(r, i));
 
 /** Host records in Cloud DNS's public zones; null unless every zone's records were read. */
 export function gcpDnsRecords(inv: GcpInventory): NonNullable<ProviderLinks["gcpDns"]> | null {
@@ -146,6 +163,9 @@ export function gcpLinks(inv: GcpInventory): ProviderLinks {
 export const gcpAddressHistory = (previous: AddressHistory | null | undefined, inv: GcpInventory): AddressHistory =>
   addressHistory(previous, ownAddresses(inv), inv.now);
 
+/** A firewall rule's protocols and ports: "tcp:22,3389; udp". */
+const ports = (r: GcpFirewallRule) => r.rules.map((x) => `${x.protocol}${x.ports.length ? `:${x.ports.join(",")}` : ""}`).join("; ");
+
 /** One row per resource, in Google Cloud's words, with how the internet reaches it and its open findings. */
 export function resourceView(inv: GcpInventory, failures: Result[]): ResourcesView {
   const d = dashFor(inv.projectId);
@@ -164,6 +184,8 @@ export function resourceView(inv: GcpInventory, failures: Result[]): ResourcesVi
       name: i.name,
       region: i.region,
       exposure: i.publicIps.length ? `External address ${i.publicIps.join(", ")}` : null,
+      // Who its firewall rules let in, on any port, for known addresses.
+      ...rangesField(rulesFor(inv, i).flatMap((r) => r.sources)),
       facts: [i.status.toLowerCase(), i.os, i.serviceAccount ? `Runs as ${i.serviceAccount}` : "No service account", i.osLogin ? "OS Login" : null].filter(
         (x): x is string => !!x,
       ),
@@ -181,6 +203,8 @@ export function resourceView(inv: GcpInventory, failures: Result[]): ResourcesVi
           ? `Public endpoint, ${k.authorizedNetworks.length} authorized networks`
           : "Public endpoint open to anyone"
         : null,
+      // Without authorized networks a public endpoint takes every address.
+      ...rangesField(k.publicEndpoint ? (k.authorizedNetworks ?? ["0.0.0.0/0", "::/0"]) : []),
       facts: [
         `Kubernetes ${k.version}`,
         k.releaseChannel ? `${k.releaseChannel.toLowerCase()} channel` : "No release channel",
@@ -225,17 +249,20 @@ export function resourceView(inv: GcpInventory, failures: Result[]): ResourcesVi
       ].filter((x): x is string => !!x),
       link: d.loadBalancers,
     });
+  // Ingress rules that let in the internet, or any public range: who those are is what known addresses name.
   for (const r of inv.firewalls ?? [])
-    if (openToAll(r) && r.action === "allow")
+    if (r.action === "allow" && r.direction === "INGRESS" && !r.disabled && (openToAll(r) || r.sources.some((x) => !isInternal(x))))
       row({
         kind: "Firewall rule",
         group: "Networking",
         id: r.name,
         name: r.name,
         region: GLOBAL,
-        exposure: `Open to the internet: ${r.rules.map((x) => `${x.protocol}${x.ports.length ? `:${x.ports.join(",")}` : ""}`).join("; ")}`,
+        exposure: openToAll(r) ? `Open to the internet: ${ports(r)}` : null,
+        ...rangesField(r.sources),
         facts: [
           `Network ${r.network}`,
+          ...(openToAll(r) ? [] : [`From ${r.sources.length === 1 ? r.sources[0] : `${r.sources.length} ranges`}: ${ports(r)}`]),
           r.targetTags.length
             ? `Tags ${r.targetTags.join(", ")}`
             : r.targetServiceAccounts.length
@@ -271,6 +298,7 @@ export function resourceView(inv: GcpInventory, failures: Result[]): ResourcesVi
       exposure: s.publicIp
         ? `Public address ${s.publicIp}${s.authorized.length ? `, authorized ${s.authorized.map((n) => n.value).join(", ")}` : ", no authorized networks"}`
         : null,
+      ...rangesField(s.publicIp ? s.authorized.map((n) => n.value) : []),
       facts: [
         s.version.replace(/_/g, " "),
         s.sslMode === "ALLOW_UNENCRYPTED_AND_ENCRYPTED" ? "TLS optional" : "TLS required",

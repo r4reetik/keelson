@@ -12,7 +12,7 @@ import { groupBy } from "../shared/collections.ts";
 import type { Confidence, Finding, FindingBrief, FindingEvent, FindingSource } from "../shared/api.ts";
 
 /** A finding before it's tagged with its account's display name and entity. */
-export type StoredFinding = Omit<Finding, "account" | "entity">;
+export type StoredFinding = Omit<Finding, "account" | "entity" | "admits">;
 
 /** A triage change. Fields left undefined keep their current value. */
 export type TriagePatch = Partial<Pick<Triage, "status" | "owner" | "note" | "dueDate" | "acceptUntil">>;

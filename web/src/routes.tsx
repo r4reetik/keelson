@@ -18,6 +18,7 @@ import {
   PackageIcon,
   SealCheckIcon,
   ShareNetworkIcon,
+  AddressBookIcon,
   GlobeIcon,
   ListChecksIcon,
   StackIcon,
@@ -226,6 +227,15 @@ export const ROUTES: RouteDef[] = [
     global: true,
     permission: "networks",
     page: page(() => import("./pages/Networks.tsx"), "NetworksPage"),
+  },
+  {
+    path: "/addresses",
+    label: "Known addresses",
+    group: "Manage",
+    icon: AddressBookIcon,
+    global: true,
+    withoutAccounts: true,
+    page: page(() => import("./pages/Addresses.tsx"), "AddressesPage"),
   },
   {
     path: "/users",

@@ -15,9 +15,48 @@ export interface CredentialField {
   secret: boolean;
   placeholder?: string;
   /** A file people download and paste whole (a Google service account's JSON key): it can also be chosen from disk. */
-  file?: { accept: string };
+  file?: { accept: string; label?: string };
   /** May be left empty: the provider then reads only what needs no credential. */
   optional?: boolean;
+  /** Its name in a credential made of named parts (a CredentialMethod's): "roleName". */
+  key?: string;
+  /** Several lines: a certificate, a list. */
+  multiline?: boolean;
+  /** Its last characters tell this credential apart on the Accounts page (a key ID). Never a secret. */
+  hint?: boolean;
+  /** Names something on the machine Keelson runs on (a file): only someone not limited to some entities may fill it. */
+  onMachine?: boolean;
+  /** One line under the field: what goes in it, or what leaving it empty does. */
+  description?: string;
+  /** A fixed set of choices instead of free text; the first is chosen to start with. */
+  choices?: { value: string; label: string }[];
+  /** Asked only when another field of the same method is filled (or holds one of `is`). */
+  when?: { key: string; is?: string[] };
+  /**
+   * Filled, it makes the credential reach accounts through a role each of them trusts for one entity (AWS's role to
+   * assume): the server then binds it to that entity's external ID, so the entity is chosen before it is checked.
+   */
+  bindsEntity?: boolean;
+}
+
+/**
+ * One way to sign in to a platform that has several (AWS: an access key, the machine's own role, a certificate, an
+ * OIDC token). The first is the provider's `fields`, stored as it always was; the others are stored as named parts.
+ */
+export interface CredentialMethod {
+  id: string;
+  label: string;
+  /** When to pick it, in a sentence. */
+  description: string;
+  /** What this kind of credential is called in sentences ("access key", "role"). */
+  credential: string;
+  fields: CredentialField[];
+  /**
+   * The identity of the machine Keelson runs on, nothing pasted. Used on its own it reaches the operator's account, so
+   * only someone who isn't limited to some entities may use it that way; reaching an entity's accounts through a role
+   * they trust for that entity is anyone's.
+   */
+  machine?: boolean;
 }
 
 /**
@@ -53,10 +92,12 @@ export interface ProviderInfo {
   credential: string;
   /** The credential's inputs, in order. Several are joined with ":" before they're sent (CREDENTIAL_SEPARATOR). */
   fields: CredentialField[];
+  /** Other ways to sign in, when the platform has several. The first is `fields` (with their keys); see credentialOf. */
+  methods?: CredentialMethod[];
   /** Whether the provider can issue a credential that only reads. Where it can't, Keelson's GET-only rule is the protection. */
   readOnlyCredential: boolean;
-  /** What kind of credential an account uses, when the provider has several (a user's or an account's): shown on the Accounts page. */
-  credentialKinds?: { user?: string; account?: string };
+  /** What kind of credential an account uses, when the provider has several (a user's, an account's, a role's): shown on the Accounts page. */
+  credentialKinds?: { user?: string; account?: string; role?: string };
   /** What the provider calls the place its settings are changed: "dashboard", "console". */
   dashboard: string;
   /** The only place the credential is sent. */
@@ -92,6 +133,44 @@ export interface ProviderInfo {
 }
 
 export const CREDENTIAL_SEPARATOR = ":";
+
+/** An AWS access key, the first way to sign in to AWS. */
+const AWS_KEY_FIELDS: CredentialField[] = [
+  { key: "accessKeyId", label: "Access key ID", secret: false, placeholder: "AKIA…", hint: true },
+  { key: "secretAccessKey", label: "Secret access key", secret: true },
+];
+
+/** The role Keelson assumes in each AWS account it scans, whichever way it signed in. */
+const AWS_ROLE_FIELDS: CredentialField[] = [
+  {
+    key: "roleName",
+    label: "Role to assume in each account",
+    secret: false,
+    optional: true,
+    placeholder: "KeelsonAudit",
+    bindsEntity: true,
+    description: "Leave it empty to scan only the account Keelson signs in to.",
+  },
+  {
+    key: "accounts",
+    label: "Accounts",
+    secret: false,
+    optional: true,
+    multiline: true,
+    placeholder: "111122223333\n444455556666",
+    when: { key: "roleName" },
+    description: "12-digit account IDs, one per line.",
+  },
+  {
+    key: "organization",
+    label: "Organization account",
+    secret: false,
+    optional: true,
+    placeholder: "Management or delegated administrator account ID",
+    when: { key: "roleName" },
+    description: "Offers every active account in the AWS organization.",
+  },
+];
 
 export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
   cloudflare: {
@@ -150,11 +229,100 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
     blurb: "IAM, S3, security groups, databases, CloudFront, load balancers and Route 53",
     covers: "IAM, S3, security groups, databases, CloudFront, load balancers and Route 53",
     credential: "access key",
-    fields: [
-      { label: "Access key ID", secret: false, placeholder: "AKIA…" },
-      { label: "Secret access key", secret: true },
+    fields: AWS_KEY_FIELDS,
+    methods: [
+      {
+        id: "key",
+        label: "Access key",
+        credential: "access key",
+        description: "An IAM user's access key. Works wherever Keelson runs.",
+        fields: [...AWS_KEY_FIELDS, ...AWS_ROLE_FIELDS],
+      },
+      {
+        id: "machine",
+        label: "This machine's role",
+        credential: "role",
+        description: "Keelson runs on AWS (ECS, EKS or EC2) and uses the role the platform gives it. Nothing to paste, nothing that expires.",
+        machine: true,
+        fields: AWS_ROLE_FIELDS,
+      },
+      {
+        id: "rolesAnywhere",
+        label: "Certificate (IAM Roles Anywhere)",
+        credential: "certificate",
+        description: "Keelson runs outside AWS and signs in with a certificate from a certificate authority you registered with IAM Roles Anywhere.",
+        fields: [
+          {
+            key: "certificate",
+            label: "Certificate",
+            secret: false,
+            multiline: true,
+            placeholder: "-----BEGIN CERTIFICATE-----",
+            file: { accept: ".pem,.crt,.cer", label: "Choose the certificate" },
+          },
+          {
+            key: "privateKey",
+            label: "Private key",
+            secret: true,
+            placeholder: "-----BEGIN PRIVATE KEY-----",
+            file: { accept: ".pem,.key", label: "Choose the key" },
+            description: "RSA or EC, unencrypted. It stays in Keelson's vault and signs each request for a session.",
+          },
+          {
+            key: "chain",
+            label: "Intermediate certificates",
+            secret: false,
+            optional: true,
+            multiline: true,
+            placeholder: "-----BEGIN CERTIFICATE-----",
+            description: "Only when the certificate wasn't issued by the trust anchor's own authority.",
+          },
+          { key: "trustAnchorArn", label: "Trust anchor ARN", secret: false, placeholder: "arn:aws:rolesanywhere:…:trust-anchor/…" },
+          { key: "profileArn", label: "Profile ARN", secret: false, placeholder: "arn:aws:rolesanywhere:…:profile/…" },
+          { key: "roleArn", label: "Role ARN", secret: false, placeholder: "arn:aws:iam::111122223333:role/keelson" },
+          ...AWS_ROLE_FIELDS,
+        ],
+      },
+      {
+        id: "oidc",
+        label: "OIDC token (Kubernetes, Google Cloud, Azure)",
+        credential: "token",
+        description: "Keelson runs on another platform and trades the identity token that platform gives it for an AWS role, through an OIDC provider in IAM.",
+        machine: true,
+        fields: [
+          {
+            key: "source",
+            label: "Token from",
+            secret: false,
+            choices: [
+              { value: "file", label: "A token file (Kubernetes, or any platform that writes one)" },
+              { value: "google", label: "Google Cloud's metadata server" },
+              { value: "azure", label: "Azure's managed identity" },
+            ],
+          },
+          {
+            key: "tokenFile",
+            label: "Token file",
+            secret: false,
+            placeholder: "/var/run/secrets/tokens/aws",
+            when: { key: "source", is: ["file"] },
+            onMachine: true,
+            description: "A path on the machine Keelson runs on. Kubernetes writes one with a projected service account token.",
+          },
+          {
+            key: "audience",
+            label: "Audience",
+            secret: false,
+            placeholder: "sts.amazonaws.com",
+            when: { key: "source", is: ["google", "azure"] },
+            description: "The audience the OIDC provider in IAM expects. For Azure, the application ID URI.",
+          },
+          { key: "roleArn", label: "Role ARN", secret: false, placeholder: "arn:aws:iam::111122223333:role/keelson" },
+          ...AWS_ROLE_FIELDS,
+        ],
+      },
     ],
-    credentialKinds: { user: "IAM user key", account: "Root user key" },
+    credentialKinds: { user: "IAM user key", account: "Root user key", role: "Role" },
     threatDetection: "GuardDuty",
     dashboard: "console",
     readOnlyCredential: true,
@@ -400,6 +568,73 @@ export const providerForId = (id: string): ProviderId | null => BY_STRICTEST_ID.
 
 /** Providers that are platforms with accounts of their own, not the per-entity view from outside (Sonar). */
 export const PLATFORMS: readonly ProviderId[] = PROVIDERS.filter((p) => !PROVIDER_INFO[p].perEntity);
+
+/** A provider's ways to sign in: its methods, or its fields as the one way. */
+export const methodsOf = (info: ProviderInfo): CredentialMethod[] =>
+  info.methods ?? [{ id: "", label: capitalizeFirst(info.credential), credential: info.credential, description: "", fields: info.fields }];
+
+const capitalizeFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+/** A field's name in a draft: its key, or its position for a provider whose fields have none. */
+export const fieldKey = (f: CredentialField, i: number): string => f.key ?? String(i);
+
+/** Whether a field is asked for, given what the method's other fields hold. */
+export const fieldShown = (f: CredentialField, values: Record<string, string>): boolean =>
+  !f.when || (f.when.is ? f.when.is.includes(values[f.when.key] ?? "") : !!(values[f.when.key] ?? "").trim());
+
+/** What a field holds before anything is typed: a choice's first option, else nothing. */
+export const fieldStart = (f: CredentialField): string => f.choices?.[0]?.value ?? "";
+
+/**
+ * The credential as it is sent and stored. A provider's plain fields are joined in order with ":" ("<key ID>:<secret>"),
+ * as they always have been. Any other method, or the first one given more than its plain fields (a role to assume), is
+ * JSON: {"method": id, …its filled parts}. Empty while a required field is.
+ */
+export function credentialOf(info: ProviderInfo, methodId: string, values: Record<string, string>): string {
+  const methods = methodsOf(info);
+  const m = methods.find((x) => x.id === methodId) ?? methods[0];
+  const asked = m.fields.map((f, i) => ({ f, k: fieldKey(f, i) })).filter(({ f }) => fieldShown(f, values));
+  const value = (k: string) => (values[k] ?? "").trim();
+  if (asked.some(({ f, k }) => !f.optional && !value(k))) return "";
+  const filled = asked.filter(({ k }) => value(k));
+  const plain = info.fields.map((f, i) => fieldKey(f, i));
+  if (m === methods[0] && filled.every(({ k }) => plain.includes(k)))
+    return filled.length ? info.fields.map((f, i) => value(fieldKey(f, i))).join(CREDENTIAL_SEPARATOR) : "";
+  return JSON.stringify({ method: m.id, ...Object.fromEntries(filled.map(({ k }) => [k, value(k)])) });
+}
+
+/** A credential made of named parts (see credentialOf), or null for one stored as plain fields. */
+export function namedParts(token: string): { method: string; parts: Record<string, string> } | null {
+  if (!token.trimStart().startsWith("{")) return null;
+  try {
+    const j = JSON.parse(token) as Record<string, unknown>;
+    if (!j || typeof j !== "object" || typeof j.method !== "string") return null;
+    const parts = Object.fromEntries(Object.entries(j).filter(([k, v]) => k !== "method" && typeof v === "string")) as Record<string, string>;
+    return { method: j.method, parts };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a credential uses what belongs to the machine Keelson runs on rather than something its user brought: the
+ * machine's own identity without a role an entity's account trusts (so it reaches the operator's account), or a path
+ * on the machine. Only someone not limited to some entities may add such a credential.
+ */
+export function usesMachine(info: ProviderInfo, token: string): boolean {
+  const named = namedParts(token);
+  const m = named && methodsOf(info).find((x) => x.id === named.method);
+  if (!named || !m) return false;
+  const filled = (f: CredentialField, i: number) => !!(named.parts[fieldKey(f, i)] ?? "").trim();
+  if (m.fields.some((f, i) => f.onMachine && filled(f, i))) return true;
+  return !!m.machine && !m.fields.some((f, i) => f.bindsEntity && filled(f, i));
+}
+
+/** Whether a draft reaches accounts through a role they trust for one entity, so it must be bound to that entity first. */
+export function boundToEntity(info: ProviderInfo, methodId: string, values: Record<string, string>): boolean {
+  const m = methodsOf(info).find((x) => x.id === methodId) ?? methodsOf(info)[0];
+  return m.fields.some((f, i) => f.bindsEntity && fieldShown(f, values) && !!(values[fieldKey(f, i)] ?? "").trim());
+}
 
 /** "Cloudflare", "Cloudflare and Vercel", "Cloudflare, Vercel and AWS". Without a list, every platform (not Sonar's internet). */
 export function providerList(providers: readonly ProviderId[] = PLATFORMS, last = "and"): string {

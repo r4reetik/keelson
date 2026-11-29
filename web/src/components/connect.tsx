@@ -6,23 +6,48 @@
 // provider's name.
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Banner, Button, CodeBlock, Input, Link, Select, SensitiveInput, Table, LayerCard, useKumoToastManager } from "@cloudflare/kumo";
-import { ArrowSquareOutIcon, CheckCircleIcon, WarningIcon, XCircleIcon } from "@phosphor-icons/react";
+import {
+  Badge,
+  Banner,
+  Button,
+  ClipboardText,
+  CodeBlock,
+  Input,
+  InputArea,
+  Link,
+  Radio,
+  Select,
+  SensitiveInput,
+  Table,
+  LayerCard,
+  useKumoToastManager,
+} from "@cloudflare/kumo";
+import { ArrowSquareOutIcon, CheckCircleIcon, InfoIcon, WarningIcon, XCircleIcon } from "@phosphor-icons/react";
 import {
   accountIdForEntity,
   alibabaPolicy,
   api,
+  boundToEntity,
   capitalize,
-  CREDENTIAL_SEPARATOR,
+  credentialOf,
+  fieldKey,
+  fieldShown,
+  fieldStart,
   gcpRoleCommands,
   githubAppTemplate,
   link,
+  methodsOf,
   plural,
   PROVIDER_INFO,
   sameName,
+  useApi,
+  type CredentialField,
+  type CredentialMethod,
+  type MachineIdentity,
   type ProviderId,
   type SessionEntity,
   type TemplateResponse,
+  type TrustSetup,
   workspaceScopes,
 } from "../lib.ts";
 import { FormGrid } from "./ui.tsx";
@@ -34,8 +59,11 @@ export type Connected = AddAccountsResponse;
 
 const NEW = "new";
 
-/** How to create the credential, one set of steps per provider. A new provider doesn't compile until it has one. */
-const TOKEN_HELP: Record<ProviderId, () => React.ReactNode> = {
+/**
+ * How to create the credential, one set of steps per provider. A new provider doesn't compile until it has one. The
+ * flow's state is passed along, for steps that depend on the way chosen to sign in (AWS).
+ */
+const TOKEN_HELP: Record<ProviderId, (props: { c?: Connect }) => React.ReactNode> = {
   cloudflare: CloudflareTokenHelp,
   vercel: VercelTokenHelp,
   aws: AwsTokenHelp,
@@ -48,72 +76,159 @@ const TOKEN_HELP: Record<ProviderId, () => React.ReactNode> = {
   internet: InternetTokenHelp,
 };
 
-export function TokenHelp({ provider = "cloudflare" }: { provider?: ProviderId }) {
+export function TokenHelp({ provider = "cloudflare", c }: { provider?: ProviderId; c?: Connect }) {
   const Help = TOKEN_HELP[provider];
-  return <Help />;
+  return <Help c={c} />;
 }
 
-/** The credential as it is sent and stored: one field as it is, several joined in order. */
-export const joinCredential = (values: string[]) => (values.every((v) => v) ? values.join(CREDENTIAL_SEPARATOR) : "");
+/** What is typed so far: the way to sign in, and each of its fields by key (by position for a provider without methods). */
+export interface Draft {
+  method: string;
+  values: Record<string, string>;
+}
+
+/** A blank draft for a way to sign in, its choices at their first option. */
+export function emptyDraft(provider: ProviderId, method?: string): Draft {
+  const methods = methodsOf(PROVIDER_INFO[provider]);
+  const m = methods.find((x) => x.id === method) ?? methods[0];
+  return { method: m.id, values: Object.fromEntries(m.fields.map((f, i) => [fieldKey(f, i), fieldStart(f)])) };
+}
+
+/** The credential a draft makes, as it is sent and stored (see credentialOf). */
+export const draftCredential = (provider: ProviderId, d: Draft): string => credentialOf(PROVIDER_INFO[provider], d.method, d.values);
+
+/** The way to sign in a draft uses. */
+export const methodOf = (provider: ProviderId, d: Draft): CredentialMethod => {
+  const methods = methodsOf(PROVIDER_INFO[provider]);
+  return methods.find((m) => m.id === d.method) ?? methods[0];
+};
 
 /**
- * The provider's credential inputs: one for a token, two for an AWS access key. Secret fields
- * are hidden while typing. The description sits under the last field.
+ * The provider's credential inputs: one for a token, two for an AWS access key, and for a platform with several ways
+ * to sign in, a choice of them first. Secret fields are hidden while typing. The description sits under the last field.
  */
 export function CredentialFields({
   provider,
-  values,
+  draft,
   onChange,
   onEnter,
   description,
   error,
 }: {
   provider: ProviderId;
-  values: string[];
-  onChange: (values: string[]) => void;
+  draft: Draft;
+  onChange: (draft: Draft) => void;
   onEnter?: () => void;
   description?: string;
   error?: string;
 }) {
-  const fields = PROVIDER_INFO[provider].fields;
-  const inputs = fields.map((f, i) => {
-    const last = i === fields.length - 1;
-    const props = {
+  const methods = methodsOf(PROVIDER_INFO[provider]);
+  const m = methodOf(provider, draft);
+  const fields = m.fields.map((f, i) => ({ f, k: fieldKey(f, i) })).filter(({ f }) => fieldShown(f, draft.values));
+  const set = (k: string, v: string) => onChange({ ...draft, values: { ...draft.values, [k]: v } });
+  // The fields that go side by side: short one-line inputs. Lists, certificates and choices take the full width.
+  const wide = (f: CredentialField) => !!(f.multiline || f.choices || f.file || f.description);
+  const inputs = fields.map(({ f, k }, n) => {
+    const last = n === fields.length - 1;
+    const common = {
       className: "w-full",
-      label: f.label,
+      label: f.optional ? `${f.label} (optional)` : f.label,
       placeholder: f.placeholder,
-      value: values[i] ?? "",
-      onChange: (e: React.ChangeEvent<HTMLInputElement>) => onChange(fields.map((_, j) => (j === i ? e.target.value.trim() : (values[j] ?? "")))),
-      // Enter submits a pasted credential, like a form.
-      onKeyDown: (e: React.KeyboardEvent) => {
-        if (e.key === "Enter") onEnter?.();
-      },
-      description: last ? description : undefined,
+      description: last ? [f.description, description].filter(Boolean).join(" ") || undefined : f.description,
       variant: (last && error ? "error" : "default") as "error" | "default",
       error: last ? error || undefined : undefined,
     };
-    const input = f.secret ? <SensitiveInput key={f.label} {...props} /> : <Input key={f.label} {...props} autoComplete="off" spellCheck={false} />;
-    if (!f.file) return input;
-    // A downloaded key file can be chosen instead of pasted; it is read here and never leaves the browser except as the credential.
-    const choose = (file: File | undefined) => file?.text().then((text) => onChange(fields.map((_, j) => (j === i ? text.trim() : (values[j] ?? "")))));
-    return (
-      <div key={f.label} className="flex flex-col gap-2">
+    let input: React.ReactNode;
+    if (f.choices)
+      input = (
+        <Select
+          className="w-full"
+          label={f.label}
+          hideLabel={false}
+          value={draft.values[k] || fieldStart(f)}
+          onValueChange={(v) => set(k, String(v))}
+          description={f.description}
+          items={Object.fromEntries(f.choices.map((c) => [c.value, c.label]))}
+        />
+      );
+    else if (f.multiline && !f.secret)
+      input = <InputArea {...common} value={draft.values[k] ?? ""} onValueChange={(v) => set(k, v)} minRows={f.file ? 4 : 2} maxRows={10} spellCheck={false} />;
+    else {
+      const props = {
+        ...common,
+        value: draft.values[k] ?? "",
+        onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(k, e.target.value.trim()),
+        // Enter submits a pasted credential, like a form.
+        onKeyDown: (e: React.KeyboardEvent) => {
+          if (e.key === "Enter") onEnter?.();
+        },
+      };
+      input = f.secret ? <SensitiveInput {...props} /> : <Input {...props} autoComplete="off" spellCheck={false} />;
+    }
+    const el = !f.file ? (
+      input
+    ) : (
+      // A downloaded key file can be chosen instead of pasted; it is read here and never leaves the browser except as the credential.
+      <div className="flex flex-col gap-2">
         {input}
-        <FileButton accept={f.file.accept} onFile={choose} />
+        <FileButton accept={f.file.accept} label={f.file.label} onFile={(file) => file?.text().then((text) => set(k, text.trim()))} />
+      </div>
+    );
+    return (
+      <div key={k} className={methods.length > 1 && wide(f) ? "sm:col-span-2" : undefined}>
+        {el}
       </div>
     );
   });
-  return fields.length > 1 ? <FormGrid>{inputs}</FormGrid> : inputs[0];
+  const grid = inputs.length > 1 ? <FormGrid>{inputs}</FormGrid> : (inputs[0] ?? null);
+  if (methods.length < 2) return grid;
+  return (
+    <div className="flex flex-col gap-4">
+      <Radio.Group
+        legend="How Keelson signs in"
+        appearance="card"
+        value={m.id}
+        // A different way to sign in starts from blank: nothing typed for one carries over to another.
+        onValueChange={(v) => onChange(emptyDraft(provider, String(v)))}
+      >
+        {methods.map((x) => (
+          <Radio.Item key={x.id} value={x.id} label={x.label} description={x.description} />
+        ))}
+      </Radio.Group>
+      {m.machine && <MachineLine provider={provider} />}
+      {grid}
+    </div>
+  );
+}
+
+/** Who the machine Keelson runs on is, for a way to sign in that uses its identity. */
+function MachineLine({ provider }: { provider: ProviderId }) {
+  const { data, loading } = useApi<MachineIdentity>(`/api/accounts/machine?provider=${provider}`);
+  if (loading || !data) return <span className="text-sm text-kumo-subtle">Asking the machine Keelson runs on who it is…</span>;
+  return data.found ? (
+    <Banner
+      icon={<CheckCircleIcon weight="fill" />}
+      title={`Keelson signs in with its ${data.label ?? "role"}`}
+      description={<span className="font-mono text-xs break-all">{data.identity}</span>}
+    />
+  ) : (
+    <Banner
+      variant="alert"
+      icon={<WarningIcon weight="fill" />}
+      title={`This machine has no ${PROVIDER_INFO[provider].label} identity Keelson can use`}
+      description={data.message ?? undefined}
+    />
+  );
 }
 
 /** Picks a file from disk, for a credential that is downloaded as one (a service account's JSON key). */
-function FileButton({ accept, onFile }: { accept: string; onFile: (file: File | undefined) => void }) {
+function FileButton({ accept, label, onFile }: { accept: string; label?: string; onFile: (file: File | undefined) => void }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <div>
       <input ref={input} type="file" accept={accept} className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
       <Button size="sm" variant="secondary" onClick={() => input.current?.click()}>
-        Choose the key file
+        {label ?? "Choose the key file"}
       </Button>
     </div>
   );
@@ -172,30 +287,148 @@ function VercelTokenHelp() {
   );
 }
 
-function AwsTokenHelp() {
+function AwsTokenHelp({ c }: { c?: Connect }) {
+  const strong = (text: string) => <span className="font-medium">{text}</span>;
+  const mono = (text: string) => <span className="font-mono text-sm">{text}</span>;
+  const out = (href: string, text: string) => (
+    <Link href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
+      {text} <ArrowSquareOutIcon />
+    </Link>
+  );
+  const images = (
+    <>
+      To have ECR images scanned, also allow {mono("ecr:GetAuthorizationToken")}, {mono("ecr:BatchGetImage")} and {mono("ecr:GetDownloadUrlForLayer")}: they
+      only read, and let Trivy pull an image to look inside it.
+    </>
+  );
+  const steps: Record<string, React.ReactNode[]> = {
+    key: [
+      <>
+        In the AWS console, go to {strong("IAM → Users → Create user")}. Name it keelson and leave console access off.{" "}
+        {out("https://console.aws.amazon.com/iam/home#/users/create", "Open IAM")}
+      </>,
+      <>
+        Choose {strong("Attach policies directly")} and attach AWS's managed {strong("SecurityAudit")} policy. It reads configuration only: it can't change
+        anything, and it can't read what is stored in your buckets or databases. {images} To scan other accounts through a role instead, the user needs only{" "}
+        {mono("sts:AssumeRole")}.
+      </>,
+      <>
+        Open the user, go to {strong("Security credentials → Create access key")}, choose {strong("Application running outside AWS")}, and paste the key ID and
+        the secret. A key reaches only its own account, unless you name a role to assume in each account.
+      </>,
+    ],
+    machine: [
+      <>
+        Give the role Keelson runs with (the ECS task role, the EKS Pod Identity or service account role, or the EC2 instance profile) AWS's managed{" "}
+        {strong("SecurityAudit")} policy to scan its own account. {images} To scan other accounts through a role, it needs only {mono("sts:AssumeRole")}.
+      </>,
+      <>
+        On EC2 with Keelson in Docker, set the instance's metadata hop limit to 2 ({mono("--http-put-response-hop-limit 2")}), or the container can't reach it.
+        On ECS and EKS, the platform gives the task or pod its role.
+      </>,
+      <>Nothing is pasted or stored: Keelson asks the platform for an hour-long session each time it scans, and renews it as it runs out.</>,
+    ],
+    rolesAnywhere: [
+      <>
+        In {strong("IAM Roles Anywhere")}, create a trust anchor from your certificate authority: AWS Private CA, or your own authority's certificate.{" "}
+        {out("https://console.aws.amazon.com/rolesanywhere/home", "Open IAM Roles Anywhere")}
+      </>,
+      <>
+        Create a role that trusts {mono("rolesanywhere.amazonaws.com")}, with {strong("SecurityAudit")} to scan its account (or only {mono("sts:AssumeRole")} to
+        reach others), and a profile for it with SecurityAudit as its session policy.
+      </>,
+      <>
+        Issue Keelson a certificate from that authority (RSA or EC). Paste it, its private key and the three ARNs. Keelson signs each request for a session with
+        the key; the key never leaves its vault.
+      </>,
+    ],
+    oidc: [
+      <>
+        In IAM, add an {strong("OpenID Connect identity provider")} for the platform Keelson runs on: the cluster's OIDC issuer for Kubernetes,{" "}
+        {mono("https://accounts.google.com")} for Google Cloud, or {mono("https://sts.windows.net/<tenant ID>/")} for Azure, with the audience Keelson asks for.{" "}
+        {out("https://console.aws.amazon.com/iam/home#/identity_providers/create", "Open identity providers")}
+      </>,
+      <>
+        Create a role that trusts that provider, limited in its {mono("sub")} condition to Keelson's own identity (its service account, its Google service
+        account's unique ID, or its managed identity's object ID), with {strong("SecurityAudit")} or only {mono("sts:AssumeRole")}.
+      </>,
+      <>
+        Kubernetes: mount a projected service account token with that audience and give its path. Google Cloud and Azure: Keelson asks the machine's metadata
+        service for a token; give the audience.
+      </>,
+    ],
+  };
+  const list = steps[c?.method.id ?? "key"] ?? steps.key;
   return (
-    <ol className="ml-5 list-decimal space-y-2 text-base text-kumo-default marker:text-kumo-subtle">
-      <li>
-        In the AWS console, go to <span className="font-medium">IAM → Users → Create user</span>. Name it keelson and leave console access off.{" "}
-        <Link href="https://console.aws.amazon.com/iam/home#/users/create" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
-          Open IAM <ArrowSquareOutIcon />
-        </Link>
-      </li>
-      <li>
-        Choose <span className="font-medium">Attach policies directly</span> and attach AWS's managed <span className="font-medium">SecurityAudit</span> policy.
-        It reads configuration only: it can't change anything, and it can't read what is stored in your buckets or databases.
-      </li>
-      <li>
-        To have container images in ECR scanned, also add an inline policy that allows <span className="font-mono text-sm">ecr:GetAuthorizationToken</span>,{" "}
-        <span className="font-mono text-sm">ecr:BatchGetImage</span> and <span className="font-mono text-sm">ecr:GetDownloadUrlForLayer</span> on every
-        resource. They only read, and let Trivy pull an image to look inside it. Without them images are listed, not scanned.
-      </li>
-      <li>
-        Open the user, go to <span className="font-medium">Security credentials → Create access key</span>, choose{" "}
-        <span className="font-medium">Application running outside AWS</span>, and paste the key ID and the secret into Keelson. An access key belongs to one AWS
-        account, so each account needs its own.
-      </li>
-    </ol>
+    <div className="flex flex-col gap-4">
+      <ol className="ml-5 list-decimal space-y-2 text-base text-kumo-default marker:text-kumo-subtle">
+        {list.map((step, i) => (
+          <li key={i}>{step}</li>
+        ))}
+      </ol>
+      <AwsRoleSetup c={c} />
+    </div>
+  );
+}
+
+/** The role in each account to scan: who it trusts, the entity's external ID, and a template that creates it. */
+function AwsRoleSetup({ c }: { c?: Connect }) {
+  const t = c?.trust;
+  const heading = <h3 className="m-0 text-base font-semibold text-kumo-default">Scan many accounts through a role</h3>;
+  if (!t)
+    return (
+      <div className="flex flex-col gap-1">
+        {heading}
+        <p className="m-0 text-sm text-kumo-subtle">
+          Keelson can assume a read-only role in each account, or in every account of an AWS organization. Verify how Keelson signs in first: the role's trust
+          policy and a CloudFormation template to create it appear here.
+        </p>
+      </div>
+    );
+  return (
+    <div className="flex flex-col gap-3">
+      {heading}
+      <p className="m-0 text-sm text-kumo-default">
+        Create the role <span className="font-mono">{t.roleName}</span> in each account to scan. It trusts{" "}
+        <span className="font-mono break-all">{t.identity}</span>, only with {c?.targetName ? `${c.targetName}'s` : "the entity's"} external ID, so no other
+        entity on this Keelson can use it. Each session Keelson takes is limited to SecurityAudit and the ECR pull actions, whatever else the role allows.
+      </p>
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-kumo-default">External ID</span>
+        <ClipboardText text={t.externalId} className="w-full" />
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-kumo-default">CloudFormation template</span>
+        <span className="text-sm text-kumo-subtle">
+          Deploy it as a stack in one account, or as a StackSet to every account of an organization. A StackSet doesn't create it in the management account:
+          deploy it there as a stack too, for Keelson to list the organization's accounts.
+        </span>
+        <div className="max-h-56 overflow-y-auto">
+          <CodeBlock code={t.template} />
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <CopyButton text={t.template} what="Template" />
+          <Link
+            href="https://console.aws.amazon.com/cloudformation/home#/stacks/create"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-2 inline-flex items-center gap-1 text-sm"
+          >
+            Open CloudFormation <ArrowSquareOutIcon />
+          </Link>
+        </div>
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-kumo-default">Or only the trust policy</span>
+        <div className="max-h-48 overflow-y-auto">
+          <CodeBlock lang="jsonc" code={t.policy} />
+        </div>
+        <CopyButton text={t.policy} what="Trust policy" />
+      </div>
+      <p className="m-0 text-sm text-kumo-subtle">
+        Then name the role in the form, with the accounts to scan or the organization's management account, and verify again.
+      </p>
+    </div>
   );
 }
 
@@ -452,13 +685,18 @@ export function useConnect({ provider, entities, defaultEntityId, newEntity }: C
   // A per-entity provider (Sonar) lists entities rather than accounts, and its credential may be left empty.
   const perEntity = !!info.perEntity;
   const optional = info.fields.every((f) => f.optional);
-  const [values, setValuesRaw] = useState<string[]>(() => info.fields.map(() => ""));
-  const token = joinCredential(values);
+  const [draft, setDraftRaw] = useState<Draft>(() => emptyDraft(provider));
+  const token = draftCredential(provider, draft);
+  const method = methodOf(provider, draft);
+  // The draft assumes a role that each account trusts for one entity: the entity is part of what is checked.
+  const bound = boundToEntity(info, draft.method, draft.values);
   const [result, setResult] = useState<Verify | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [probedKey, setProbedKey] = useState("");
-  const [entity, setEntity] = useState(defaultEntityId != null ? String(defaultEntityId) : entities[0] ? String(entities[0].id) : NEW);
+  const [entity, setEntityRaw] = useState(defaultEntityId != null ? String(defaultEntityId) : entities[0] ? String(entities[0].id) : NEW);
   const [entityName, setEntityName] = useState("");
+  // The external ID the server handed out for an entity that doesn't exist yet, sent back so it stays the same.
+  const [pendingId, setPendingId] = useState<string | null>(null);
   const [busy, setBusy] = useState<"verify" | "save" | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -466,29 +704,32 @@ export function useConnect({ provider, entities, defaultEntityId, newEntity }: C
   // The server probes permissions on the first few accounts only; it says how many.
   const probeLimit = result?.probeLimit ?? ids.length;
   const key = ids.slice(0, probeLimit).join(",");
+  /** Where the accounts go, as the server reads it: an entity, or a new one's external ID. */
+  const target = (e = entity) => (e === NEW ? (pendingId ? { externalId: pendingId } : {}) : { entityId: Number(e) });
 
-  const verify = async (accountIds: string[]) => {
+  const verify = async (accountIds: string[], e = entity) => {
     setBusy("verify");
     setErr(null);
     try {
-      const r = await api<Verify>("/api/accounts/verify", { method: "POST", body: { provider, token, accountIds } });
+      const r = await api<Verify>("/api/accounts/verify", { method: "POST", body: { provider, token, accountIds, ...target(e) } });
       setResult(r);
+      if (e === NEW && r.trust) setPendingId(r.trust.externalId);
       setProbedKey(accountIds.slice(0, r.probeLimit).join(","));
       // First check of a credential: select every account it can see that isn't added yet, then check those.
       if (r.token.valid && !accountIds.length) {
         // A credential that reaches an account already added most likely belongs to the same company.
         const sibling = r.accounts.find((a) => a.added && a.entityId != null);
-        if (defaultEntityId == null && sibling && entities.some((e) => e.id === sibling.entityId)) setEntity(String(sibling.entityId));
+        if (defaultEntityId == null && !bound && sibling && entities.some((x) => x.id === sibling.entityId)) setEntityRaw(String(sibling.entityId));
         const fresh = r.accounts
           // Opened from one entity, Sonar watches that one; the others can still be ticked.
           .filter((a) => !a.added && (!perEntity || defaultEntityId == null || a.id === accountIdForEntity(defaultEntityId)))
           .map((a) => a.id)
           .sort();
         setSelected(new Set(fresh));
-        if (fresh.length) await verify(fresh);
+        if (fresh.length) await verify(fresh, e);
       }
-    } catch (e) {
-      setErr((e as Error).message);
+    } catch (x) {
+      setErr((x as Error).message);
     } finally {
       setBusy(null);
     }
@@ -502,12 +743,12 @@ export function useConnect({ provider, entities, defaultEntityId, newEntity }: C
     setBusy("save");
     setErr(null);
     try {
-      const target = entity === NEW ? { entityName: entityName.trim() || suggestedName } : { entityId: Number(entity) };
-      const r = await api<Connected>("/api/accounts", { method: "POST", body: { provider, token, accountIds: ids, ...target } });
+      const where = entity === NEW ? { entityName: entityName.trim() || suggestedName, ...target() } : { entityId: Number(entity) };
+      const r = await api<Connected>("/api/accounts", { method: "POST", body: { provider, token, accountIds: ids, ...where } });
       setBusy(null);
       return r;
-    } catch (e) {
-      setErr((e as Error).message);
+    } catch (x) {
+      setErr((x as Error).message);
       setBusy(null);
       return null;
     }
@@ -521,15 +762,19 @@ export function useConnect({ provider, entities, defaultEntityId, newEntity }: C
     optional,
     entities,
     newEntity,
-    values,
+    draft,
+    method,
+    /** What this way of signing in is called in sentences: "access key", "role". */
+    cred: method.credential,
+    bound,
     /** A changed credential is a new one: what the old one could see no longer applies. */
-    setValues: (v: string[]) => {
-      setValuesRaw(v);
+    setDraft: (d: Draft) => {
+      setDraftRaw(d);
       setResult(null);
       setSelected(new Set());
     },
     reset: () => {
-      setValuesRaw(info.fields.map(() => ""));
+      setDraftRaw(emptyDraft(provider));
       setResult(null);
       setSelected(new Set());
       setErr(null);
@@ -537,6 +782,8 @@ export function useConnect({ provider, entities, defaultEntityId, newEntity }: C
     token,
     result,
     valid,
+    /** What a role in each account must trust (AWS), for the entity chosen. */
+    trust: (result?.trust ?? null) as TrustSetup | null,
     accounts,
     ids,
     selected,
@@ -549,7 +796,11 @@ export function useConnect({ provider, entities, defaultEntityId, newEntity }: C
       }),
     selectAll: (on: boolean) => setSelected(new Set(on ? accounts.map((a) => a.id) : [])),
     entity,
-    setEntity,
+    /** Another entity has another external ID: a credential that is bound to one, or whose trust is shown, is checked again. */
+    setEntity: (e: string) => {
+      setEntityRaw(e);
+      if (result && (bound || result.trust)) void verify(bound ? ids : [], e);
+    },
     entityName,
     setEntityName,
     suggestedName,
@@ -571,19 +822,28 @@ export type Connect = ReturnType<typeof useConnect>;
 
 /** The credential's inputs, the check, and what was wrong with it. */
 export function CredentialStep({ c }: { c: Connect }) {
-  const { info, optional, token, result, valid, busy, err, accounts } = c;
-  const cred = info.credential;
+  const { info, optional, token, result, valid, busy, err, accounts, cred } = c;
   return (
     <div className="flex flex-col gap-4">
       <CredentialFields
         provider={c.provider}
-        values={c.values}
-        onChange={c.setValues}
+        draft={c.draft}
+        onChange={c.setDraft}
         onEnter={() => {
           if ((token || optional) && !result && !busy) void c.verify([]);
         }}
-        description={`${optional ? "Leave it empty to use only what needs no key. " : ""}Stored only on this machine, readable by your user only. It is never shown again or sent anywhere except ${info.apiHost}.`}
+        description={
+          c.method.machine && !c.method.fields.some((f) => !f.optional)
+            ? `Nothing is stored but the role's name and the accounts. Keelson asks the machine for a session each time it scans.`
+            : `${optional ? "Leave it empty to use only what needs no key. " : ""}Stored only on this machine, readable by your user only. It is never shown again or sent anywhere except ${info.apiHost}.`
+        }
       />
+      {c.bound && c.entities.length > 0 && (
+        <span className="inline-flex items-start gap-1.5 text-sm text-kumo-subtle">
+          <InfoIcon className="mt-0.5 shrink-0" />
+          {`Keelson assumes the role with ${c.targetName ? `${c.targetName}'s` : "the entity's"} external ID, which the role's trust policy must name.`}
+        </span>
+      )}
       {err && !valid && <Banner variant="error" icon={<XCircleIcon weight="fill" />} title="Something went wrong" description={err} />}
       {result && !valid && (
         <Banner
@@ -594,7 +854,12 @@ export function CredentialStep({ c }: { c: Connect }) {
         />
       )}
       {valid && !accounts.length && (
-        <Banner variant="alert" icon={<WarningIcon weight="fill" />} title={`This ${cred} can't see any ${info.account}`} description={info.noAccounts} />
+        <Banner
+          variant="alert"
+          icon={<WarningIcon weight="fill" />}
+          title={`This ${cred} can't see any ${info.account}`}
+          description={result?.token.message || info.noAccounts}
+        />
       )}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {valid ? (
@@ -672,7 +937,7 @@ export function AccountsStep({ c }: { c: Connect }) {
                   {a.added && (
                     <Badge variant="neutral">
                       {selected.has(a.id)
-                        ? `${capitalize(info.credential)} will be replaced`
+                        ? `${capitalize(c.cred)} will be used instead`
                         : perEntity
                           ? "Watched"
                           : `Added${entityOf(a.entityId) ? ` to ${entityOf(a.entityId)}` : ""}`}
@@ -739,8 +1004,7 @@ export function EntityStep({ c }: { c: Connect }) {
 
 /** What the credential can read on the selected accounts, and which checks are skipped where it can't. */
 export function PermissionsStep({ c }: { c: Connect }) {
-  const { info, ids, probes, gaps, stale, probeLimit, busy } = c;
-  const cred = info.credential;
+  const { info, ids, probes, gaps, stale, probeLimit, busy, cred } = c;
   if (stale || !probes.length)
     return (
       <div className="flex flex-wrap items-center justify-between gap-3">

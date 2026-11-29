@@ -66,8 +66,11 @@ four requests per project), then runs the same check, store and alert steps. An 
 user, users with their keys and MFA, roles and policies), S3, CloudFront and Route 53 once, and security groups,
 instances, EBS settings, VPCs, databases, load balancers, functions and GuardDuty in every enabled region
 (about twelve requests per region, plus a few per user, bucket, load balancer and function). A region that
-refuses the access key is skipped and recorded, rather than failing the scan. AWS has no client library here:
-`src/providers/aws/sigv4.ts` signs each GET, and `src/core/xml.ts` reads the XML answers. An Alibaba Cloud scan reads RAM
+refuses Keelson is skipped and recorded, rather than failing the scan. AWS has no client library here:
+`src/providers/aws/sigv4.ts` signs each GET, and `src/core/xml.ts` reads the XML answers. Keelson signs in with an access
+key, the machine's role, a certificate (`src/providers/aws/rolesanywhere.ts`) or an OIDC token, and may assume a role in
+each account with the entity's external ID (`src/providers/aws/credentials.ts`); sessions are renewed before they end
+(`src/providers/aws/session.ts`), so a scan that reads images for hours keeps going. An Alibaba Cloud scan reads RAM
 (through IMS for users, their AccessKeys and last sign-ins), the main account's security practice report, OSS, CDN,
 ActionTrail, Security Center and Alibaba Cloud DNS once, and security groups (one request each for their rules),
 instances, interfaces and EIPs, disks, images, launch templates, VPCs, RDS, ALB, NLB and CLB load balancers, Function
@@ -330,6 +333,36 @@ the `networks` and `network_use` tables, with the proxy's password read from the
 platform one thing before a scan, so a network that is down fails the scan at once with its own error.
 See [Networks](networks.md) for what people set up.
 
+## Known addresses: whose addresses a rule lets in
+
+People name address ranges on the Known addresses page (`known_addresses`, `src/store/addresses.ts`): an address or
+CIDR range with tags, for every entity or for one. A check that judges who a rule or allowlist lets in (security
+groups and their prefix lists on AWS and Alibaba Cloud, Google Cloud firewall rules, Cloud SQL and GKE authorized
+networks, EKS public access ranges, ApsaraDB whitelists, Cloudflare IP access and WAF skip rules, Vercel's firewall
+bypass, the web origins ATS-001, XP-006, XP-018, XP-037 and XP-012 judge) records every range it admits on the ports
+in question, 0.0.0.0/0 included, in its finding's `evidence.admits` (`withAdmits` in `src/core/admits.ts`); web
+origins carry theirs in `AwsOrigin.others` and `cloudflare`. Scans store ranges, never labels.
+
+Labels are joined when findings are read (`admitsOf` in `src/server/scope.ts`), like triage: an `AddressBook`
+(`src/shared/known-addresses.ts`) is built from the entries for every entity plus the finding's entity's own, and
+kept until the list changes. A range takes the tags of every entry that holds it or that it holds, plus the built-in
+labels: Internet for 0.0.0.0/0 and ::/0, Cloudflare and Private for those ranges, and Unknown for any part no entry
+or built-in range covers. Two CIDR ranges never overlap partly, but a range can be covered by several smaller ones,
+so coverage is computed over their union (`coveredBy` in `src/shared/cidr.ts`). A range wholly inside entries people
+named reads as theirs alone ("VPN pool", not "VPN pool and private addresses"). IPv4 and IPv6 are compared as
+numbers; the two families never match each other.
+
+A label never changes a finding's severity: a tag says whose addresses they are, not that they are safe (a zero
+trust service's egress ranges are shared by all its customers, as Cloudflare's are), and a list anyone with the
+permission edits shouldn't lower findings. The finding view's "Who it lets in" groups the ranges under their labels,
+the Findings page filters by label (`admits` in `src/shared/filters.ts`), the findings CSV has an `admits` column,
+and "In your infrastructure" says when an address a finding names is in an entry.
+
+Inventory works the same way. A Resources row stores the ranges it lets in (`ResourceRow.ranges`), and each cloud's
+exposure and load balancer links carry theirs (`ranges`, any port, at most 50), which Sonar copies onto its address
+and load balancer rows. `resources()` and `surface()` in `src/server/scope.ts` replace `ranges` with `admits` for each
+row's entity when a page asks, and Sonar's address rows get `known`, the tags of the entries that hold the address.
+
 ## Code layout
 
 ```
@@ -346,7 +379,7 @@ src/
     net.ts              every outbound request: through the network chosen for the platform, or plain fetch
   providers/            the Provider interface, the registry, Cloudflare's adapter and the full check catalog
     vercel/             Vercel: read-only client, sources, inventory, checks, views, token checks
-    aws/                AWS: signed read-only client, sources, inventory, checks, views, access key checks
+    aws/                AWS: signed read-only client, ways to sign in and roles, sources, inventory, checks, views
     alibaba/            Alibaba Cloud: signed GET-only client, sources, inventory, policy reduction, checks, views, AccessKey checks
     github/             GitHub: App client (JWT, read-only installation token), sources, inventory, checks, views, App checks
     gitlab/             GitLab: GET-only client for gitlab.com or an instance the user hosts, sources, inventory, checks, images, views, token checks

@@ -94,6 +94,34 @@ export function request(input: string | URL, init: RequestInit = {}): Promise<Re
 /** `fetch` for Keelson's own lookups, on the default route even in the middle of a platform's scan. */
 export const ownRequest = (input: string | URL, init: RequestInit = {}): Promise<Response> => own(() => request(input, init));
 
+/**
+ * The metadata services of the machine Keelson runs on, where a cloud hands out the identity it gave the machine:
+ * EC2's (also Google Cloud's and Azure's address), ECS's and EKS Pod Identity's agents, Google Cloud's name for its own,
+ * and this machine. They are on the machine's own link, so they are never reached through a proxy.
+ */
+const MACHINE_HOSTS = new Set([
+  "169.254.169.254",
+  "169.254.170.2",
+  "169.254.170.23",
+  "[fd00:ec2::254]",
+  "[fd00:ec2::23]",
+  "metadata.google.internal",
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+]);
+
+/**
+ * `fetch` to one of this machine's metadata services, outside every network: a proxy can't reach a link-local address,
+ * and what the service answers is meant for this machine only. Anything else is refused before it is sent.
+ */
+export function machineRequest(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  const url = new URL(input);
+  if (url.protocol !== "http:" || !MACHINE_HOSTS.has(url.hostname))
+    return Promise.reject(new Error(`${url.host} isn't a metadata service on this machine, so Keelson doesn't ask it for an identity.`));
+  return fetch(url, init);
+}
+
 // ---- Certificates ----
 
 const trusted = new Map<string, string[]>();

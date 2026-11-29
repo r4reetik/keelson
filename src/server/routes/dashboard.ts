@@ -15,6 +15,7 @@ import {
   brief,
   checkStats,
   coverage,
+  admitsOf,
   fixFirst,
   latestScans,
   scanMeta,
@@ -230,6 +231,7 @@ export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContex
           ...f,
           account: displayName(account),
           entity: entities.get(account.entityId) ?? null,
+          admits: admitsOf(repo, f.evidence, account.entityId),
           resolvedAt: f.present ? null : (f.events.findLast((e) => e.kind === "resolved")?.at ?? null),
         };
       })
@@ -251,7 +253,7 @@ export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContex
   });
   r.get("/api/resources", (c) => {
     const s = latestScans(repo, c.get("scope"));
-    return c.json({ scan: scanMeta(s), resources: resources(s), coverage: coverage(s) } satisfies ResourcesResponse);
+    return c.json({ scan: scanMeta(s), resources: resources(s, (id) => repo.addresses.book(id)), coverage: coverage(s) } satisfies ResourcesResponse);
   });
   r.get("/api/repos", (c) => {
     const s = latestScans(repo, c.get("scope"));
@@ -259,7 +261,7 @@ export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContex
   });
   r.get("/api/surface", (c) => {
     const s = latestScans(repo, c.get("scope"));
-    return c.json({ scan: scanMeta(s), surface: surface(s), coverage: coverage(s) } satisfies SurfaceResponse);
+    return c.json({ scan: scanMeta(s), surface: surface(s, (id) => repo.addresses.book(id)), coverage: coverage(s) } satisfies SurfaceResponse);
   });
   r.get("/api/value", (c) => {
     const s = latestScans(repo, c.get("scope"));
@@ -340,7 +342,9 @@ export function findingRoutes(r: Routes, { repo }: AppContext) {
       where.scanId === where.latestScanId ? (repo.findings.forScan(where.scanId, repo.settings.get().slaDays).find((f) => f.fingerprint === fp) ?? null) : null;
     const events = repo.findings.timeline(fp, account.id);
     return c.json({
-      finding: current ? { ...current, account: displayName(account), entity: entity?.name ?? null } : null,
+      finding: current
+        ? { ...current, account: displayName(account), entity: entity?.name ?? null, admits: admitsOf(repo, current.evidence, account.entityId) }
+        : null,
       resolvedAt: current ? null : (events.findLast((e) => e.kind === "resolved")?.at ?? null),
       accountId: account.id,
       account: displayName(account),
@@ -381,6 +385,7 @@ export function findingRoutes(r: Routes, { repo }: AppContext) {
           evidence: full.evidence ?? null,
         },
         scans,
+        repo.addresses.book(account.entityId),
       ) satisfies LocatedResponse,
     );
   });

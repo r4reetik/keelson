@@ -2,6 +2,7 @@
 // filters the table in the browser and the export on the server.
 
 import type { Finding } from "./api.ts";
+import { hasLabel } from "./known-addresses.ts";
 
 /** Status tabs on the Findings page. */
 export const STATUS_VIEWS = ["active", "overdue", "unowned", "new", "accepted", "false_positive", "all"] as const;
@@ -28,6 +29,8 @@ export interface FindingFilters {
   confidence?: "confirmed" | "likely" | "config";
   /** "1": only findings from checks that compare platforms. */
   spans?: "1";
+  /** A label of who the finding's rule lets in: a known address's tag, or Internet, Cloudflare, Private, Unknown. */
+  admits?: string;
   q?: string;
 }
 
@@ -42,6 +45,7 @@ export const FILTER_PARAMS = {
   source: "source",
   confidence: "confidence",
   spans: "spans",
+  admits: "admits",
   q: "q",
 } as const satisfies Record<keyof FindingFilters, string>;
 
@@ -86,6 +90,7 @@ export function filterFindings(findings: Finding[], f: FindingFilters, isNew?: (
       (!f.source || x.source === f.source) &&
       (!f.confidence || (f.confidence === "config" ? x.confidence === null : x.confidence === f.confidence)) &&
       (!f.spans || x.spans.length > 0) &&
+      (!f.admits || hasLabel(x.admits, f.admits)) &&
       (!words.length || matchesWords(x, words)),
   );
 }

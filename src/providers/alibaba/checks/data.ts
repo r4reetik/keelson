@@ -7,6 +7,7 @@
 // data. Then TLS, judged by where its traffic travels, and encryption at rest.
 
 import { defineChecks } from "./define.ts";
+import { withAdmits } from "../../../core/admits.ts";
 
 export default defineChecks(
   {
@@ -65,7 +66,7 @@ export default defineChecks(
           detail: open
             ? `${what} whitelist allows ${db.openWhitelist.join(", ")}${db.publicEndpoint ? ", and it has a public endpoint" : ", with no public endpoint: every host on the network can connect"}`
             : "",
-          evidence:
+          evidence: withAdmits(
             open && db.publicEndpoint
               ? {
                   chain: [
@@ -75,6 +76,8 @@ export default defineChecks(
                   ],
                 }
               : null,
+            open ? (db.whitelist ?? []) : [],
+          ),
           link,
         });
         if (db.ssl != null)
@@ -98,12 +101,15 @@ export default defineChecks(
               ? `${what} accepts clients in the VPC without a password${open ? `, and its whitelist allows ${db.openWhitelist.join(", ")}` : ""}`
               : "",
             evidence: db.passwordFree
-              ? {
-                  chain: [
-                    { label: "Password-free access", value: `${what} instance ${resource}: clients in the VPC need no password` },
-                    { label: "Whitelist", value: open ? `${db.openWhitelist.join(", ")}: every address` : "Limited to the listed addresses" },
-                  ],
-                }
+              ? withAdmits(
+                  {
+                    chain: [
+                      { label: "Password-free access", value: `${what} instance ${resource}: clients in the VPC need no password` },
+                      { label: "Whitelist", value: open ? `${db.openWhitelist.join(", ")}: every address` : "Limited to the listed addresses" },
+                    ],
+                  },
+                  db.whitelist ?? [],
+                )
               : null,
             link,
           });

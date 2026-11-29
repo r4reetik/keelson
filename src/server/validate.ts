@@ -14,12 +14,15 @@ import { isIP } from "node:net";
 import { isNetworkKind, isProxyProtocol, type NetworkKind, type NetworkTarget, type ProxyProtocol } from "../shared/networks.ts";
 import { certificatesIn } from "../networks.ts";
 import { MAX_PASSWORD, MIN_PASSWORD } from "./passwords.ts";
+import { parseCidr } from "../shared/cidr.ts";
+import { cleanTags, MAX_BATCH, MAX_NOTE_LENGTH, MAX_TAGS, tagProblem } from "../shared/known-addresses.ts";
 
 export const FINGERPRINT = /^[0-9a-f]{20}$/;
 export const ACCOUNT_ID = ACCOUNT_ID_PATTERN.cloudflare;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-// A GitHub App's private key is the longest credential: about 1,700 characters for a 2048-bit key, 3,300 for 4096.
-const MAX_TOKEN = 8192;
+// A GitHub App's private key is about 1,700 characters for a 2048-bit key, 3,300 for 4096; an IAM Roles Anywhere
+// certificate with its chain and key, the longest credential Keelson takes, can pass 8,000.
+const MAX_TOKEN = 32_768;
 export const MAX_ACCOUNTS_PER_ADD = 50;
 export const MAX_TRIAGE_BATCH = 5000;
 
@@ -313,4 +316,50 @@ export function networkTarget(v: unknown): NetworkTarget {
   if (v === "default") return "default";
   if (!isProvider(v)) throw badRequest("Unknown platform");
   return v;
+}
+
+/** A known address as a request sends it, checked: its range canonical, its tags clean. `note` is undefined to keep the stored one. */
+export interface CleanKnownAddress {
+  cidr: string;
+  tags: string[];
+  note: string | null | undefined;
+  entityId: number | null;
+}
+
+/** One entry of the known addresses (src/shared/known-addresses.ts). `used` are the tags in use, whose spelling a new one takes. */
+export function knownAddressInput(v: unknown, used: string[]): CleanKnownAddress {
+  if (!v || typeof v !== "object") throw badRequest("Invalid entry");
+  const b = v as Body;
+  const range = typeof b.cidr === "string" ? parseCidr(b.cidr) : null;
+  if (!range) throw badRequest(`${typeof b.cidr === "string" && b.cidr.trim() ? b.cidr.trim().slice(0, 60) : "That"} isn't an address or a CIDR range.`);
+  if (range.bits === 0) throw badRequest(`${range.text} is the whole internet, which Keelson always labels Internet.`);
+  if (!Array.isArray(b.tags) || b.tags.some((t) => typeof t !== "string")) throw badRequest("Tags are a list of words.");
+  const tags = cleanTags(b.tags as string[], used);
+  const bad = tags.map(tagProblem).find(Boolean);
+  if (bad) throw badRequest(bad);
+  if (!tags.length) throw badRequest(`Give ${range.text} at least one tag, such as the company or service whose addresses they are.`);
+  if (tags.length > MAX_TAGS) throw badRequest(`An entry can have at most ${MAX_TAGS} tags.`);
+  let note: string | null | undefined;
+  if (b.note !== undefined) {
+    const text = b.note == null ? "" : String(b.note).trim();
+    if (text.length > MAX_NOTE_LENGTH) throw badRequest(`A note is at most ${MAX_NOTE_LENGTH} characters.`);
+    if (/[\u0000-\u001f\u007f]/.test(text)) throw badRequest("A note is one line of text.");
+    note = text || null;
+  }
+  const entityId = b.entityId == null ? null : Number(b.entityId);
+  if (entityId !== null && !Number.isInteger(entityId)) throw badRequest("Unknown entity");
+  return { cidr: range.text, tags, note, entityId };
+}
+
+/** Several entries, for adding or importing at once. */
+export function knownAddressList(v: unknown, used: string[]): CleanKnownAddress[] {
+  if (!Array.isArray(v) || !v.length) throw badRequest("Add at least one address or CIDR range.");
+  if (v.length > MAX_BATCH) throw badRequest(`Add at most ${MAX_BATCH} entries at once. Split the list and add the rest after.`);
+  return v.map((e) => knownAddressInput(e, used));
+}
+
+/** Entry IDs, for removing several at once. */
+export function knownAddressIds(v: unknown): number[] {
+  if (!Array.isArray(v) || !v.length || v.length > MAX_BATCH || !v.every((id) => Number.isInteger(id))) throw badRequest("Choose the entries to remove.");
+  return [...new Set(v as number[])];
 }

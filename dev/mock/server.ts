@@ -12,6 +12,8 @@ import { env } from "../../src/env.ts";
 import { installMockCloudflare, MOCK_ACCOUNT, MOCK_ACCOUNT_2, MOCK_ACCOUNT_3, MOCK_TOKEN_2 } from "./cloudflare.ts";
 import { installMockVercel } from "./vercel.ts";
 import { installMockAws, mockAws } from "./aws.ts";
+import { mockMachine } from "./aws-identity.ts";
+import { machineEnv } from "../../src/providers/aws/credentials.ts";
 import { installMockAlibaba, mockAlibaba } from "./alibaba.ts";
 import { installMockGithub } from "./github.ts";
 import { installMockGitea } from "./gitea.ts";
@@ -20,6 +22,7 @@ import { installMockWorkspace } from "./googleworkspace.ts";
 import { installMockGitlab } from "./gitlab.ts";
 import { installMockInternet } from "./internet.ts";
 import { installMockNetworks, seedNetworks } from "./networks.ts";
+import { seedKnownAddresses } from "./addresses.ts";
 import { MOCK_DIGEST, mockTrivy } from "./trivy.ts";
 import { mockDatabases } from "./anchore.ts";
 import { trivyLimits } from "../../src/core/trivy.ts";
@@ -46,6 +49,10 @@ export const MOCK_PASSWORD = "mock-password";
 installMockCloudflare();
 installMockVercel();
 installMockAws();
+// The mock Keelson runs as an ECS task, so "This machine's role" signs in as its task role and can assume the mock
+// accounts' KeelsonAudit role (dev/mock/aws-identity.ts).
+mockMachine.kind = "ecs";
+machineEnv.vars = () => ({ AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/mock" });
 installMockAlibaba();
 installMockGcp();
 installMockWorkspace();
@@ -102,6 +109,8 @@ seedGitlab(repo, vault, { entity: "Mock Group" });
 seedInternet(repo, vault, { entity: "Mock Group" });
 // Three networks: AWS and the self-hosted Gitea are scanned through the office's, GitHub through another.
 seedNetworks(repo, vault);
+// Ranges the mock clouds' rules let in, named for every entity and for one.
+seedKnownAddresses(repo);
 await scanner.start("setup").done;
 // Between the scans the AWS account gives up an Elastic IP and the Alibaba Cloud account an EIP, so the second one finds the DNS records still pointing at them.
 mockAws.released = true;

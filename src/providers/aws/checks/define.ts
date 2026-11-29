@@ -69,6 +69,19 @@ export function opens(g: AwsSecurityGroup, port: number): boolean {
 /** Whether a group lets the internet reach the web ports. */
 export const opensWeb = (g: AwsSecurityGroup): boolean => opens(g, 443) || opens(g, 80);
 
+/**
+ * Every range the groups' inbound rules let in on any of the ports (0.0.0.0/0 included), with "all" the ranges of
+ * their all-traffic rules, or with "any" every range they let in on any port: what a finding or row records for known
+ * addresses to label.
+ */
+export function admitsOn(groups: AwsSecurityGroup[], ports: number[] | "all" | "any"): string[] {
+  const tcp = (r: NonNullable<AwsSecurityGroup["inbound"]>[number], port: number) =>
+    (r.protocol === "tcp" || r.protocol === "6") && r.from != null && r.to != null && r.from <= port && port <= r.to;
+  const lets = (r: NonNullable<AwsSecurityGroup["inbound"]>[number]) =>
+    ports === "any" || r.protocol === "-1" || (ports !== "all" && ports.some((p) => tcp(r, p)));
+  return groups.flatMap((g) => (g.inbound ?? []).filter(lets).map((r) => r.cidr));
+}
+
 /** The network interfaces a security group is attached to: what its rules really expose. */
 export const usedBy = (region: AwsRegion, groupId: string): AwsInterface[] => (region.interfaces ?? []).filter((i) => i.securityGroups.includes(groupId));
 

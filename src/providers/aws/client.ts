@@ -9,10 +9,13 @@
 // providers' clients.
 //
 // Limits: at most 8 requests in flight. Throttling answers and 5xx are retried
-// with a growing pause; network errors are retried twice.
+// with a growing pause; network errors are retried twice. Credentials are asked
+// for before each request (./session.ts), so a role's session is renewed before it
+// ends, and once more if AWS says it already has.
 
 import { AWS_SOURCES, HOME_REGION, type AwsSourceKey } from "./sources.ts";
 import { awsEncode, canonicalQuery, EMPTY_SHA256, signGet, signPost, type AwsCredentials } from "./sigv4.ts";
+import { Credentials } from "./session.ts";
 import { find, parseXml, text, type XmlNode } from "../../core/xml.ts";
 import { CREDENTIAL_SEPARATOR } from "../../shared/providers.ts";
 import type { Coverage } from "../../shared/api.ts";
@@ -53,6 +56,8 @@ const RPC: Record<string, { target: string; json: "1.0" | "1.1"; host?: string; 
   events: { target: "AWSEvents", json: "1.1" },
   sagemaker: { target: "SageMaker", json: "1.1", host: "api.sagemaker" },
   sqs: { target: "AmazonSQS", json: "1.0" },
+  // One endpoint for the whole partition, signed for us-east-1: rpc("organizations", "us-east-1", …).
+  organizations: { target: "AWSOrganizationsV20161128", json: "1.1" },
 };
 
 /**
@@ -79,6 +84,8 @@ export const READ_ACTIONS: Record<string, readonly string[]> = {
   events: ["ListEventBuses"],
   sagemaker: ["ListNotebookInstances", "DescribeNotebookInstance"],
   sqs: ["ListQueues", "GetQueueAttributes"],
+  // The accounts of an organization, read from its management account or a delegated administrator, to offer them all.
+  organizations: ["ListAccounts"],
 };
 /** What every read action's name starts with. */
 export const READ_ACTION = /^(Describe|List|Get|BatchGet)[A-Z]/;
@@ -87,6 +94,8 @@ const GLOBAL_HOST: Record<string, string> = { iam: "iam.amazonaws.com", sts: "st
 const THROTTLED = /^(Throttling|ThrottlingException|RequestLimitExceeded|TooManyRequestsException|SlowDown|RequestThrottled)$/;
 const DENIED =
   /^(AccessDenied|AccessDeniedException|UnauthorizedOperation|AuthFailure|OptInRequired|InvalidClientTokenId|UnrecognizedClientException|SubscriptionRequiredException)$/;
+/** AWS says the session the request was signed with has ended: it is renewed and the request sent once more. */
+const EXPIRED = /^(ExpiredToken|ExpiredTokenException|RequestExpired)$/;
 
 export class AwsError extends Error {
   status: number;
@@ -111,8 +120,9 @@ export class AwsError extends Error {
 }
 
 /**
- * The access key as the vault stores it: "<access key ID>:<secret access key>". Null when it isn't
- * a long-lived key pair; temporary keys (ASIA…) need a session token and expire within hours.
+ * An access key as the vault stores it: "<access key ID>:<secret access key>". Null when it isn't a long-lived key
+ * pair: temporary keys (ASIA…) pasted by hand need a session token and expire within hours. Keelson gets temporary
+ * keys itself, from a role (./credentials.ts), and renews them.
  */
 export function parseCredentials(token: string): AwsCredentials | null {
   const at = token.indexOf(CREDENTIAL_SEPARATOR);
@@ -138,13 +148,23 @@ export class AwsClient {
   readonly coverage = new Map<AwsSourceKey, Coverage & { key: AwsSourceKey }>();
   /** The 12-digit account the key belongs to; S3's account-level settings are addressed by it. */
   accountId: string;
-  readonly #creds: AwsCredentials;
+  readonly #creds: Credentials;
   #inFlight = 0;
   #queue: (() => void)[] = [];
 
-  constructor(creds: AwsCredentials, accountId = "") {
-    this.#creds = creds;
+  constructor(creds: AwsCredentials | Credentials, accountId = "") {
+    this.#creds = creds instanceof Credentials ? creds : Credentials.of(creds);
     this.accountId = accountId;
+  }
+
+  /** How the client signs in, for messages ("access key", "ECS task role"). */
+  get signedInWith(): string {
+    return this.#creds.label;
+  }
+
+  /** Signs in (assumes the role, asks the machine), so a scan that can't fails at once with why, before any read. */
+  async ready(): Promise<void> {
+    await this.#creds.get();
   }
 
   /** A Query API action: IAM, STS, EC2, RDS and load balancers. GET, with the action in the query string. */
@@ -274,10 +294,12 @@ export class AwsClient {
   async #send(req: Request): Promise<string> {
     await this.#acquire();
     try {
+      let renewed = false;
       for (let attempt = 0; ; attempt++) {
         this.calls++;
         const qs = canonicalQuery(req.query);
         const path = req.path.split("/").map(awsEncode).join("/");
+        const creds = await this.#creds.get();
         let res: Response;
         try {
           res = await request(`https://${req.host}${path}${qs ? `?${qs}` : ""}`, {
@@ -285,8 +307,8 @@ export class AwsClient {
             signal: AbortSignal.timeout(TIMEOUT_MS),
             headers:
               req.body != null
-                ? signPost(this.#creds, { ...req, path }, req.body)
-                : signGet(this.#creds, { ...req, path, headers: { ...req.headers, "x-amz-content-sha256": EMPTY_SHA256 } }),
+                ? signPost(creds, { ...req, path }, req.body)
+                : signGet(creds, { ...req, path, headers: { ...req.headers, "x-amz-content-sha256": EMPTY_SHA256 } }),
             body: req.body,
           });
         } catch (e) {
@@ -302,6 +324,11 @@ export class AwsClient {
         const body = await res.text();
         if (res.ok) return body;
         const err = errorOf(res, body);
+        if (EXPIRED.test(err.code) && creds.sessionToken && !renewed) {
+          renewed = true;
+          this.#creds.expire();
+          continue;
+        }
         if ((THROTTLED.test(err.code) || res.status === 429 || res.status >= 500) && attempt < 4) {
           await sleep(500 * 2 ** attempt);
           continue;
@@ -325,7 +352,7 @@ export class AwsClient {
 }
 
 /** AWS reports errors as XML (Query, REST-XML) or JSON (REST-JSON), each with a code and a message. */
-function errorOf(res: Response, body: string): AwsError {
+export function errorOf(res: Response, body: string): AwsError {
   let code = "";
   let message = "";
   try {

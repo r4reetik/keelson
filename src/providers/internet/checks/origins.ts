@@ -5,6 +5,7 @@
 // address leaks from the entity's own DNS; this judges how it leaks from outside.
 
 import { defineChecks, seenWhen, shodanLink, zoneOf } from "./define.ts";
+import { originAdmits, withAdmits } from "../../../core/admits.ts";
 
 export default defineChecks(
   {
@@ -22,11 +23,9 @@ export default defineChecks(
   },
   ({ inv, related }, report) => {
     if (!related.cloudflareDns) return;
-    const open = new Set(
-      [...(related.awsOrigins ?? []), ...(related.alibabaOrigins ?? []), ...(related.gcpOrigins ?? [])]
-        .filter((o) => o.kind === "ip" && o.web === "open")
-        .map((o) => o.name),
-    );
+    const origins = [...(related.awsOrigins ?? []), ...(related.alibabaOrigins ?? []), ...(related.gcpOrigins ?? [])].filter((o) => o.kind === "ip");
+    const open = new Set(origins.filter((o) => o.web === "open").map((o) => o.name));
+    const byIp = new Map(origins.map((o) => [o.name, o]));
     for (const a of inv.addresses) {
       const proxied = a.hosts.filter((h) => h.proxied);
       if (!proxied.length || !a.shodan) continue;
@@ -40,13 +39,17 @@ export default defineChecks(
           detail: names.length ? `Origin ${a.ip} is listed with ${names.slice(0, 3).join(", ")}` : "",
           confidence: names.length ? "likely" : undefined,
           evidence: names.length
-            ? {
-                chain: [
-                  { label: "Cloudflare DNS", value: `${h.name} is proxied to the origin ${a.ip}` },
-                  { label: "Shodan", value: `${a.ip} is listed with ${names.slice(0, 5).join(", ")}${seenWhen(a)}` },
-                  ...(open.has(a.ip) ? [{ label: "Security groups", value: `${a.ip} admits anyone on ports 80 and 443` }] : []),
-                ],
-              }
+            ? withAdmits(
+                {
+                  chain: [
+                    { label: "Cloudflare DNS", value: `${h.name} is proxied to the origin ${a.ip}` },
+                    { label: "Shodan", value: `${a.ip} is listed with ${names.slice(0, 5).join(", ")}${seenWhen(a)}` },
+                    ...(open.has(a.ip) ? [{ label: "Security groups", value: `${a.ip} admits anyone on ports 80 and 443` }] : []),
+                  ],
+                },
+                // Who the origin's rules let in, when a cloud in the entity holds it.
+                byIp.has(a.ip) ? originAdmits(byIp.get(a.ip)!) : [],
+              )
             : null,
           link: names.length ? shodanLink(a.ip) : null,
         });

@@ -57,7 +57,7 @@ docker logs keelson
 
 That's the whole install: Keelson ships as this one image, for Intel and Arm, and needs nothing but Docker. Open
 http://localhost:4317 and create the admin account with the setup code that `docker logs keelson` shows. Then
-choose a platform (Cloudflare, Vercel, AWS, Alibaba Cloud, Google Cloud, Google Workspace, GitHub, GitLab or Gitea), add its token, access key, AccessKey, service account key or GitHub App, pick the accounts,
+choose a platform (Cloudflare, Vercel, AWS, Alibaba Cloud, Google Cloud, Google Workspace, GitHub, GitLab or Gitea), add its token, access key or role, AccessKey, service account key or GitHub App, pick the accounts,
 teams or organizations it should scan, and the first scans run. `127.0.0.1:` keeps it reachable from this machine only; to run it for a team, see
 [below](#run-it-for-a-team-docker).
 
@@ -102,7 +102,7 @@ never their values.
 
 ### AWS
 
-One account per access key, read in every enabled region. Keelson reads configuration only: never the
+One account per access key, or many through a role Keelson assumes in each, read in every enabled region. Keelson reads configuration only: never the
 objects in a bucket, the rows in a database, a secret's value or a policy document's text. Environment
 variables of Lambda functions, ECS tasks and CodeBuild projects, and start-up scripts, are scanned for
 credentials in memory, and only the variable's name and the kind found are kept.
@@ -422,18 +422,35 @@ What each team role can read is in [docs/permissions.md](docs/permissions.md#ver
 
 ### AWS
 
-In each AWS account, go to **IAM → Users → Create user**, name it keelson, leave console access off, and
-attach AWS's managed **SecurityAudit** policy. Then open the user's **Security credentials** and create an
-access key ("Application running outside AWS"). Paste the key ID and the secret into Keelson.
+Keelson signs in to AWS in one of four ways, chosen in Add accounts:
+
+- **An access key.** In each AWS account, go to **IAM → Users → Create user**, name it keelson, leave console access off, and
+  attach AWS's managed **SecurityAudit** policy. Then open the user's **Security credentials** and create an
+  access key ("Application running outside AWS"). Paste the key ID and the secret into Keelson.
+- **This machine's role**, when Keelson runs on AWS: an ECS task role, EKS Pod Identity or an EKS service account role (IRSA),
+  or an EC2 instance profile. Nothing is pasted or stored, and nothing expires. On EC2 with Keelson in Docker, set the
+  instance's metadata hop limit to 2. See [docs/deployment.md](docs/deployment.md#on-aws-with-its-role).
+- **A certificate**, through IAM Roles Anywhere, when Keelson runs outside AWS: a trust anchor for your certificate authority,
+  a role and a profile, and a certificate for Keelson.
+- **An OIDC token** the platform Keelson runs on gives it: a Kubernetes service account token file, or Google Cloud's or Azure's
+  metadata service, traded for a role through an OpenID Connect provider in IAM.
+
 SecurityAudit reads configuration only: it can't change anything and can't read what is stored in your
-buckets or databases. An access key belongs to one account, so each account needs its own; temporary keys
-(the ones starting with ASIA) aren't accepted because they expire within hours. The IAM actions each source
+buckets or databases. Temporary keys pasted by hand (the ones starting with ASIA) aren't accepted because they expire
+within hours; the other ways give Keelson sessions it renews itself. The IAM actions each source
 needs are in [docs/permissions.md](docs/permissions.md#aws).
 
-To have the images in ECR scanned, add an inline policy to the user that allows `ecr:GetAuthorizationToken`,
+**Many accounts through a role.** Whichever way Keelson signs in, it can assume a read-only role in each account to scan,
+typed in or listed from an AWS organization. Add accounts shows the role's trust policy and a CloudFormation template that
+creates it: deploy it as a stack in one account, or as a StackSet to every account of an organization. The role trusts Keelson
+only with the entity's external ID, which Keelson makes, so a role set up for one entity can't be reached from another; a role
+that lets Keelson in without it isn't added. Each session is limited to SecurityAudit and the ECR pull actions below, whatever
+else the role allows, and the identity Keelson signs in as then needs only `sts:AssumeRole`.
+
+To have the images in ECR scanned, add an inline policy to the user or role that allows `ecr:GetAuthorizationToken`,
 `ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer` on every resource (Trivy, which scans them, is in the Docker
 image; run from a clone, install it on the same machine). All three only read: Keelson asks ECR for a registry login that lasts twelve
-hours, and Trivy pulls each image with it to look inside. Trivy never gets the access key. Without the policy,
+hours, and Trivy pulls each image with it to look inside. Trivy never gets Keelson's own credentials. Without the policy,
 images are listed with where they run, and not scanned.
 
 ### Alibaba Cloud
@@ -528,13 +545,14 @@ chooses their own password when they first sign in. Every role sees every page:
 |---|---|
 | Viewer | Read everything, and export findings and reports. Changes nothing |
 | Analyst | Also triage findings (status, owner, due date, notes) and run scans |
-| Manager | Also connect and remove accounts, replace credentials, edit entities and their alerts, and turn checks off or change their severity |
+| Manager | Also connect and remove accounts, replace credentials, edit entities and their alerts, keep the known addresses, and turn checks off or change their severity |
 | Admin | Also add and remove users, change their roles, and change Keelson's settings and the networks its requests go through |
 
 A role applies to every entity, unless the admin limits the person to some entities: an agency can give a client's
 people their own entity and nothing else. Someone limited to some entities sees only those entities' accounts,
 findings, scans, exports and reports ("All accounts" is their entities), and their role applies there. They can't
-create, remove or reorder entities, or change what applies to every entity (turning checks off, settings, networks, users).
+create, remove or reorder entities, or change what applies to every entity (turning checks off, settings, networks, users,
+known addresses for every entity); a limited manager keeps their own entities' known addresses.
 Admins always see every entity.
 
 Each finding's timeline records who triaged it. Locked out? An admin can
@@ -577,6 +595,14 @@ page: a proxy into Netskope, Cloudflare WARP, Zscaler, an OpenVPN or WireGuard t
 certificate to trust. Each platform is then scanned through the network you choose for it, and everything else
 leaves as before. [docs/networks.md](docs/networks.md) has the steps for each.
 
+Name the address ranges your rules let in on the **Known addresses** page: a zero trust service's egress ranges, a
+bank or partner you allowlist, your offices, each with one or more tags, for every entity or for one. Paste a
+vendor's list or import a CSV; the export reads back in. Wherever Keelson reads who a security group, firewall rule,
+database whitelist, authorized network, WAF or IP access rule lets in, the finding says whose those addresses are
+("open to Netskope, ICICI and the internet"), and the Findings, Resources and Attack surface pages filter by them. The internet, Cloudflare's
+ranges and private addresses are always known; any other public range is Unknown. A label never changes a finding's
+severity.
+
 Upgrading from 0.2? The single account it scanned is imported into an entity on first start, with its
 history, email domains and alert destinations.
 
@@ -588,7 +614,7 @@ history, email domains and alert destinations.
 - **Contained.**
   - Tokens are never sent to the browser or written to logs. Each account is only ever scanned with its own token.
   - Webhook URLs are write-only in the UI.
-  - Outbound traffic goes to `api.cloudflare.com`, `api.vercel.com`, `*.amazonaws.com`, `*.aliyuncs.com`, `api.github.com`, and the GitLab and Gitea instances whose addresses you enter (for the platforms you connect; with AWS connected that includes AWS's public address-range file at `ip-ranges.amazonaws.com`, read without your access key), to `cloudflare-dns.com` (public DNS lookups), to `crt.sh` and Shodan for entities you add Sonar to (below), to any webhook you configure, and to `api.github.com` shortly after start and then daily, to see if there's a newer release (no identifying data; turn it off in Settings or with `KEELSON_UPDATE_CHECK=off`).
+  - Outbound traffic goes to `api.cloudflare.com`, `api.vercel.com`, `*.amazonaws.com`, `*.aliyuncs.com`, `api.github.com`, and the GitLab and Gitea instances whose addresses you enter (for the platforms you connect; with AWS connected that includes AWS's public address-range file at `ip-ranges.amazonaws.com`, read without a credential), to `cloudflare-dns.com` (public DNS lookups), to `crt.sh` and Shodan for entities you add Sonar to (below), to any webhook you configure, and to `api.github.com` shortly after start and then daily, to see if there's a newer release (no identifying data; turn it off in Settings or with `KEELSON_UPDATE_CHECK=off`).
   - **Sonar (when you add it to an entity):** the entity's domain names go to `crt.sh` (certificate transparency logs) and Shodan (`api.shodan.io` with a key, `internetdb.shodan.io` without), and its public addresses to Shodan, all with GET requests. Nothing is sent to your hosts. Shodan only accepts a key in the request's address; Keelson never logs it or puts it in an error. Of what Shodan returns, only ports, products, versions, vulnerability IDs and the entity's own hostnames are kept: banners, page content and other companies' hostnames on a shared address are dropped.
   - **Takeover check (on by default):** a `GET /` to each of your own hostnames that points at a cloud provider known for takeovers (S3, GitHub Pages, Heroku, Vercel, Azure…), over HTTPS and then HTTP if that fails, following at most two redirects on the same host. At most 100 hosts per scan, no cookies, the first 64 KB of the answer, and a User-Agent of `Keelson takeover check (+https://github.com/r4reetik/keelson)`. Turn it off under **Settings → Scans → Confirm subdomain takeovers** to keep every request inside Cloudflare's API.
   - **Networks (when you add one):** a platform's requests go through the proxy of the network you chose for it, which sees which hosts Keelson connects to but not what is said, since each request is still TLS to the platform. When you add a network's certificate, that network can read what goes through it, as it does for any machine it inspects; the certificate is trusted only for requests through that network. A proxy's password is stored with the tokens and never shown. **Test** on the Networks page sends one request to each platform without a credential, and one to `www.cloudflare.com/cdn-cgi/trace` to read the address requests come out at.
@@ -618,7 +644,7 @@ than roughly 20–30. Confirm with the record's owner before deleting anything.
 
 **Can Keelson change anything in my account?** No. The scanner only sends GET requests (and, to Cloudflare,
 GraphQL queries; to GitHub, one request for a read-only token; to AWS services that only accept POST, their
-named read actions; to Alibaba Cloud, only the read actions its policy names), and tests that run full scans fail the build if it ever sends anything else. Scanning container images pulls them from your registries, which also only reads. Give Cloudflare a read-only token, AWS a user with only the SecurityAudit policy, Alibaba Cloud a RAM user with
+named read actions, and to AWS's STS or IAM Roles Anywhere, requests for a session capped at SecurityAudit; to Alibaba Cloud, only the read actions its policy names), and tests that run full scans fail the build if it ever sends anything else. Scanning container images pulls them from your registries, which also only reads. Give Cloudflare a read-only token, AWS a user or role with only the SecurityAudit policy, Alibaba Cloud a RAM user with
 Keelson's read-only policy and GitHub an App with read-only permissions; Vercel has no read-only tokens, so its token can do what its user's role
 allows, and Keelson still only reads.
 

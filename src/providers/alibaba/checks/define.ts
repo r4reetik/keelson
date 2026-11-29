@@ -78,6 +78,16 @@ export const opens = (g: AlibabaSecurityGroup, port: number): boolean => g.open.
 /** Whether a group lets the internet reach the web ports. */
 export const opensWeb = (g: AlibabaSecurityGroup): boolean => opens(g, 443) || opens(g, 80);
 
+/**
+ * Every range the groups' accept rules let in on any of the ports (0.0.0.0/0 included), with "all" the ranges of
+ * their all-traffic rules, or with "any" every range they let in on any port: what a finding or row records for known
+ * addresses to label.
+ */
+export const admitsOn = (groups: AlibabaSecurityGroup[], ports: number[] | "all" | "any"): string[] =>
+  groups.flatMap((g) =>
+    (g.inbound ?? []).filter((r) => ports === "any" || r.protocol === "all" || (ports !== "all" && ports.some((p) => ruleOpens(r, p)))).map((r) => r.cidr),
+  );
+
 /** The interfaces a security group is attached to: what its rules really expose. */
 export const usedBy = (region: AlibabaRegion, groupId: string): AlibabaInterface[] =>
   (region.interfaces ?? []).filter((i) => i.securityGroups.includes(groupId));

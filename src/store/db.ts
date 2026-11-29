@@ -212,6 +212,23 @@ export const MIGRATIONS: string[] = [
     network_id INTEGER REFERENCES networks(id) ON DELETE CASCADE
   );
   `,
+  `
+  -- Known addresses (src/shared/known-addresses.ts): address ranges people name
+  -- with tags, so evaluations say whose addresses a rule lets in. An entry is for
+  -- every entity (no entity) or for one, and is removed with it. One range is one
+  -- entry per entity; tags are a JSON array of strings.
+  CREATE TABLE known_addresses (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    cidr TEXT NOT NULL,                  -- canonical (src/shared/cidr.ts): "203.0.113.0/24", "2001:db8::/32"
+    entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+    tags TEXT NOT NULL,
+    note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT
+  );
+  CREATE UNIQUE INDEX known_addresses_range ON known_addresses(cidr, IFNULL(entity_id, 0));
+  `,
 ];
 
 export class Store {

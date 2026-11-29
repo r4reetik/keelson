@@ -11,10 +11,12 @@ import { displayName, type Account, type DoneScan, type Entity, type Repo, type 
 import { byImportance } from "../store/findings.ts";
 import { groupBy } from "../shared/collections.ts";
 import { countBySeverity, SEVERITY_WEIGHT, type SeverityCounts } from "../shared/severity.ts";
+import { BUILT_IN, type AddressBook, type AdmitsView } from "../shared/known-addresses.ts";
 import type {
   AccountSummary,
   ActivityView,
   Coverage,
+  Evidence,
   Finding,
   FindingBrief,
   FindingGroup,
@@ -47,9 +49,20 @@ export function latestScans(repo: Repo, scope: Scope): AccountScan[] {
   return out;
 }
 
+/**
+ * Who a finding's rule lets in: the ranges it recorded, labelled with the known addresses for every entity and its
+ * entity's own, as the list is now. Never another entity's entries.
+ */
+export function admitsOf(repo: Repo, evidence: Evidence | null, entityId: number | null): AdmitsView | null {
+  const ranges = evidence?.admits;
+  return Array.isArray(ranges) ? repo.addresses.book(entityId).admits(ranges.filter((r): r is string => typeof r === "string")) : null;
+}
+
 export function scopeFindings(repo: Repo, scans: AccountScan[], settings: Settings): Finding[] {
   const all = scans.flatMap(({ account, entity, scan }) =>
-    repo.findings.forScan(scan.id, settings.slaDays).map((f): Finding => ({ ...f, account: displayName(account), entity: entity?.name ?? null })),
+    repo.findings
+      .forScan(scan.id, settings.slaDays)
+      .map((f): Finding => ({ ...f, account: displayName(account), entity: entity?.name ?? null, admits: admitsOf(repo, f.evidence, account.entityId) })),
   );
   return scans.length > 1 ? all.sort(byImportance) : all;
 }
@@ -236,11 +249,24 @@ export function regions(scans: AccountScan[]): RegionRow[] | null {
 }
 
 /** Every account's cloud resources (Alibaba Cloud), rows and regions tagged with their account. */
-export function resources(scans: AccountScan[]): ResourcesView | null {
+/** Gives the address book an entity's rows are labelled with: the known addresses for every entity and its own. */
+export type BookFor = (entityId: number) => AddressBook;
+
+/** A row's ranges, replaced by whose addresses they are; unchanged without a book (the report, which doesn't show them). */
+function labelled<T extends { ranges?: string[]; admits?: AdmitsView | null }>(row: T, book: AddressBook | null): T {
+  if (!book) return row;
+  const { ranges, ...rest } = row;
+  return { ...rest, admits: book.admits(ranges) } as T;
+}
+
+export function resources(scans: AccountScan[], bookFor?: BookFor): ResourcesView | null {
   const views = scans.filter((s) => s.scan.snap.resources);
   if (!views.length) return null;
   return {
-    rows: views.flatMap(({ account, scan }) => tag(scan.snap.resources!.rows, account)),
+    rows: views.flatMap(({ account, scan }) => {
+      const book = bookFor?.(account.entityId) ?? null;
+      return tag(scan.snap.resources!.rows, account).map((r) => labelled(r, book));
+    }),
     regions: views.flatMap(({ account, scan }) => tag(scan.snap.resources!.regions, account)),
     emptyRegions: views.reduce((n, { scan }) => n + scan.snap.resources!.emptyRegions, 0),
     skippedRegions: [...new Set(views.flatMap(({ scan }) => scan.snap.resources!.skippedRegions))].sort(),
@@ -260,16 +286,22 @@ export function repos(scans: AccountScan[]): RepoRow[] | null {
 }
 
 /** Sonar's outside view, every row tagged with its account and named by its entity: there is one such account per entity. */
-export function surface(scans: AccountScan[]): SurfaceView | null {
+export function surface(scans: AccountScan[], bookFor?: BookFor): SurfaceView | null {
   const views = scans.filter((s) => s.scan.snap.surface);
   if (!views.length) return null;
   const named = <T extends object>(rows: T[], { account, entity }: AccountScan) =>
     tag(rows, account).map((r) => ({ ...r, account: entity?.name ?? r.account }));
+  const book = (v: AccountScan) => bookFor?.(v.account.entityId) ?? null;
+  // An address a known entry holds says whose it is; Cloudflare's and private ones are said elsewhere on the page.
+  const known = (b: AddressBook | null, ip: string) => (b ? b.tagsOf(ip).filter((t) => t !== BUILT_IN.cloudflare && t !== BUILT_IN.private) : []);
   return {
     domains: views.flatMap((v) => named(v.scan.snap.surface!.domains, v)),
     hosts: views.flatMap((v) => named(v.scan.snap.surface!.hosts, v)),
-    addresses: views.flatMap((v) => named(v.scan.snap.surface!.addresses, v)),
-    loadBalancers: views.flatMap((v) => named(v.scan.snap.surface!.loadBalancers ?? [], v)),
+    addresses: views.flatMap((v) => {
+      const b = book(v);
+      return named(v.scan.snap.surface!.addresses, v).map((a) => ({ ...labelled(a, b), ...(b ? { known: known(b, a.ip) } : {}) }));
+    }),
+    loadBalancers: views.flatMap((v) => named(v.scan.snap.surface!.loadBalancers ?? [], v).map((lb) => labelled(lb, book(v)))),
     unresolved: views.reduce((n, { scan }) => n + scan.snap.surface!.unresolved, 0),
     // Amass's numbers add up across the entities in view; it ran in none of them when none has numbers.
     amass: views.some((v) => v.scan.snap.surface!.amass)

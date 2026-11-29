@@ -205,7 +205,7 @@ const DEFS = {
   imagePull: {
     label: "Pulling ECR images, for Trivy to scan",
     permission:
-      "ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer. SecurityAudit doesn't grant them: add them to the key's user in an inline policy (all three only read)",
+      "ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer. SecurityAudit doesn't grant them: add them to the key's user or the role in an inline policy (all three only read)",
   },
   registryNetwork: {
     label: "Connecting to container registries from where Keelson runs, to pull images",

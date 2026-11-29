@@ -96,6 +96,8 @@ export function surfaceView(inv: InternetInventory, failures: Result[]): Surface
           : { seen: false, ports: [], products: [], vulns: 0, lastSeen: null },
       resource: exposure.get(a.ip)?.resource ?? null,
       open: exposure.get(a.ip)?.open?.map(portText) ?? null,
+      // Who what holds it lets in, for known addresses to name on the page.
+      ...(exposure.get(a.ip)?.ranges ? { ranges: exposure.get(a.ip)!.ranges } : {}),
       findings: on((f) => ipOf(f.resource) === a.ip),
     })),
     loadBalancers: inv.loadBalancers
@@ -116,6 +118,7 @@ export function surfaceView(inv: InternetInventory, failures: Result[]): Surface
           hosts,
           unpointed: named.filter((n) => !hosts.includes(n)),
           listeners: lb.listeners.map((l) => listenerRow(l, l.routes)),
+          ...(lb.ranges ? { ranges: lb.ranges } : {}),
           findings: on(
             (f) =>
               (["XP-013", "XP-025"].includes(f.checkId) && targets.has(f.resource)) ||

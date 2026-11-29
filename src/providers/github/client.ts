@@ -13,6 +13,10 @@
 import { createHash, createPrivateKey, createSign, type KeyObject } from "node:crypto";
 import { GITHUB_APP_PERMISSIONS, GITHUB_PERMISSION_KEYS } from "../../shared/github.ts";
 import { CREDENTIAL_SEPARATOR } from "../../shared/providers.ts";
+import { normalizePem } from "../../core/pem.ts";
+
+// A one-line input drops the key's line breaks: normalizePem rewraps it (src/core/pem.ts).
+export { normalizePem };
 import { GITHUB_SOURCES, type GithubSourceKey } from "./sources.ts";
 import type { Coverage } from "../../shared/api.ts";
 import { request } from "../../core/net.ts";
@@ -37,18 +41,6 @@ export interface GithubApp {
   /** The App ID, or its client ID (Iv…), which GitHub accepts in the same place. */
   appId: string;
   key: KeyObject;
-}
-
-/**
- * The private key as GitHub hands it out, however it was pasted: a one-line input drops the line breaks,
- * and some tools turn them into "\n". The base64 body is rewrapped so node:crypto can read it.
- */
-export function normalizePem(raw: string): string | null {
-  const m = /-----BEGIN ([A-Z ]+)-----(.+?)-----END \1-----/s.exec(raw.replace(/\\n/g, "\n"));
-  if (!m) return null;
-  const body = m[2].replace(/\s+/g, "");
-  if (!/^[A-Za-z0-9+/]+=*$/.test(body)) return null;
-  return `-----BEGIN ${m[1]}-----\n${body.match(/.{1,64}/g)!.join("\n")}\n-----END ${m[1]}-----\n`;
 }
 
 /** "<App ID>:<private key>" as the vault stores it, or null when either part isn't usable. */

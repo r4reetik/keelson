@@ -2,7 +2,8 @@
 // automated backups. A public database whose security group also lets the
 // internet reach its port is the worst case, and is reported as such.
 
-import { defineChecks, opens } from "./define.ts";
+import { admitsOn, defineChecks, opens } from "./define.ts";
+import { withAdmits } from "../../../core/admits.ts";
 
 export default defineChecks(
   {
@@ -51,7 +52,8 @@ export default defineChecks(
               ? `Public address, and ${open.map((g) => g.name).join(", ")} allows port ${db.port} from the internet`
               : "Has a public address. Its security groups keep the internet out today, so one loosened rule exposes it"
             : "",
-          evidence:
+          // Who the groups let in on the port, open or not: a public database reachable only from a known partner says so.
+          evidence: withAdmits(
             db.public && open.length
               ? {
                   chain: [
@@ -60,6 +62,8 @@ export default defineChecks(
                   ],
                 }
               : null,
+            db.public && db.port != null ? admitsOn(groups, [db.port]) : [],
+          ),
         });
         report("ADB-002", { ...base, pass: db.encrypted, detail: db.encrypted ? "" : `${db.engine} storage is unencrypted` });
         if (!db.replica) report("ADB-003", { ...base, pass: db.backupDays > 0, detail: db.backupDays > 0 ? "" : "Backup retention is 0 days" });

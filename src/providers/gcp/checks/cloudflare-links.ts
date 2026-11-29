@@ -5,6 +5,7 @@
 // skipped when the entity has none. AWS's counterpart is XP-006, Alibaba Cloud's
 // XP-018.
 
+import { withAdmits } from "../../../core/admits.ts";
 import { defineChecks, list } from "./define.ts";
 import { webFrom } from "../views.ts";
 
@@ -39,13 +40,16 @@ export default defineChecks(
         detail: w.web === "open" ? `${list(hosts)} reach ${ip} through Cloudflare, and firewall rule ${list(w.rules)} lets anyone connect directly` : "",
         evidence:
           w.web === "open"
-            ? {
-                chain: [
-                  { label: "Cloudflare DNS", value: `${list(hosts)} → ${ip}, proxied` },
-                  { label: "Instance", value: `${i.name} (${i.zone})` },
-                  { label: "Firewall", value: `${list(w.rules)}: 80/443 from 0.0.0.0/0` },
-                ],
-              }
+            ? withAdmits(
+                {
+                  chain: [
+                    { label: "Cloudflare DNS", value: `${list(hosts)} → ${ip}, proxied` },
+                    { label: "Instance", value: `${i.name} (${i.zone})` },
+                    { label: "Firewall", value: `${list(w.rules)}: 80/443 from 0.0.0.0/0` },
+                  ],
+                },
+                w.ranges,
+              )
             : null,
         link: d.instance(i.zone, i.name),
       });

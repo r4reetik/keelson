@@ -2,13 +2,17 @@
 // GET for the APIs that take it, and a POST with a JSON body only for the read
 // actions of APIs that answer nothing but POST (the client names them; see
 // client.ts). test/aws.test.ts checks both against AWS's published example
-// signatures.
+// signatures. Temporary credentials (a role's) carry a session token, sent and
+// signed as X-Amz-Security-Token. IAM Roles Anywhere signs the same canonical
+// request with a certificate's key instead (rolesanywhere.ts).
 
 import { createHash, createHmac } from "node:crypto";
 
 export interface AwsCredentials {
   accessKeyId: string;
   secretAccessKey: string;
+  /** Temporary credentials only (a role's session): sent with every request. */
+  sessionToken?: string;
 }
 
 export interface SignInput {
@@ -48,11 +52,12 @@ export function signPost(creds: AwsCredentials, input: SignInput, body: string):
   return sign(creds, input, "POST", body);
 }
 
-function sign(creds: AwsCredentials, input: SignInput, method: "GET" | "POST", body: string): Record<string, string> {
+/** The pieces both signatures are made from: the headers sent, their names in order, and the canonical request. */
+export function canonicalRequest(input: SignInput, method: "GET" | "POST", body: string, extra: Record<string, string> = {}) {
   const amzDate = (input.now ?? new Date()).toISOString().replace(/[-:]|\.\d{3}/g, "");
   const date = amzDate.slice(0, 8);
   const headers: Record<string, string> = { host: input.host, "x-amz-date": amzDate };
-  for (const [k, v] of Object.entries(input.headers ?? {})) headers[k.toLowerCase()] = v.trim();
+  for (const [k, v] of Object.entries({ ...input.headers, ...extra })) headers[k.toLowerCase()] = v.trim();
   const names = Object.keys(headers).sort();
   const canonical = [
     method,
@@ -64,6 +69,18 @@ function sign(creds: AwsCredentials, input: SignInput, method: "GET" | "POST", b
     body ? sha256(body) : EMPTY_SHA256,
   ].join("\n");
   const scope = `${date}/${input.region}/${input.service}/aws4_request`;
+  return { headers, names, canonical, amzDate, date, scope };
+}
+
+export const sha256Hex = sha256;
+
+function sign(creds: AwsCredentials, input: SignInput, method: "GET" | "POST", body: string): Record<string, string> {
+  const { headers, names, canonical, amzDate, date, scope } = canonicalRequest(
+    input,
+    method,
+    body,
+    creds.sessionToken ? { "x-amz-security-token": creds.sessionToken } : {},
+  );
   const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256(canonical)].join("\n");
   const key = hmac(hmac(hmac(hmac(`AWS4${creds.secretAccessKey}`, date), input.region), input.service), "aws4_request");
   const signature = createHmac("sha256", key).update(toSign).digest("hex");

@@ -12,6 +12,7 @@
 // are relative to now, and answers are in the shapes of Alibaba Cloud's API
 // metadata.
 
+import { MOCK_KNOWN } from "./addresses.ts";
 import { signAcs3, signOss4 } from "../../src/providers/alibaba/sign.ts";
 import { productOfHost } from "../../src/providers/alibaba/client.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
@@ -79,8 +80,14 @@ const perm = (protocol: string, range: string, cidr: string, policy = "Accept", 
 });
 
 const RULES: Record<string, object[]> = {
-  [SG.web]: [perm("TCP", "443/443", "0.0.0.0/0"), perm("TCP", "80/80", "0.0.0.0/0"), perm("TCP", "22/22", "0.0.0.0/0"), perm("TCP", "8080/8080", "10.0.0.0/8")],
-  [SG.db]: [perm("TCP", "3306/3306", "0.0.0.0/0")],
+  [SG.web]: [
+    perm("TCP", "443/443", "0.0.0.0/0"),
+    perm("TCP", "80/80", "0.0.0.0/0"),
+    perm("TCP", "22/22", "0.0.0.0/0"),
+    perm("TCP", "22/22", MOCK_KNOWN.netskope),
+    perm("TCP", "8080/8080", "10.0.0.0/8"),
+  ],
+  [SG.db]: [perm("TCP", "3306/3306", "0.0.0.0/0"), perm("TCP", "3306/3306", MOCK_KNOWN.bank)],
   // Everything from anywhere, though nothing uses the group.
   [SG.all]: [perm("ALL", "-1/-1", "0.0.0.0/0"), perm("TCP", "22/22", "0.0.0.0/0", "Drop", 100)],
 };
@@ -524,7 +531,9 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
         TotalRecordCount: work ? 1 : 0,
       };
     case "rds:DescribeDBInstanceIPArrayList":
-      return { Items: { DBInstanceIPArray: [{ DBInstanceIPArrayName: "default", SecurityIPList: "10.0.0.0/8,0.0.0.0/0", SecurityIPType: "IPv4" }] } };
+      return {
+        Items: { DBInstanceIPArray: [{ DBInstanceIPArrayName: "default", SecurityIPList: `10.0.0.0/8,0.0.0.0/0,${MOCK_KNOWN.bank}`, SecurityIPType: "IPv4" }] },
+      };
     case "rds:DescribeDBInstanceNetInfo":
       return { DBInstanceNetInfos: { DBInstanceNetInfo: [{ ConnectionString: "rm-mockorders.mysql.rds.aliyuncs.com", IPType: "Public" }] } };
     case "rds:DescribeDBInstanceSSL":

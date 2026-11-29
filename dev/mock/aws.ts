@@ -10,7 +10,9 @@
 // are relative to now. Answers are XML or JSON in the shapes of the AWS API
 // references.
 
+import { MOCK_KNOWN } from "./addresses.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
+import { callerOf, createSession, getRole, machine, organizations, sts, stsWebIdentity } from "./aws-identity.ts";
 
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
@@ -342,9 +344,32 @@ const ec2: Record<string, (region: string) => string> = {
       "securityGroupInfo",
       ...(r === WORK
         ? [
-            group(SG.web, "web", VPC, mockAws.cloudflareOnly ? prefixRule(443, MOCK_AWS_PREFIX_LIST) : openRule("tcp", 443, 443)),
-            group(SG.admin, "admin-access", VPC, openRule("tcp", 22, 22)),
-            group(SG.db, "database", VPC, openRule("tcp", 5432, 5432)),
+            group(
+              SG.web,
+              "web",
+              VPC,
+              ...(mockAws.cloudflareOnly
+                ? [prefixRule(443, MOCK_AWS_PREFIX_LIST)]
+                : [openRule("tcp", 443, 443), openRule("tcp", 443, 443, MOCK_KNOWN.netskope)]),
+            ),
+            // Beside the internet, the ranges known addresses name (dev/mock/addresses.ts): Netskope and the office on SSH,
+            // the partner bank and an address nobody in Mock Group named on the database.
+            group(
+              SG.admin,
+              "admin-access",
+              VPC,
+              openRule("tcp", 22, 22),
+              openRule("tcp", 22, 22, MOCK_KNOWN.netskope),
+              openRule("tcp", 22, 22, MOCK_KNOWN.office),
+            ),
+            group(
+              SG.db,
+              "database",
+              VPC,
+              openRule("tcp", 5432, 5432),
+              openRule("tcp", 5432, 5432, MOCK_KNOWN.bank),
+              openRule("tcp", 5432, 5432, MOCK_KNOWN.otherOffice),
+            ),
             group(SG.legacy, "legacy-open", VPC, openRule("-1", null, null)),
           ]
         : [group("sg-0default000000001", "default", "vpc-0default000000001")]),
@@ -1037,6 +1062,9 @@ export function installMockAws(o: MockOptions = {}): () => void {
   const regions = ["us-east-1", WORK, ...(o.refuseRegions ?? [])];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    // The metadata services of the machine Keelson runs on, when the mock says it runs on a cloud.
+    const local = await machine(url, init);
+    if (local) return local;
     if (!url.hostname.endsWith(".amazonaws.com")) return real(input as string, init);
     o.onRequest?.(url, init);
     const xml = (body: string, status = 200) => new Response(`<?xml version="1.0"?>${body}`, { status, headers: { "content-type": "text/xml" } });
@@ -1054,7 +1082,12 @@ export function installMockAws(o: MockOptions = {}): () => void {
       });
     const auth = String(new Headers(init?.headers).get("authorization") ?? "");
     const method = init?.method || "GET";
-    if (!auth.includes(`Credential=${MOCK_AWS_KEY_ID}/`)) return fail(403, "InvalidClientTokenId", "The security token included in the request is invalid.");
+    // A certificate's session (IAM Roles Anywhere) and a web identity's (STS) are asked for without an access key.
+    if (url.hostname.startsWith("rolesanywhere.")) return createSession(url, init);
+    if (url.hostname.startsWith("sts.") && method === "POST")
+      return stsWebIdentity(String(init?.body ?? "")) ?? fail(400, "InvalidAction", "Not a mocked STS call");
+    const caller = callerOf(auth, new Headers(init?.headers).get("x-amz-security-token"), MOCK_AWS_KEY_ID);
+    if (!caller) return fail(403, "InvalidClientTokenId", "The security token included in the request is invalid.");
     // api.ecr.<region> and api.sagemaker.<region> put "api." first.
     const [service, second] = url.hostname.replace(/^api\./, "").split(".");
     const region = /^[a-z]{2}-[a-z]+-\d$/.test(second) ? second : "us-east-1";
@@ -1063,12 +1096,10 @@ export function installMockAws(o: MockOptions = {}): () => void {
     if (o.deny?.some((re) => re.test(`${url.hostname}${url.pathname}${url.search}`)) || o.refuseRegions?.includes(region))
       return fail(403, "UnauthorizedOperation", "You are not authorized to perform this operation.");
 
-    if (service === "sts")
-      return xml(
-        x("GetCallerIdentityResponse", x("GetCallerIdentityResult", x("Arn", `arn:aws:iam::${MOCK_AWS_ACCOUNT}:user/keelson`), x("Account", MOCK_AWS_ACCOUNT))),
-      );
+    if (service === "sts") return sts(q, caller);
+    if (service === "organizations") return organizations(caller);
     if (service === "iam") {
-      const body = iam[action]?.(q);
+      const body = action === "GetRole" ? getRole(q) : iam[action]?.(q);
       return body ? xml(x(`${action}Response`, body)) : missing();
     }
     if (service === "ec2") {

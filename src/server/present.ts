@@ -13,7 +13,7 @@ export const publicAccount = (vault: TokenVault, a: Account): SessionAccount => 
   display: displayName(a),
   entityId: a.entityId,
   scheduled: a.scheduled,
-  tokenHint: vault.hint(a.tokenId),
+  tokenHint: vault.hint(a.tokenId, a.provider),
   tokenKind: a.tokenKind,
   tokenMissing: !vault.get(a.tokenId),
   // An optional credential left empty (Sonar without a Shodan key), so the page offers to add one.

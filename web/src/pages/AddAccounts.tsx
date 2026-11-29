@@ -16,6 +16,7 @@ import {
   isProvider,
   link,
   matchesProvider,
+  methodsOf,
   navigate,
   PLATFORM_CATEGORIES,
   plural,
@@ -146,8 +147,11 @@ export function AddAccountsPage() {
 function credentialLine(provider: ProviderId): string {
   const info = PROVIDER_INFO[provider];
   if (info.fields.every((f) => f.optional)) return `${capitalize(info.credential)}, optional`;
+  // A platform Keelson can also sign in to as the machine it runs on says so: nothing to create there.
+  const machine = methodsOf(info).find((m) => m.machine);
+  const what = machine ? `${info.credential} or ${machine.label.toLowerCase()}` : info.credential;
   // Where the platform can't issue a read-only credential, Keelson's GET-only rule is what keeps it reading.
-  return info.readOnlyCredential ? `Read-only ${info.credential}` : `${capitalize(info.credential)}, used only to read`;
+  return info.readOnlyCredential ? `Read-only ${what}` : `${capitalize(what)}, used only to read`;
 }
 
 /** One platform in the catalog: its mark, what Keelson checks there, and how many of its accounts are connected. */
@@ -203,7 +207,12 @@ function PlatformFlow({ provider, entities, entity }: { provider: ProviderId; en
   const info = PROVIDER_INFO[provider];
   const c = useConnect({ provider, entities, defaultEntityId: entity?.id, newEntity: !limited });
   const [done, setDone] = useState<{ result: Connected; entity: string; first: boolean } | null>(null);
-  const cred = info.credential;
+  const cred = c.cred;
+  // A platform with several ways to sign in asks which first; the help then follows the one chosen.
+  const ways = methodsOf(info).length > 1;
+  // Where a credential can assume a role each account trusts for one entity (AWS), it is checked for that entity, and the
+  // role's trust policy names it: the entity is chosen first.
+  const entityFirst = !info.perEntity && methodsOf(info).some((m) => m.fields.some((f) => f.bindsEntity));
   const verb = info.perEntity ? "watch" : "scan";
   const step = done ? 3 : c.valid && c.accounts.length ? 2 : 1;
 
@@ -238,11 +247,19 @@ function PlatformFlow({ provider, entities, entity }: { provider: ProviderId; en
     <Page title={heading} description={description} actions={back}>
       <Steps steps={stepsFor(provider)} current={step} />
       <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <Card title={info.fields.every((f) => f.optional) ? `Before you start` : `Create the ${cred}`} className="lg:sticky lg:top-20">
-          <TokenHelp provider={provider} />
+        <Card
+          title={info.fields.every((f) => f.optional) ? `Before you start` : ways ? `Set up ${c.method.label.toLowerCase()}` : `Create the ${cred}`}
+          className="lg:sticky lg:top-20"
+        >
+          <TokenHelp provider={provider} c={c} />
         </Card>
         <div className="flex min-w-0 flex-col gap-6">
-          <Card title={info.fields.every((f) => f.optional) ? `Add a ${cred}, if you have one` : `Paste the ${cred}`}>
+          {entityFirst && (
+            <Card title="Choose the entity">
+              <EntityStep c={c} />
+            </Card>
+          )}
+          <Card title={info.fields.every((f) => f.optional) ? `Add a ${cred}, if you have one` : ways ? "Choose how Keelson signs in" : `Paste the ${cred}`}>
             <CredentialStep c={c} />
           </Card>
           <Card title={`Choose the ${info.accounts} to ${verb}`}>
@@ -256,7 +273,7 @@ function PlatformFlow({ provider, entities, entity }: { provider: ProviderId; en
               </p>
             )}
           </Card>
-          {!info.perEntity && (
+          {!info.perEntity && !entityFirst && (
             <Card title="Choose the entity">
               {c.valid && c.ids.length ? (
                 <EntityStep c={c} />
@@ -314,9 +331,11 @@ function Done({
 }) {
   const info = PROVIDER_INFO[provider];
   const added = done.result.added.length;
-  const what = added ? plural(added, info.account, info.accounts) : `The ${info.credential}`;
+  // A platform with several ways to sign in replaced "the credential", whichever way it was.
+  const cred = methodsOf(info).length > 1 ? "credential" : info.credential;
+  const what = added ? plural(added, info.account, info.accounts) : `The ${cred}`;
   const title = !added
-    ? `${capitalize(info.credential)} replaced`
+    ? `${capitalize(cred)} replaced`
     : info.perEntity
       ? `Sonar is watching ${what}`
       : `${capitalize(what)} added${done.entity ? ` to ${done.entity}` : ""}`;

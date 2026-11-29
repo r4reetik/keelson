@@ -4,6 +4,7 @@
 // policies, image scanning, tags that can be overwritten).
 
 import { defineChecks } from "./define.ts";
+import { withAdmits } from "../../../core/admits.ts";
 
 export default defineChecks(
   {
@@ -86,7 +87,12 @@ export default defineChecks(
     for (const r of inv.regions) {
       for (const k of r.kubernetes ?? []) {
         const where = { zone: r.name, resource: k.name, link: d.console(r.name, "eks", `/clusters/${encodeURIComponent(k.name)}`) };
-        report("ACN-001", { ...where, pass: !k.openToAll, detail: k.openToAll ? "The public endpoint accepts any address (0.0.0.0/0)" : "" });
+        report("ACN-001", {
+          ...where,
+          pass: !k.openToAll,
+          detail: k.openToAll ? "The public endpoint accepts any address (0.0.0.0/0)" : "",
+          evidence: k.openToAll ? withAdmits(null, k.publicAccessCidrs ?? ["0.0.0.0/0"]) : null,
+        });
         report("ACN-002", { ...where, pass: k.auditLogs, detail: k.auditLogs ? "" : "Audit logging is off" });
         if (k.versionStatus)
           report("ACN-003", {

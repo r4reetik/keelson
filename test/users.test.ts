@@ -99,6 +99,7 @@ describe("roles", () => {
       triage: [`/api/triage/${fp}`, "PUT", { status: "in_progress" }],
       scan: ["/api/scan", "POST", { scope: `a:${MOCK_ACCOUNT}` }],
       accounts: ["/api/entities", "POST", { name: "Another Co" }],
+      addresses: ["/api/addresses", "POST", { entries: [{ cidr: "198.51.100.0/24", tags: ["Netskope"], entityId: null }] }],
       checks: ["/api/checks/CF-001", "PUT", { disabled: false, severity: null }],
       settings: ["/api/settings", "PUT", { retentionDays: 90 }],
       networks: ["/api/network-use", "PUT", { target: "default", network: "direct" }],

@@ -4,6 +4,7 @@
 // each service works: a Cloud SQL instance's authorized networks, not a firewall,
 // decide who reaches its public address.
 
+import { withAdmits } from "../../../core/admits.ts";
 import { defineChecks, list } from "./define.ts";
 import { GLOBAL } from "../types.ts";
 
@@ -109,6 +110,12 @@ export default defineChecks(
         ...where,
         pass: !open.length,
         detail: open.length ? `Public address ${s.publicIp}, authorized network ${list(open.map((n) => (n.name ? `${n.value} (${n.name})` : n.value)))}` : "",
+        evidence: open.length
+          ? withAdmits(
+              null,
+              s.authorized.map((n) => n.value),
+            )
+          : null,
       });
       const plain = s.sslMode === "ALLOW_UNENCRYPTED_AND_ENCRYPTED";
       report("GCD-002", {

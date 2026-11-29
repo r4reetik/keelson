@@ -13,24 +13,25 @@
 import { forwardRef, type ReactNode } from "react";
 import { Badge, Banner, Button, Dialog, Empty, LayerCard, Loader, Meter, Tooltip, cn, type LinkComponentProps } from "@cloudflare/kumo";
 import {
-  XIcon,
-  CheckIcon,
-  CheckCircleIcon,
+  AddressBookIcon,
   ArrowsLeftRightIcon,
   BuildingsIcon,
+  CheckCircleIcon,
+  CheckIcon,
   IdentificationCardIcon,
+  InfoIcon,
   ListChecksIcon,
   MapPinIcon,
+  MinusCircleIcon,
   SealCheckIcon,
   ShieldWarningIcon,
   StackIcon,
-  InfoIcon,
-  MinusCircleIcon,
   WarningCircleIcon,
   WarningDiamondIcon,
   WarningIcon,
   WarningOctagonIcon,
   XCircleIcon,
+  XIcon,
 } from "@phosphor-icons/react";
 import {
   link,
@@ -422,6 +423,11 @@ export function Terms() {
       SealCheckIcon,
       "Control",
       "One requirement of a compliance framework, such as ISO 27001 or PCI DSS. Keelson indicates whether it's met from the checks behind it.",
+    ],
+    [
+      AddressBookIcon,
+      "Known address",
+      "An address range you name with tags, such as a partner's or a zero trust service's. Findings say whose addresses a rule lets in by them.",
     ],
   ];
   return (

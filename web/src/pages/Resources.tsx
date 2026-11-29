@@ -8,9 +8,22 @@
 import { Input, Link, Select, Switch, Table } from "@cloudflare/kumo";
 import { GlobeIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
-import { num, plural, RESOURCE_GROUPS, SCORED_SEVERITIES, setParams, totalScored, useLocation, type ResourceRow, type ResourcesResponse } from "../lib.ts";
+import {
+  hasLabel,
+  labelsIn,
+  num,
+  plural,
+  RESOURCE_GROUPS,
+  SCORED_SEVERITIES,
+  setParams,
+  totalScored,
+  useLocation,
+  type ResourceRow,
+  type ResourcesResponse,
+} from "../lib.ts";
 import { ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText } from "../components/ui.tsx";
 import { CopyMenu, DownloadCsvButton, downloadCsv } from "../components/selection.tsx";
+import { AdmitsLabels } from "../components/admits.tsx";
 
 /** IPv4 addresses in an exposure line ("Public address 203.0.113.7"). */
 const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
@@ -50,6 +63,9 @@ export function ResourcesPage() {
   const region = params.get("region") ?? ALL;
   const publicOnly = params.get("public") === "1";
   const issuesOnly = params.get("issues") === "1";
+  const letsIn = params.get("admits") ?? ALL;
+  // Whose addresses the rows let in, by the known addresses: the filter's choices, and whether the column shows at all.
+  const admitted = labelsIn(view.rows.map((r) => r.admits));
   const rows = view.rows
     .filter(
       (r) =>
@@ -57,6 +73,7 @@ export function ResourcesPage() {
         (region === ALL || r.region === region) &&
         (!publicOnly || r.exposure) &&
         (!issuesOnly || totalScored(r.findings) > 0) &&
+        (letsIn === ALL || hasLabel(r.admits, letsIn)) &&
         (!q || `${r.name} ${r.id} ${r.kind} ${r.exposure ?? ""} ${r.facts.join(" ")} ${r.account ?? ""}`.toLowerCase().includes(q)),
     )
     .sort(
@@ -133,6 +150,15 @@ export function ResourcesPage() {
                 ...Object.fromEntries(regionNames.map((n) => [n, n === "Global" ? "Global (account-wide)" : regionText(n, labels.get(n))])),
               }}
             />
+            {admitted.length > 0 && (
+              <Select
+                aria-label="Lets in"
+                className="min-w-36 flex-1 sm:w-52 sm:flex-none"
+                value={letsIn}
+                onValueChange={(v) => pick("admits", v === ALL ? null : String(v))}
+                items={{ [ALL]: "Lets in anyone", ...Object.fromEntries(admitted.map((l) => [l, `Lets in: ${l}`])) }}
+              />
+            )}
             <span className="inline-flex items-center gap-2 text-sm text-kumo-subtle">
               <Switch aria-label="Only resources the internet reaches" checked={publicOnly} onCheckedChange={(v: boolean) => pick("public", v ? "1" : null)} />
               <span aria-hidden>Reachable from the internet</span>
@@ -156,7 +182,7 @@ export function ResourcesPage() {
               label="Download shown"
               onClick={() =>
                 downloadCsv("keelson-resources", [
-                  ["kind", "id", "name", "region", "account", "reachable from the internet", "facts", "critical", "high", "medium", "low"],
+                  ["kind", "id", "name", "region", "account", "reachable from the internet", "lets in", "facts", "critical", "high", "medium", "low"],
                   ...rows.map((r) => [
                     r.kind,
                     r.id,
@@ -164,6 +190,7 @@ export function ResourcesPage() {
                     r.region,
                     r.account ?? "",
                     r.exposure ?? "",
+                    r.admits?.labels.join("; ") ?? "",
                     r.facts.join("; "),
                     r.findings.critical,
                     r.findings.high,
@@ -191,13 +218,20 @@ export function ResourcesPage() {
                 <Table.Head sticky="left">Resource</Table.Head>
                 <Table.Head>{Place}</Table.Head>
                 <Table.Head className="whitespace-nowrap">From the internet</Table.Head>
+                {admitted.length > 0 && <Table.Head className="whitespace-nowrap">Lets in</Table.Head>}
                 <Table.Head>Details</Table.Head>
                 <Table.Head className="whitespace-nowrap">Open findings</Table.Head>
               </Table.Row>
             </Table.Header>
             <Table.Body>
               {rows.map((r) => (
-                <ResourceLine key={`${r.accountId}/${r.region}/${r.kind}/${r.id}`} r={r} label={labels.get(r.region)} multi={multi} />
+                <ResourceLine
+                  key={`${r.accountId}/${r.region}/${r.kind}/${r.id}`}
+                  r={r}
+                  label={labels.get(r.region)}
+                  multi={multi}
+                  admits={admitted.length > 0}
+                />
               ))}
             </Table.Body>
           </Table>
@@ -207,7 +241,7 @@ export function ResourcesPage() {
   );
 }
 
-function ResourceLine({ r, label, multi }: { r: ResourceRow; label: string | null | undefined; multi: boolean }) {
+function ResourceLine({ r, label, multi, admits }: { r: ResourceRow; label: string | null | undefined; multi: boolean; admits: boolean }) {
   // Findings record the region as their zone and name the resource; the account is part of the link, as accounts share names.
   const findings = `/findings?zone=${encodeURIComponent(r.region)}&q=${encodeURIComponent(r.id)}${r.accountId ? `&account=${r.accountId}` : ""}`;
   return (
@@ -237,6 +271,11 @@ function ResourceLine({ r, label, multi }: { r: ResourceRow; label: string | nul
           <span className="text-sm text-kumo-subtle">Not reachable</span>
         )}
       </Table.Cell>
+      {admits && (
+        <Table.Cell className="min-w-36 max-w-64">
+          <AdmitsLabels admits={r.admits} />
+        </Table.Cell>
+      )}
       <Table.Cell className="min-w-44 max-w-72 text-sm text-kumo-subtle">{r.facts.join(" · ") || "None"}</Table.Cell>
       <Table.Cell>
         {totalScored(r.findings) ? (

@@ -112,19 +112,30 @@ scoped to the team you want to scan (or Full Account for every team), with an ex
 
 ## AWS
 
-An access key belongs to one AWS account, so each account needs its own. In each account, create an IAM user for Keelson,
-attach AWS's managed **SecurityAudit** policy, and create an access key under **IAM → Users → the user → Security credentials**.
-SecurityAudit reads configuration only: it can't change anything, and it can't read the objects in your buckets or the rows in your
-databases. Temporary keys (the ones that start with ASIA) aren't accepted, because they expire within hours.
+Keelson signs in to AWS in one of four ways: an IAM user's access key; the role of the machine it runs on (an ECS task role, EKS
+Pod Identity or an EKS service account role, or an EC2 instance profile); a certificate through IAM Roles Anywhere; or an OIDC token
+the platform it runs on gives it (a Kubernetes token file, Google Cloud's or Azure's metadata service), traded with STS. Give that
+user or role AWS's managed **SecurityAudit** policy to scan its own account. SecurityAudit reads configuration only: it can't change
+anything, and it can't read the objects in your buckets or the rows in your databases. Temporary keys pasted by hand (the ones that
+start with ASIA) aren't accepted, because they expire within hours; the other ways give Keelson sessions it renews itself.
+
+To scan many accounts, Keelson assumes a role in each, typed in or listed from an AWS organization (`organizations:ListAccounts`, in
+SecurityAudit, from the management account or a delegated administrator). The role trusts Keelson only with the entity's external ID,
+which Keelson makes and shows with a CloudFormation template that creates the role (deploy it as a stack, or as a StackSet across an
+organization). Every session it assumes is limited to SecurityAudit and the three ECR pull actions, whatever else the role allows,
+and a role that lets Keelson in without the external ID isn't added. Then the identity Keelson signs in as needs only `sts:AssumeRole`.
+
+Asking for a session is the one thing Keelson sends that isn't a read: STS's `AssumeRole` and `AssumeRoleWithWebIdentity`, IAM Roles
+Anywhere's `CreateSession`, and IMDSv2's token request on EC2. Each creates temporary credentials and changes nothing in any account.
 
 Keelson signs every request itself. It sends GET requests, and to services whose APIs only accept POST (CloudTrail, KMS, ECS and
 others) only the read actions listed below; the client refuses any other action before sending it, and `test/aws.test.ts` fails on
 anything else. It never asks for a secret's value, never stores a policy document, and scans environment variables and start-up
 scripts for credentials in memory, keeping only the variable's name and the kind found. It keeps only the last four characters of an
-access key ID. To recognise DNS records that point at AWS addresses it also
-reads AWS's public address-range file, without the access key.
+access key ID, and no session it is given. To recognise DNS records that point at AWS addresses it also
+reads AWS's public address-range file, without a credential.
 
-Regional sources are read in every region enabled for the account. A region that refuses the access key (a service control policy,
+Regional sources are read in every region enabled for the account. A region that refuses Keelson (a service control policy,
 for example) is skipped and shown as not readable on the Regions page: nothing there is checked or counted as passing.
 
 | Source | IAM actions | Checks that read it |
@@ -170,7 +181,7 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | Secrets Manager secrets (names and dates, never values) and their resource policies (every enabled region) | `secretsmanager:ListSecrets`, `secretsmanager:GetResourcePolicy` | ASC-001, ASC-002, ASC-003 |
 | ECR repositories, their policies and image scanning (every enabled region) | `ecr:DescribeRepositories`, `ecr:GetRepositoryPolicy`, `ecr:GetRegistryScanningConfiguration` | ACN-006, ACN-007, ACN-008, AIM-001, AIM-002, AIM-003, AIM-004 |
 | ECR images: tags, digests, and when each was pushed and last pulled (every enabled region) | `ecr:DescribeImages` | AIM-001, AIM-002, AIM-003, AIM-004 |
-| Pulling ECR images, for Trivy to scan | ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer. SecurityAudit doesn't grant them: add them to the key's user in an inline policy (all three only read) | AIM-001, AIM-002, AIM-003, AIM-004 |
+| Pulling ECR images, for Trivy to scan | ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer. SecurityAudit doesn't grant them: add them to the key's user or the role in an inline policy (all three only read) | AIM-001, AIM-002, AIM-003, AIM-004 |
 | Connecting to container registries from where Keelson runs, to pull images | A connection to the account's ECR registry hosts (<account>.dkr.ecr.<region>.amazonaws.com) and the S3 hosts its layers come from. A firewall or proxy that blocks them stops the pull | AIM-001, AIM-002, AIM-003, AIM-004 |
 | Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | AIM-001, AIM-002, AIM-003, AIM-004 |
 | CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | AIM-001 |

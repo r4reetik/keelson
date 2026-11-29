@@ -8,7 +8,8 @@ import { workloadLinks } from "./images.ts";
 import { countBySeverity } from "../../shared/severity.ts";
 import type { AwsExposureLink, AwsLoadBalancerLink, AwsOrigin, AwsTargetLink, ProviderLinks, ResourceRow, ResourcesView } from "../../shared/api.ts";
 import type { Result } from "../../core/types.ts";
-import { dash, isServer, opens, opensWeb, usedBy } from "./checks/define.ts";
+import { admitsOn, dash, isServer, opens, opensWeb, usedBy } from "./checks/define.ts";
+import { originRanges, rangesField } from "../../core/admits.ts";
 import { publicThrough, serviceBucket } from "./checks/storage.ts";
 import { GLOBAL, type AlibabaInventory, type AlibabaLoadBalancer, type AlibabaRegion, type AlibabaSecurityGroup } from "./types.ts";
 
@@ -126,6 +127,8 @@ export function resourceView(inv: AlibabaInventory, failures: Result[]): Resourc
         name: i.name ?? i.id,
         region: zone,
         exposure: address ? `Public address ${address}` : null,
+        // Who its security groups let in, on any port, for known addresses.
+        ...rangesField(admitsOn(r.securityGroups?.filter((g) => [...i.securityGroups, ...nics.flatMap((n) => n.securityGroups)].includes(g.id)) ?? [], "any")),
         facts: [
           i.running ? "" : "Stopped",
           i.os ? (i.os === "linux" ? (i.keyPair ? "Linux, key pair" : "Linux, password") : "Windows") : "",
@@ -159,6 +162,7 @@ export function resourceView(inv: AlibabaInventory, failures: Result[]): Resourc
         id: g.id,
         name: g.name,
         region: zone,
+        ...rangesField(admitsOn([g], "any")),
         exposure:
           open.length && reachable
             ? `Open to anyone on ${[...new Set(open)].slice(0, 4).join(", ")}, on ${plural(reachable, "public address", "public addresses")}`
@@ -185,6 +189,7 @@ export function resourceView(inv: AlibabaInventory, failures: Result[]): Resourc
         name: db.name ?? db.id,
         region: zone,
         exposure: db.publicEndpoint ? `Public endpoint${db.openWhitelist.length ? `, whitelist ${db.openWhitelist.join(", ")}` : ""}` : null,
+        ...rangesField(db.whitelist ?? []),
         facts: [
           db.engine,
           !db.publicEndpoint && db.openWhitelist.length ? `Whitelist ${db.openWhitelist.join(", ")}` : "",
@@ -270,14 +275,16 @@ export function ownAddresses(inv: AlibabaInventory): string[] | null {
 }
 
 /** Who a set of security groups lets reach ports 80 and 443, or null when Keelson can't tell (see AwsOrigin). */
-function webAccess(groups: AlibabaSecurityGroup[]): Pick<AwsOrigin, "web" | "groups"> | null {
+function webAccess(groups: AlibabaSecurityGroup[]): Pick<AwsOrigin, "web" | "groups" | "others" | "cloudflare"> | null {
   const named = (gs: AlibabaSecurityGroup[]) => gs.map((g) => ({ id: g.id, name: g.name }));
+  // Who else the groups let in on the web ports, for known addresses to name.
+  const ranges = originRanges(admitsOn(groups, [80, 443]));
   const open = groups.filter(opensWeb);
-  if (open.length) return { web: "open", groups: named(open) };
+  if (open.length) return { web: "open", groups: named(open), ...ranges };
   if (!groups.length || groups.some((g) => !g.webFrom || g.webFrom.prefixLists.length)) return null;
-  if (groups.some((g) => g.webFrom!.other)) return { web: "other", groups: named(groups) };
+  if (groups.some((g) => g.webFrom!.other)) return { web: "other", groups: named(groups), ...ranges };
   // No rule for the web ports at all: Cloudflare can't reach it there either, so it's served some other way.
-  if (groups.some((g) => g.webFrom!.cloudflare)) return { web: "cloudflare", groups: named(groups) };
+  if (groups.some((g) => g.webFrom!.cloudflare)) return { web: "cloudflare", groups: named(groups), ...ranges };
   return null;
 }
 
@@ -369,6 +376,7 @@ export function loadBalancerLinks(inv: AlibabaInventory): AwsLoadBalancerLink[] 
         type: AWS_TYPE[lb.type],
         internetFacing: lb.internetFacing,
         web: lb.securityGroups.length && r.securityGroups ? (webAccess(groupsOf(lb.securityGroups))?.web ?? null) : null,
+        ...rangesField(r.securityGroups ? admitsOn(groupsOf(lb.securityGroups), "any") : []),
         waf: null,
         listeners: (lb.listeners ?? []).map((l) => ({
           port: l.port,
@@ -412,7 +420,9 @@ export function exposureLinks(inv: AlibabaInventory): AwsExposureLink[] | null {
         else acc.push(o);
         return acc;
       }, []);
-      return [{ ip: i.publicIp, account, region: r.name, resource: resourceOf(r, i.kind, i.owner, i.id), open: merged ?? null }];
+      // Who else its groups let in, on any port, for known addresses.
+      const ranges = rangesField(admitsOn(r.securityGroups?.filter((g) => i.securityGroups.includes(g.id)) ?? [], "any"));
+      return [{ ip: i.publicIp, account, region: r.name, resource: resourceOf(r, i.kind, i.owner, i.id), open: merged ?? null, ...ranges }];
     }),
   );
 }

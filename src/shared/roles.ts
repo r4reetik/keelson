@@ -11,13 +11,14 @@ export const ROLES = ["viewer", "analyst", "manager", "admin"] as const;
 export type Role = (typeof ROLES)[number];
 
 /** What a change needs. Reading needs only a signed-in user: every role sees every page. */
-export type Permission = "triage" | "scan" | "accounts" | "checks" | "settings" | "networks" | "users";
+export type Permission = "triage" | "scan" | "accounts" | "addresses" | "checks" | "settings" | "networks" | "users";
 
 /** The lowest role that has each permission. */
 export const PERMISSION_ROLE: Record<Permission, Role> = {
   triage: "analyst",
   scan: "analyst",
   accounts: "manager",
+  addresses: "manager",
   checks: "manager",
   settings: "admin",
   networks: "admin",
@@ -29,6 +30,7 @@ export const PERMISSION_TEXT: Record<Permission, string> = {
   triage: "triage findings",
   scan: "run scans",
   accounts: "connect or change accounts and entities",
+  addresses: "change the known addresses",
   checks: "turn checks off or change their severity",
   settings: "change Keelson's settings",
   networks: "see or change the networks Keelson's requests go through",
@@ -40,7 +42,8 @@ export const ROLE_INFO: Record<Role, { label: string; summary: string }> = {
   analyst: { label: "Analyst", summary: "Also triages findings (status, owner, due date, notes) and runs scans." },
   manager: {
     label: "Manager",
-    summary: "Also connects and removes accounts, replaces credentials, edits entities and their alerts, and turns checks off or changes their severity.",
+    summary:
+      "Also connects and removes accounts, replaces credentials, edits entities and their alerts, keeps the known addresses, and turns checks off or changes their severity.",
   },
   admin: {
     label: "Admin",
@@ -54,7 +57,9 @@ export const can = (role: Role, permission: Permission): boolean => ROLES.indexO
 
 /**
  * Changes that reach every entity at once. Someone limited to some entities can't make them, whatever their role:
- * check overrides apply to every account, and settings, networks and users belong to the whole instance.
+ * check overrides apply to every account, and settings, networks and users belong to the whole instance. Known
+ * addresses aren't listed: a limited manager keeps their own entities' entries, and only the entries for every
+ * entity are refused to them (src/server/routes/addresses.ts), as creating an entity is under `accounts`.
  */
 export const INSTANCE_WIDE: readonly Permission[] = ["checks", "settings", "networks", "users"];
 

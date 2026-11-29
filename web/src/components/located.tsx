@@ -5,6 +5,7 @@
 // the holder's security groups really let anyone reach it. Loaded on its own, so the
 // finding shows at once and this fills in.
 
+import { LabelBadge } from "./admits.tsx";
 import { Badge, Link } from "@cloudflare/kumo";
 import { CheckCircleIcon, QuestionIcon, WarningCircleIcon } from "@phosphor-icons/react";
 import { dashboardName, useApi, type LocatedItem, type LocatedResponse } from "../lib.ts";
@@ -39,6 +40,9 @@ function Item({ item }: { item: LocatedItem }) {
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span className="break-all font-mono text-kumo-default">{item.value}</span>
         <Badge variant={status.variant}>{status.text}</Badge>
+        {item.known?.map((t) => (
+          <LabelBadge key={t} label={t} />
+        ))}
       </div>
       <p className="mt-1 text-kumo-default">{item.summary}</p>
       {item.steps.length > 0 && (

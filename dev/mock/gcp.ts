@@ -6,6 +6,7 @@
 // read methods Google only offers as POST, checks the token Google's mocked endpoint
 // (./google.ts) issued, and holds values that must never reach a scan's stored data.
 
+import { MOCK_KNOWN } from "./addresses.ts";
 import { installMockGoogleAuth, mockServiceAccount, readToken } from "./google.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
 
@@ -117,7 +118,7 @@ const FIREWALLS = [
     network: `${C}/global/networks/default`,
     direction: "INGRESS",
     priority: 65534,
-    sourceRanges: ["0.0.0.0/0"],
+    sourceRanges: ["0.0.0.0/0", MOCK_KNOWN.netskope],
     allowed: [{ IPProtocol: "tcp", ports: ["22"] }],
   },
   {
@@ -406,7 +407,14 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
         instanceType: "CLOUD_SQL_INSTANCE",
         ipAddresses: [{ type: "PRIMARY", ipAddress: "203.0.113.70" }],
         settings: {
-          ipConfiguration: { ipv4Enabled: true, authorizedNetworks: [{ name: "temp", value: "0.0.0.0/0" }], sslMode: "ALLOW_UNENCRYPTED_AND_ENCRYPTED" },
+          ipConfiguration: {
+            ipv4Enabled: true,
+            authorizedNetworks: [
+              { name: "temp", value: "0.0.0.0/0" },
+              { name: "partner", value: MOCK_KNOWN.bank },
+            ],
+            sslMode: "ALLOW_UNENCRYPTED_AND_ENCRYPTED",
+          },
           backupConfiguration: { enabled: true },
         },
       },

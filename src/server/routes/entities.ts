@@ -12,6 +12,7 @@ import { ownEntity, unlimitedOnly } from "../access.ts";
 import { publicEntity } from "../present.ts";
 import { direction, mergeEntity, param, readJson, requireJson, requiredName } from "../validate.ts";
 import { badRequest, conflict } from "../errors.ts";
+import { forgetExternalId } from "../external-ids.ts";
 
 export function entityRoutes(r: Routes, { repo }: AppContext) {
   const manage = r.with(requirePermission("accounts"));
@@ -43,6 +44,7 @@ export function entityRoutes(r: Routes, { repo }: AppContext) {
     if (c.get("user").entities) throw unlimitedOnly("remove an entity");
     if (repo.accounts.list().some((a) => a.entityId === e.id)) throw conflict("Move or remove this entity's accounts first.");
     repo.entities.delete(e.id);
+    forgetExternalId(repo, e.id);
     return c.json({ ok: true });
   });
 
