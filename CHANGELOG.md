@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.19.1
+
 - **Add accounts no longer says an AWS credential can't read Amazon MQ brokers when it can.** Keelson's check of what the credential can read asked Amazon MQ for one broker, a page size MQ refuses (it takes 5 to 100), and the refusal showed as "No access" even with SecurityAudit attached. Scans weren't affected.
 
 ## 0.19.0
