@@ -1,7 +1,7 @@
 // How DNS records are recognised as pointing at another provider (Vercel, AWS, Alibaba Cloud,
-// GitHub Pages), and what a Cloudflare scan shares with the entity's other accounts.
+// Google Cloud, GitHub Pages), and what a Cloudflare scan shares with the entity's other accounts.
 
-import type { AlibabaEndpointKind, AwsEndpointKind, ProviderLinks } from "../shared/api.ts";
+import type { AlibabaEndpointKind, AwsEndpointKind, GcpEndpointKind, ProviderLinks } from "../shared/api.ts";
 import type { Inventory } from "./types.ts";
 
 /** Vercel's CNAME targets, and the address ranges its A records use. */
@@ -103,6 +103,39 @@ export const ALIBABA_DANGLING: Record<AlibabaEndpointKind, { what: string; a: st
     risk: "Alibaba Cloud CDN asks another account to prove it owns the domain before adding it, so this is most likely a dead record, or a domain in an account Keelson doesn't scan.",
   },
 };
+
+/**
+ * The Google Cloud endpoint a record names, when the record alone says which resource it is: a Cloud Storage bucket
+ * served as a website. Cloud Storage serves a custom domain from the bucket named after the hostname when the record is a
+ * CNAME to c.storage.googleapis.com; a CNAME to <bucket>.storage.googleapis.com names the bucket itself.
+ */
+export function gcpEndpointOf(host: string, target: string): { kind: GcpEndpointKind; name: string } | null {
+  const t = target.toLowerCase().replace(/\.$/, "");
+  if (t === "c.storage.googleapis.com") return { kind: "gcs", name: host.toLowerCase().replace(/\.$/, "") };
+  const named = /^([a-z0-9][a-z0-9._-]{1,220}[a-z0-9])\.storage\.googleapis\.com$/.exec(t);
+  return named && named[1] !== "c" ? { kind: "gcs", name: named[1] } : null;
+}
+
+/**
+ * What a record that points at a missing Cloud Storage bucket risks. Bucket names are global and free again once deleted,
+ * but a name with a dot is a domain, and Cloud Storage only lets someone create it after proving they own the domain in
+ * Search Console: then the record is dead, not claimable. A name without a dot can be registered by anyone.
+ */
+export function gcsDangling(name: string): { what: string; a: string; severity: "medium" | "low"; risk: string } {
+  return name.includes(".")
+    ? {
+        what: "Cloud Storage bucket",
+        a: "a Cloud Storage bucket",
+        severity: "low",
+        risk: "Its name is a domain, which only someone who proves they own the domain can register, so this is most likely a dead record, or a bucket in a project Keelson doesn't scan.",
+      }
+    : {
+        what: "Cloud Storage bucket",
+        a: "a Cloud Storage bucket",
+        severity: "medium",
+        risk: "Anyone can create a bucket with that name, and anything that loads files from it would load theirs.",
+      };
+}
 
 /** Records that make a hostname answer: what the outside view (src/providers/internet) compares with what it finds. */
 const HOST_TYPES = new Set(["A", "AAAA", "CNAME"]);

@@ -74,6 +74,7 @@ export const MOCK_DIGEST = {
   ghcrWeb: `sha256:${"d4".repeat(32)}`,
   shipper: `sha256:${"e5".repeat(32)}`,
   acrShop: `sha256:${"f6".repeat(32)}`,
+  garCheckout: `sha256:${"97".repeat(32)}`,
 };
 
 interface MockVuln {
@@ -162,6 +163,18 @@ const IMAGES: MockImage[] = [
     vulns: [
       { id: "CVE-2026-90007", pkg: "mock.example/httpkit@v1.2.0", severity: "HIGH", fix: "1.2.3", title: "Request smuggling through duplicate headers." },
     ],
+  },
+  // The checkout service's image in Google Cloud's Artifact Registry: a Node.js release line past its end of life, one fixable high vulnerability.
+  {
+    match: /^us-central1-docker\.pkg\.dev\/mock-shop-prod\/images\/checkout[@:]/,
+    digest: MOCK_DIGEST.garCheckout,
+    os: { Family: "debian", Name: "12.8" },
+    created: 9,
+    user: "node",
+    env: ["NODE_VERSION=18.20.4"],
+    osPackages: ["mock-openssl@3.0.15-1", "mock-ca-certificates@20230311"],
+    app: [{ target: "app/package-lock.json", type: "npm", packages: ["mock-router@1.4.0", "mock-uuid@9.0.1"] }],
+    vulns: [{ id: "CVE-2026-90003", pkg: "mock-router@1.4.0", severity: "HIGH", fix: "1.4.2", title: "Encoded slashes bypass route guards." }],
   },
   // An image nothing runs or pulls any more.
   {

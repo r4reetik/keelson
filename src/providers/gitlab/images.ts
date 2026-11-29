@@ -87,7 +87,7 @@ export async function scanGitlabImages(
 ): Promise<void> {
   o.onProgress({ phase: "Reading container registries" });
   const listed = await readRegistry(client, inv.projects);
-  const workloads = [...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? [])];
+  const workloads = [...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? []), ...(o.related.gcpWorkloads ?? [])];
   const targets = pickImages({ registry: listed?.images ?? [], workloads, ownWorkloads: [], login: () => null, foreign: () => "entity", now: inv.now });
   const { snapshot, scans, later } = await scanImages(targets, {
     repositories: listed?.repositories ?? 0,

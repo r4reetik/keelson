@@ -276,6 +276,19 @@ export const NO_RELATED: Related = {
   awsWorkloads: null,
   alibabaWorkloads: null,
   githubImageBuilds: null,
+  gcpProjects: null,
+  gcpEndpoints: null,
+  gcpAddresses: null,
+  gcpReleased: null,
+  gcpOrigins: null,
+  gcpExposure: null,
+  gcpDnsZones: null,
+  gcpDns: null,
+  gcpWorkloads: null,
+  workspaceDomains: null,
+  workspaceCustomers: null,
+  workspaceUsers: null,
+  workspaceGroups: null,
 };
 
 export interface CollectOptions {

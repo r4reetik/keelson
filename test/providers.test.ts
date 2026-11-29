@@ -239,6 +239,7 @@ test("the Add accounts catalog groups and finds every platform from PROVIDER_INF
   assert.deepEqual(found("s3"), ["aws"], "by a service");
   assert.deepEqual(found("aliyun"), ["alibaba"], "by another name");
   assert.deepEqual(found("ZERO trust"), ["cloudflare"], "any case, every word");
-  assert.deepEqual(found("cloud"), ["cloudflare", "aws", "alibaba"], "by category too");
+  assert.deepEqual(found("cloud"), ["cloudflare", "aws", "alibaba", "gcp", "googleworkspace"], "by category too");
+  assert.deepEqual(found("gmail"), ["googleworkspace"], "by a product");
   assert.deepEqual(found("nothing-like-this"), []);
 });

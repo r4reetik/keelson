@@ -534,7 +534,7 @@ test("every provider says what the app needs to know about it", () => {
   assert.equal(providerForId("team_MockWeb0000000000000001"), "vercel");
   assert.equal(providerForId("gh_1000001"), "github", "a GitHub ID isn't mistaken for an AWS or Vercel one");
   assert.equal(providerForId("ext_3"), "internet", "Sonar's account is named after its entity");
-  assert.equal(providerList(), "Cloudflare, Vercel, AWS, Alibaba Cloud, GitHub, GitLab and Gitea");
+  assert.equal(providerList(), "Cloudflare, Vercel, AWS, Alibaba Cloud, Google Cloud, Google Workspace, GitHub, GitLab and Gitea");
   assert.equal(providerList(["cloudflare", "vercel"], "or"), "Cloudflare or Vercel");
   assert.equal(providerList(["aws"]), "AWS");
   assert.equal(zoneWord(["cloudflare"]), "Zone");

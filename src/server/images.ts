@@ -62,8 +62,8 @@ import {
 
 const RANK: Record<VulnSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 };
 const SEVERITIES: VulnSeverity[] = ["critical", "high", "medium", "low", "unknown"];
-const DNS_LISTS = ["cloudflareDns", "route53Dns", "alidnsDns"] as const satisfies readonly (keyof ProviderLinks)[];
-const WORKLOAD_LISTS = ["awsWorkloads", "alibabaWorkloads"] as const satisfies readonly (keyof ProviderLinks)[];
+const DNS_LISTS = ["cloudflareDns", "route53Dns", "alidnsDns", "gcpDns"] as const satisfies readonly (keyof ProviderLinks)[];
+const WORKLOAD_LISTS = ["awsWorkloads", "alibabaWorkloads", "gcpWorkloads"] as const satisfies readonly (keyof ProviderLinks)[];
 /** What a row of a list carries of a longer list; the row says how many there are in all. */
 const SHOWN = 3;
 /** Views and filtered lists kept: enough for the views someone flips between, and no more. */

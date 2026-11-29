@@ -263,6 +263,7 @@ export const AWS_CASES: Record<AwsCheckId, () => AwsInventory> = {
   "ADN-003": () => withRecord("partner.example.com", "A", "198.51.100.77"),
   "XP-005": () => withRecord("docs.example.com", "CNAME", "cname.vercel-dns.com"),
   "XP-034": () => withRecord("handbook.example.com", "CNAME", "example.gitlab.io"),
+  "XP-038": () => withRecord("assets.example.com", "CNAME", "old-assets.storage.googleapis.com"),
   "XP-021": () => withRecord("files.example.com", "CNAME", "old-bucket.oss-cn-hangzhou.aliyuncs.com"),
   // The fixture's load balancer uses a group that lets everyone reach 443; a Cloudflare-proxied hostname points at it.
   "XP-006": () => awsInventory(),
@@ -381,6 +382,7 @@ const GITHUB_ENTITY = {
 };
 
 export const AWS_CASE_OPTS: Partial<Record<AwsCheckId, Partial<EngineOptions>>> = {
+  "XP-038": { related: { gcpEndpoints: [{ kind: "gcs", name: "current-assets" }] } },
   "XP-010": { related: GITHUB_ENTITY },
   "XP-011": { related: GITHUB_ENTITY },
   "XP-029": { related: GITLAB_ENTITY },

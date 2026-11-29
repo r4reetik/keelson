@@ -9,6 +9,8 @@ export { displayName, scopeKey as scopeKeyFor, splitScopeKey, withProvider } fro
 export * from "../../src/shared/providers.ts";
 export * from "../../src/shared/github.ts";
 export * from "../../src/shared/alibaba.ts";
+export * from "../../src/shared/gcp.ts";
+export * from "../../src/shared/googleworkspace.ts";
 export * from "../../src/shared/dependencies.ts";
 export * from "../../src/shared/images.ts";
 export * from "../../src/shared/lists.ts";

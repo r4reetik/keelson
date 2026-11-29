@@ -20,6 +20,7 @@ import awsLinks from "./aws-links.ts";
 import githubLinks from "./github-links.ts";
 import gitlabLinks from "./gitlab-links.ts";
 import alibabaLinks from "./alibaba-links.ts";
+import gcpLinks from "./gcp-links.ts";
 import type { CheckModule } from "./define.ts";
 
 export const MODULES = [
@@ -39,6 +40,7 @@ export const MODULES = [
   vercelLinks,
   awsLinks,
   alibabaLinks,
+  gcpLinks,
   githubLinks,
   gitlabLinks,
 ] as const;

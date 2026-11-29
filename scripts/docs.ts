@@ -10,6 +10,8 @@ import { SOURCES, SOURCE_KEYS } from "../src/core/sources.ts";
 import { VERCEL_SOURCES, VERCEL_SOURCE_KEYS } from "../src/providers/vercel/sources.ts";
 import { AWS_SOURCES, AWS_SOURCE_KEYS } from "../src/providers/aws/sources.ts";
 import { ALIBABA_SOURCES, ALIBABA_SOURCE_KEYS } from "../src/providers/alibaba/sources.ts";
+import { GCP_SOURCES, GCP_SOURCE_KEYS } from "../src/providers/gcp/sources.ts";
+import { WORKSPACE_SOURCES, WORKSPACE_SOURCE_KEYS } from "../src/providers/googleworkspace/sources.ts";
 import { GITHUB_SOURCES, GITHUB_SOURCE_KEYS } from "../src/providers/github/sources.ts";
 import { GITEA_SOURCES, GITEA_SOURCE_KEYS } from "../src/providers/gitea/sources.ts";
 import { GITLAB_SOURCES, GITLAB_SOURCE_KEYS } from "../src/providers/gitlab/sources.ts";
@@ -40,6 +42,8 @@ const SOURCE_REGISTRY: Record<ProviderId, Record<string, { label: string }>> = {
   vercel: VERCEL_SOURCES,
   aws: AWS_SOURCES,
   alibaba: ALIBABA_SOURCES,
+  gcp: GCP_SOURCES,
+  googleworkspace: WORKSPACE_SOURCES,
   github: GITHUB_SOURCES,
   gitlab: GITLAB_SOURCES,
   gitea: GITEA_SOURCES,
@@ -115,6 +119,16 @@ export function permissionsDoc(): string {
     const ids = needs(k, "alibaba");
     return `| ${s.label}${s.regional ? " (every available region)" : ""} | ${actions(s.permission)} | ${ids.length ? ids.join(", ") : "Supporting data for other checks"} |`;
   });
+  const gcpRows = GCP_SOURCE_KEYS.map((k) => {
+    const s = GCP_SOURCES[k];
+    const ids = needs(k, "gcp");
+    return `| ${s.label} | ${s.permission} | ${ids.length ? ids.join(", ") : "Supporting data for other checks"} |`;
+  });
+  const workspaceRows = WORKSPACE_SOURCE_KEYS.map((k) => {
+    const s = WORKSPACE_SOURCES[k];
+    const ids = needs(k, "googleworkspace");
+    return `| ${s.label} | ${s.permission} | ${ids.length ? ids.join(", ") : "Supporting data for other checks"} |`;
+  });
   const vercelRows = VERCEL_SOURCE_KEYS.map((k) => {
     const s = VERCEL_SOURCES[k];
     const ids = needs(k, "vercel");
@@ -152,7 +166,7 @@ export function permissionsDoc(): string {
     "# Permissions",
     "",
     "Keelson only reads, on every provider. Each provider's section lists the data a scan reads and what grants it:",
-    "a token permission on Cloudflare, a team role on Vercel, IAM actions on AWS, RAM actions on Alibaba Cloud, an App permission on GitHub, a token scope and a role on GitLab, a token scope on Gitea, and for Sonar, public sources and Shodan.",
+    "a token permission on Cloudflare, a team role on Vercel, IAM actions on AWS, RAM actions on Alibaba Cloud, IAM permissions on Google Cloud, OAuth scopes on Google Workspace, an App permission on GitHub, a token scope and a role on GitLab, a token scope on Gitea, and for Sonar, public sources and Shodan.",
     "",
     "## Cloudflare",
     "",
@@ -230,6 +244,44 @@ export function permissionsDoc(): string {
     "|---|---|---|",
     ...alibabaRows,
     "",
+    "## Google Cloud",
+    "",
+    "Keelson reads Google Cloud as a service account with a custom role that lists exactly the read permissions below (Add accounts shows",
+    "the gcloud commands ready to paste). Create the role in your organization and grant it there, on a folder, or on one project: every",
+    "project the service account can see becomes an account to add. Google's basic Viewer role isn't enough of a limit, since it reads data",
+    "in some services, and most Google Cloud APIs only accept the full cloud-platform OAuth scope even to read, so the role is what keeps",
+    "Keelson to configuration. Google bills each read to the service account's own project, so the APIs below must be enabled there.",
+    "",
+    "Keelson signs a short JWT with the service account's key (node:crypto) and trades it at Google's token endpoint for an access token",
+    "that lasts an hour; that is one POST. Every other request is a GET, except the read methods Google only offers as POST",
+    "(Resource Manager's and IAM's getIamPolicy), which the client sends by name and refuses anything else; `test/gcp.test.ts` fails on any",
+    "other request. It never asks for an API key's or HMAC key's secret, a secret's value or an object in a bucket, keeps IAM policies as who",
+    "holds which role, and scans metadata, start-up scripts and environment variables for credentials in memory, keeping only the key's name",
+    "and the kind found. An API a project hasn't enabled reads as empty there, not as a gap.",
+    "",
+    "Pulling container images for Trivy needs `artifactregistry.repositories.downloadArtifacts`, the one permission that reads data. Trivy",
+    "gets an access token Keelson asks for with read-only scopes only, valid for an hour, for one registry host, never the key.",
+    "",
+    "| Source | IAM permissions (API) | Checks that read it |",
+    "|---|---|---|",
+    ...gcpRows,
+    "",
+    "## Google Workspace",
+    "",
+    "Keelson reads Google Workspace as a service account with domain-wide delegation, acting as one of your super administrators with the",
+    "read-only scopes below and nothing else. Create the service account (no Google Cloud role needed) and a key in any project, enable the",
+    "Admin SDK API and the Cloud Identity API there, then in the Admin console under **Security → Access and data control → API controls →",
+    "Domain-wide delegation** add its client ID with the scopes Add accounts shows. Enter a super administrator's email with the key: the",
+    "Cloud Identity Policy API, which holds the security, Gmail, Drive, Calendar, Chat and Groups settings, answers only super administrators.",
+    "",
+    "Keelson asks Google for one token per scope, so a scope you didn't grant leaves only its sources unread. Every request is a GET (`test/googleworkspace.test.ts`",
+    "fails on anything else); none of the scopes can change anything, read mail or files, or revoke anyone's tokens. Users keep their email,",
+    "name, organizational unit and the facts the checks read; a group keeps how many members are outside the organization, never who.",
+    "",
+    "| Source | OAuth scope | Checks that read it |",
+    "|---|---|---|",
+    ...workspaceRows,
+    "",
     "## GitHub",
     "",
     "Keelson reads GitHub as a GitHub App that you register and own: it isn't tied to a person, and each organization's owners see it under",
@@ -287,7 +339,7 @@ export function permissionsDoc(): string {
     "## Internet (Sonar)",
     "",
     "Sonar looks at each entity from outside. It isn't a platform with an API: Keelson adds one internet account per entity, and it",
-    "starts from what the entity's other accounts know (their domains, DNS records and the addresses AWS and Alibaba Cloud hold), so it is scanned after them.",
+    "starts from what the entity's other accounts know (their domains, DNS records and the addresses AWS, Alibaba Cloud and Google Cloud hold), so it is scanned after them.",
     "It sends nothing to the entity's own hosts. It sends the entity's domain names to crt.sh (certificate transparency logs) and to",
     "Shodan, and its public addresses to Shodan, and looks names up in public DNS over HTTPS.",
     "",

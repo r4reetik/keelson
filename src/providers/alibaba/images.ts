@@ -280,7 +280,7 @@ export async function scanAlibabaImages(
   inv.registries = registries;
   inv.containerGroups = groups;
   const own = workloadLinks(inv) ?? [];
-  const workloads = [...own, ...(o.related.alibabaWorkloads ?? []), ...(o.related.awsWorkloads ?? [])];
+  const workloads = [...own, ...(o.related.alibabaWorkloads ?? []), ...(o.related.awsWorkloads ?? []), ...(o.related.gcpWorkloads ?? [])];
   // One login per registry instance, asked for only when an image in it is scanned.
   const logins = new Map<string, () => Promise<RegistryLogin | null>>();
   const loginFor = (r: AlibabaRegistry) => {

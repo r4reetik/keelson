@@ -132,7 +132,7 @@ export function AddAccountsPage() {
       )}
 
       <p className="m-0 text-sm text-kumo-subtle">
-        Don't see your platform? Google Cloud and Google Workspace are next.{" "}
+        Don't see your platform? Microsoft Azure, Microsoft 365 and Okta are next.{" "}
         <Link href={REQUEST} target="_blank" rel="noopener noreferrer">
           Ask for another
         </Link>

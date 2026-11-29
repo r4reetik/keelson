@@ -108,7 +108,7 @@ export const ROUTES: RouteDef[] = [
     label: "Resources",
     group: "Inventory",
     icon: CubeIcon,
-    providers: ["alibaba"],
+    providers: ["alibaba", "gcp", "googleworkspace"],
     page: page(() => import("./pages/Resources.tsx"), "ResourcesPage"),
   },
   {
@@ -132,7 +132,7 @@ export const ROUTES: RouteDef[] = [
     label: "Images",
     group: "Inventory",
     icon: CubeFocusIcon,
-    providers: ["aws", "alibaba", "github", "gitlab"],
+    providers: ["aws", "alibaba", "gcp", "github", "gitlab"],
     page: page(() => import("./pages/Images.tsx"), "ImagesPage"),
   },
   {
@@ -142,7 +142,7 @@ export const ROUTES: RouteDef[] = [
     icon: CubeFocusIcon,
     hidden: true,
     parent: "/images",
-    providers: ["aws", "alibaba", "github", "gitlab"],
+    providers: ["aws", "alibaba", "gcp", "github", "gitlab"],
     page: page(() => import("./pages/Image.tsx"), "ImagePage"),
   },
   {

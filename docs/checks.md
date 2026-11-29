@@ -20,7 +20,7 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Cloudflare | [Zero Trust](#cloudflare-zero-trust) | 22 |
 | Cloudflare | [TLS & HTTPS](#cloudflare-tls--https) | 15 |
 | Cloudflare | [WAF & bots](#cloudflare-waf--bots) | 23 |
-| Cloudflare | [DNS](#cloudflare-dns) | 17 |
+| Cloudflare | [DNS](#cloudflare-dns) | 19 |
 | Cloudflare | [Email](#cloudflare-email) | 11 |
 | Cloudflare | [Platform](#cloudflare-platform) | 6 |
 | Cloudflare | [Monitoring](#cloudflare-monitoring) | 4 |
@@ -40,7 +40,7 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | AWS | [Secrets](#aws-secrets) | 11 |
 | AWS | [TLS & HTTPS](#aws-tls--https) | 11 |
 | AWS | [WAF & bots](#aws-waf--bots) | 4 |
-| AWS | [DNS](#aws-dns) | 6 |
+| AWS | [DNS](#aws-dns) | 7 |
 | AWS | [Platform](#aws-platform) | 15 |
 | AWS | [Supply chain](#aws-supply-chain) | 3 |
 | AWS | [Monitoring](#aws-monitoring) | 8 |
@@ -50,11 +50,25 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Alibaba Cloud | [Secrets](#alibaba-cloud-secrets) | 6 |
 | Alibaba Cloud | [TLS & HTTPS](#alibaba-cloud-tls--https) | 4 |
 | Alibaba Cloud | [WAF & bots](#alibaba-cloud-waf--bots) | 1 |
-| Alibaba Cloud | [DNS](#alibaba-cloud-dns) | 6 |
+| Alibaba Cloud | [DNS](#alibaba-cloud-dns) | 7 |
 | Alibaba Cloud | [Platform](#alibaba-cloud-platform) | 4 |
 | Alibaba Cloud | [Supply chain](#alibaba-cloud-supply-chain) | 3 |
 | Alibaba Cloud | [Monitoring](#alibaba-cloud-monitoring) | 3 |
 | Alibaba Cloud | [Change risk](#alibaba-cloud-change-risk) | 1 |
+| Google Cloud | [Attack surface](#google-cloud-attack-surface) | 18 |
+| Google Cloud | [Identity & access](#google-cloud-identity--access) | 41 |
+| Google Cloud | [Secrets](#google-cloud-secrets) | 7 |
+| Google Cloud | [TLS & HTTPS](#google-cloud-tls--https) | 4 |
+| Google Cloud | [WAF & bots](#google-cloud-waf--bots) | 2 |
+| Google Cloud | [DNS](#google-cloud-dns) | 9 |
+| Google Cloud | [Platform](#google-cloud-platform) | 8 |
+| Google Cloud | [Supply chain](#google-cloud-supply-chain) | 3 |
+| Google Cloud | [Monitoring](#google-cloud-monitoring) | 2 |
+| Google Workspace | [Attack surface](#google-workspace-attack-surface) | 2 |
+| Google Workspace | [Identity & access](#google-workspace-identity--access) | 33 |
+| Google Workspace | [Email](#google-workspace-email) | 9 |
+| Google Workspace | [Supply chain](#google-workspace-supply-chain) | 2 |
+| Google Workspace | [Monitoring](#google-workspace-monitoring) | 1 |
 | GitHub | [Identity & access](#github-identity--access) | 9 |
 | GitHub | [Deployments](#github-deployments) | 5 |
 | GitHub | [Secrets](#github-secrets) | 4 |
@@ -1142,6 +1156,30 @@ Keelson saw this address in one of the entity's Alibaba Cloud accounts on an ear
 1. If the server is gone, delete the DNS record in Cloudflare.
 2. If it moved, point the record at its current address, and give the server an EIP so the address can't change again.
 3. If the address moved to an Alibaba Cloud account that isn't in Keelson, add that account to this entity.
+
+#### XP-035: DNS record points at a Cloud Storage bucket that no Google Cloud project in the entity has
+
+**Severity:** Medium · **Spans providers** · **Reads:** DNS records · [Google Cloud docs](https://cloud.google.com/storage/docs/hosting-static-website)
+
+The record names a Cloud Storage bucket that none of the entity's Google Cloud projects has. A bucket named after a domain can only be created by someone who proves they own the domain, so that record is dead; a bucket with a plain name can be created by anyone, and whatever loads from it loads their files.
+
+**How to fix**
+
+1. If the site moved or was retired, delete the DNS record in Cloudflare.
+2. If it should be live, recreate the bucket or point the record at the current site.
+3. If the bucket is in a Google Cloud project that isn't in Keelson, add that project to this entity.
+
+#### XP-036: DNS record points at a Google Cloud address the entity released
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** DNS records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
+
+Keelson saw this address in one of the entity's Google Cloud projects on an earlier scan, and it is gone now: the instance was deleted or the address released. Google hands released addresses to other customers, and whoever gets this one receives your hostname's traffic, through Cloudflare's proxy too, and can obtain a certificate for it.
+
+**How to fix**
+
+1. If the server is gone, delete the DNS record in Cloudflare.
+2. If it moved, point the record at its current address, and reserve a static address so it can't change again.
+3. If the address moved to a project that isn't in Keelson, add that project to this entity.
 
 #### XP-009: DNS record points at GitHub Pages, but no Pages site in the entity uses it
 
@@ -2812,6 +2850,18 @@ The record sends visitors to GitLab Pages, yet none of the entity's GitLab group
 1. If the site moved or was retired, delete the record in Route 53, and the _gitlab-pages-verification-code TXT record beside it.
 2. If it should be live, add the hostname under the project's Deploy → Pages → Domains and verify it.
 
+#### XP-038: Route 53 record points at a Google Cloud resource or address the entity doesn't have
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Route 53 hosted zones and records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
+
+The record names a Cloud Storage bucket that none of the entity's Google Cloud projects has, or an address Keelson saw leave them. Google hands released addresses to other customers, and a deleted bucket with a plain name can be created again by anyone, so someone else may answer for your hostname.
+
+**How to fix**
+
+1. If the site moved or was retired, delete the record in Route
+2. If it should be live, recreate the resource or point the record at the current one.
+3. If it belongs to a Google Cloud project that isn't in Keelson, add the project to this entity.
+
 ### AWS: Platform
 
 #### AEC-001: Instance still allows IMDSv1
@@ -3699,6 +3749,18 @@ The record sends visitors to GitLab Pages, yet none of the entity's GitLab group
 1. If the site moved or was retired, delete the record in Alibaba Cloud DNS, and the _gitlab-pages-verification-code TXT record beside it.
 2. If it should be live, add the hostname under the project's Deploy → Pages → Domains and verify it.
 
+#### XP-039: Alibaba Cloud DNS record points at a Google Cloud resource or address the entity doesn't have
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
+
+The record names a Cloud Storage bucket that none of the entity's Google Cloud projects has, or an address Keelson saw leave them. Google hands released addresses to other customers, and a deleted bucket with a plain name can be created again by anyone.
+
+**How to fix**
+
+1. If the site moved or was retired, delete the record in Alibaba Cloud DNS.
+2. If it should be live, recreate the resource or point the record at the current one.
+3. If it belongs to a Google Cloud project that isn't in Keelson, add the project to this entity.
+
 ### Alibaba Cloud: Platform
 
 #### LEC-001: Instance's metadata service answers without a token
@@ -3821,6 +3883,1504 @@ Once the waiting period ends, data encrypted with the key can never be decrypted
 **How to fix**
 
 If anything still uses the key, cancel the deletion in the KMS console → Keys → the key → Cancel Deletion. Otherwise let it go, and note who scheduled it.
+
+## Google Cloud
+
+### Google Cloud: Attack surface
+
+#### GCS-001: Cloud Storage bucket anyone can read or write
+
+**Severity:** High · **Attack path** · **Reads:** Cloud Storage buckets and their settings, Cloud Storage buckets' IAM policies · [Google Cloud docs](https://cloud.google.com/storage/docs/public-access-prevention)
+
+The bucket's IAM policy or ACL gives a role to allUsers or allAuthenticatedUsers (anyone signed in to any Google account). Anyone can list or download its objects; where the role writes, anyone can also replace them, which turns a site's scripts or a pipeline's artifacts into theirs.
+
+**How to fix**
+
+1. In Cloud Storage → the bucket → Permissions, remove the roles granted to allUsers and allAuthenticatedUsers, and switch Public access prevention to Enforced.
+2. If the bucket serves a public website, serve it through a load balancer with Cloud CDN and keep the bucket private, or at least keep the grant to Storage Object Viewer.
+
+#### GCS-003: Public access prevention isn't enforced for the project
+
+**Severity:** Low · **Reads:** Organization policies in effect on the project, Cloud Storage buckets and their settings · [Google Cloud docs](https://cloud.google.com/storage/docs/public-access-prevention#org-policy)
+
+Nothing stops someone from granting allUsers a role on one of the project's buckets: one mistaken click publishes its data. The organization policy makes every bucket refuse such grants.
+
+**How to fix**
+
+In IAM & Admin → Organization Policies, enforce storage.publicAccessPrevention on the organization, with exceptions only for projects that host public files on purpose.
+
+#### GCC-008: Serial console access is on
+
+**Severity:** Medium · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/troubleshooting/troubleshooting-using-serial-console)
+
+The interactive serial console accepts connections from any address, outside firewall rules, to anyone with a project SSH key and the IAM permission. It is meant for emergencies and is a way in that firewalls don't show.
+
+**How to fix**
+
+Remove serial-port-enable from the instance's metadata (or set it to FALSE), and enforce compute.disableSerialPortAccess on the organization. Turn it on only while troubleshooting.
+
+#### GCC-010: Disk image is shared with everyone
+
+**Severity:** High · **Reads:** Custom disk images and who they're shared with · [Google Cloud docs](https://cloud.google.com/compute/docs/images/managing-access-custom-images)
+
+Anyone with a Google account (allAuthenticatedUsers), or anyone at all, can create a disk from the image. Images hold whatever was on the disk they were made from: configuration, keys, application code and data.
+
+**How to fix**
+
+In Compute Engine → Images → the image → Permissions, remove allAuthenticatedUsers and allUsers. Share it with the projects or groups that need it.
+
+#### GCN-001: SSH is open to the internet
+
+**Severity:** Critical · **Attack path** · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/using-firewalls)
+
+A firewall rule lets anyone connect to port 22 on instances it applies to. SSH servers are scanned for constantly, and a weak password, a leaked key or the next OpenSSH vulnerability is enough to get in.
+
+**How to fix**
+
+1. Replace 0.0.0.0/0 in the rule with your office or VPN ranges, or with 35.235.240.0/20 to connect through Identity-Aware Proxy.
+2. Use OS Login, so access follows IAM.
+3. If nothing needs it, delete the rule.
+
+#### GCN-002: RDP is open to the internet
+
+**Severity:** Critical · **Attack path** · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/using-firewalls)
+
+A firewall rule lets anyone connect to Remote Desktop (3389). RDP is brute-forced and exploited at scale, and is one of the commonest ways ransomware gets in.
+
+**How to fix**
+
+Replace 0.0.0.0/0 with the ranges that need it, or with 35.235.240.0/20 to connect through Identity-Aware Proxy's TCP forwarding, or delete the rule.
+
+#### GCN-003: Database or administration port is open to the internet
+
+**Severity:** High · **Attack path** · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/firewalls)
+
+A firewall rule lets anyone reach a database (MySQL, PostgreSQL, Redis, MongoDB…) or an administration service (Telnet, SMB, VNC, Docker, the kubelet) on instances it applies to. These are scanned for constantly and are rarely meant to face the internet.
+
+**How to fix**
+
+Limit the rule's source ranges to the networks that need the port, or remove it and connect through a private address, Identity-Aware Proxy or a VPN.
+
+#### GCN-004: Every port is open to the internet
+
+**Severity:** High · **Attack path** · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/firewalls)
+
+A firewall rule lets anyone reach every port on instances it applies to: whatever listens on them, including services meant only for localhost or the network, is exposed.
+
+**How to fix**
+
+Replace the rule with ones that open only the ports the instances serve (443, 80) to everyone, and the rest to the ranges that need them.
+
+#### GCN-005: Project still has the default network
+
+**Severity:** Low · **Reads:** VPC networks, subnetworks and firewall rules · [Google Cloud docs](https://cloud.google.com/vpc/docs/vpc#default-network)
+
+The default network comes with firewall rules that let anyone reach SSH and RDP on every instance in it (default-allow-ssh, default-allow-rdp), and a subnet in every region. Instances created without thinking land there.
+
+**How to fix**
+
+Move workloads to a network of your own with rules you chose, then delete the default network. Enforce compute.skipDefaultNetworkCreation on the organization so new projects don't get one.
+
+#### GCD-001: Cloud SQL instance accepts connections from anywhere
+
+**Severity:** Critical · **Attack path** · **Reads:** Cloud SQL instances, authorized networks, TLS and flags · [Google Cloud docs](https://cloud.google.com/sql/docs/mysql/authorize-networks)
+
+The instance has a public address and an authorized network of 0.0.0.0/0, so anyone on the internet can reach the database's login. Databases are scanned for constantly; a weak or reused password, or a default user, is all it takes.
+
+**How to fix**
+
+1. Remove 0.0.0.0/0 from Connections → Networking → Authorized networks.
+2. Connect applications through the Cloud SQL Auth Proxy or a private address instead.
+3. Enforce sql.restrictAuthorizedNetworks on the organization.
+
+#### GCD-007: BigQuery dataset anyone can read
+
+**Severity:** High · **Reads:** BigQuery datasets and who they're shared with (never their data) · [Google Cloud docs](https://cloud.google.com/bigquery/docs/control-access-to-resources-iam)
+
+The dataset's access list gives a role to allUsers or allAuthenticatedUsers (anyone signed in to any Google account). Anyone can query its tables, on your data and, depending on the role, your bill.
+
+**How to fix**
+
+In BigQuery → the dataset → Sharing → Permissions, remove allUsers and allAuthenticatedUsers. Share with your own groups, or publish a copy as an Analytics Hub listing if it is meant to be public.
+
+#### GCD-009: Pub/Sub topic anyone can use
+
+**Severity:** High · **Reads:** Pub/Sub topics and their IAM policies · [Google Cloud docs](https://cloud.google.com/pubsub/docs/access-control)
+
+The topic's IAM policy gives a role to allUsers or allAuthenticatedUsers. Anyone can publish messages that your subscribers will act on, or attach a subscription and read everything published.
+
+**How to fix**
+
+Remove allUsers and allAuthenticatedUsers from the topic's permissions, and grant publisher and subscriber roles to the service accounts that use it.
+
+#### GCG-001: GKE control plane is reachable from the whole internet
+
+**Severity:** High · **Attack path** · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/authorized-networks)
+
+The cluster's API server has a public endpoint with no authorized networks, or with 0.0.0.0/0 among them. Anyone can reach its login, and a leaked kubeconfig or a Kubernetes vulnerability works from anywhere.
+
+**How to fix**
+
+Turn on authorized networks with your office, VPN and CI ranges (Clusters → the cluster → Networking → Control plane authorized networks), or use the DNS-based endpoint with IAM, or a private endpoint.
+
+#### GCG-008: Kubernetes Dashboard add-on is on
+
+**Severity:** Medium · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/hardening-your-cluster#disable_kubernetes_dashboard)
+
+The dashboard runs with a powerful service account inside the cluster and has been the way into more than one cluster. Google deprecated it in favour of the console.
+
+**How to fix**
+
+Disable the Kubernetes Dashboard add-on (gcloud container clusters update --update-addons=KubernetesDashboard=DISABLED).
+
+#### GCG-010: GKE cluster doesn't enforce network policies
+
+**Severity:** Low · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/network-policy)
+
+Without network policy enforcement every pod can reach every other pod, so one compromised workload can talk to databases and internal services in any namespace.
+
+**How to fix**
+
+Turn on Dataplane V2 or network policy enforcement on the cluster, then add policies that allow only the traffic each workload needs.
+
+#### GCG-011: GKE nodes have public addresses
+
+**Severity:** Low · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/concepts/private-cluster-concept)
+
+Each node has an address on the internet, so its open ports (the kubelet, NodePort services) are reachable wherever the firewall lets them through.
+
+**How to fix**
+
+Use private nodes (Networking → Enable private nodes) with Cloud NAT for outbound traffic. Existing node pools need to be recreated.
+
+#### GCW-002: Anyone on the internet can call the service or function
+
+**Severity:** Low · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored), Cloud Run services (environment variables scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/run/docs/securing/managing-access#making_a_service_public)
+
+allUsers holds the invoker role and ingress allows all traffic, so anyone who finds its URL can call it with no sign-in. That's right for a public website or webhook; for an internal API it is an open door.
+
+**How to fix**
+
+If it isn't meant to be public: remove allUsers from its Permissions, set ingress to internal (or internal and load balancing), and have callers authenticate with an identity token.
+
+#### GCR-001: Artifact Registry repository anyone can pull from
+
+**Severity:** Medium · **Reads:** Artifact Registry repositories and their Docker images · [Google Cloud docs](https://cloud.google.com/artifact-registry/docs/access-control#public)
+
+The repository gives a role to allUsers or allAuthenticatedUsers. Anyone can pull its images and read everything built into them: application code, configuration, and any credential left in a layer.
+
+**How to fix**
+
+Remove allUsers and allAuthenticatedUsers from the repository's permissions in Artifact Registry, unless it is meant to publish images to the world; then check each image for credentials before it is pushed.
+
+### Google Cloud: Identity & access
+
+#### GCI-001: Project grants a role to everyone on the internet
+
+**Severity:** Critical · **Attack path** · **Reads:** The project's IAM policy, IAM policies of the project's folders and organization, which the project inherits (grant Keelson's role at the organization to read them) · [Google Cloud docs](https://cloud.google.com/iam/docs/principals-overview#all-users)
+
+An IAM binding on the project, or on a folder or the organization above it, names allUsers or allAuthenticatedUsers. allAuthenticatedUsers is anyone signed in to any Google account, not just your company's: either way, anyone can use the role on every resource in the project.
+
+**How to fix**
+
+Open IAM & Admin → IAM, find the role granted to allUsers or allAuthenticatedUsers, and remove it. If something must be public (a website's files), grant it on that one resource instead, and turn on the domain restricted sharing organization policy so it can't happen on the project again.
+
+#### GCI-002: Service account has an administrator role
+
+**Severity:** High · **Reads:** The project's IAM policy, Service accounts, their keys and who may act as them · [Google Cloud docs](https://cloud.google.com/iam/docs/best-practices-service-accounts#restrict-admin-privileges)
+
+The service account holds Owner, Editor or another administrator role on the project. Whatever runs as it, and anyone who gets its key or can act as it, can change or delete anything in the project, and with Owner or a security admin role grant itself everything else.
+
+**How to fix**
+
+Give the service account only the roles its workload needs (IAM & Admin → IAM → edit the principal), or use IAM Recommender's suggestions to cut it down to what it has used in the last 90 days.
+
+#### GCI-003: Default service account has the Editor role
+
+**Severity:** High · **Reads:** The project's IAM policy · [Google Cloud docs](https://cloud.google.com/resource-manager/docs/organization-policy/restricting-service-accounts#disable_service_account_default_grants)
+
+Google gives the Compute Engine and App Engine default service accounts Editor when the project is created. Every instance, function or app that runs as one of them, unless told otherwise, can change almost anything in the project.
+
+**How to fix**
+
+1. Give workloads their own service accounts with only the roles they need.
+2. Remove Editor from the default service account in IAM & Admin → IAM.
+3. Enforce the organization policy iam.automaticIamGrantsForDefaultServiceAccounts so new projects don't get the grant.
+
+#### GCI-004: Service account has a key someone downloaded
+
+**Severity:** Medium · **Reads:** Service accounts, their keys and who may act as them · [Google Cloud docs](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys)
+
+A user-managed key is a file that signs in as the service account from anywhere, with no MFA, until someone deletes it. Keys end up in repositories, CI variables and laptops; Google recommends workload identity, attached service accounts or impersonation instead.
+
+**How to fix**
+
+1. Move whatever uses the key to a key-less way of signing in: an attached service account, workload identity federation from CI, or impersonation.
+2. Delete the key under IAM & Admin → Service Accounts → the account → Keys.
+3. Enforce iam.disableServiceAccountKeyCreation so new keys can't be made.
+
+#### GCI-005: Service account key is older than 90 days
+
+**Severity:** Medium · **Reads:** Service accounts, their keys and who may act as them · [Google Cloud docs](https://cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys#rotate-keys)
+
+The longer a key lives, the more places it has been copied to, and the longer a leaked copy keeps working.
+
+**How to fix**
+
+Create a new key, move whatever uses the old one over to it, then disable and delete the old key. Better, replace the key with workload identity federation or an attached service account.
+
+#### GCI-006: Service account key unused for 90 days
+
+**Severity:** Medium · **Reads:** Service accounts, their keys and who may act as them, When service account keys were last used (Policy Analyzer) · [Google Cloud docs](https://cloud.google.com/policy-intelligence/docs/activity-analyzer-service-account-authentication)
+
+A key nobody uses is still a working credential. If it leaked, nobody would notice it being used.
+
+**How to fix**
+
+Disable the key under IAM & Admin → Service Accounts → the account → Keys, wait to see if anything breaks, then delete it.
+
+#### GCI-007: Someone can act as every service account in the project
+
+**Severity:** High · **Reads:** The project's IAM policy, IAM policies of the project's folders and organization, which the project inherits (grant Keelson's role at the organization to read them) · [Google Cloud docs](https://cloud.google.com/iam/docs/service-account-permissions#user-role)
+
+Service Account User, Token Creator, Key Admin or Workload Identity User granted on the project (or above it) applies to every service account in it, including those with administrator roles. Whoever holds it can act as any of them, and so has their access too.
+
+**How to fix**
+
+Remove the role from the project's IAM policy and grant it on the one service account the principal needs, under IAM & Admin → Service Accounts → the account → Permissions.
+
+#### GCI-008: Someone can act as a service account with administrator access
+
+**Severity:** High · **Attack path** · **Reads:** Service accounts, their keys and who may act as them, The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/service-account-permissions)
+
+The service account's own IAM policy lets another principal act as it (Token Creator, Service Account User, Key Admin or Workload Identity User), and the service account can take over the project. Whoever holds that grant, or gets into whatever runs as them, gets the project.
+
+**How to fix**
+
+1. Remove the grant from the service account's Permissions tab if the principal doesn't need it.
+2. Cut the service account's own roles down to what it uses, so acting as it no longer means owning the project.
+
+#### GCI-009: Custom role lets its holders give themselves more access
+
+**Severity:** High · **Reads:** Custom roles and their permissions · [Google Cloud docs](https://cloud.google.com/iam/docs/understanding-custom-roles)
+
+The role includes permissions that turn limited access into whatever the holder chooses: changing IAM policies, acting as or making keys for service accounts, changing instance metadata to sign in to them, or running builds and deployments as a more powerful account.
+
+**How to fix**
+
+Remove the listed permissions from the role under IAM & Admin → Roles, or limit who holds it to the administrators who need them.
+
+#### GCI-010: Project grants access to accounts outside the entity
+
+**Severity:** Medium · **Reads:** The project's IAM policy, IAM policies of the project's folders and organization, which the project inherits (grant Keelson's role at the organization to read them) · [Google Cloud docs](https://cloud.google.com/resource-manager/docs/organization-policy/restricting-domains)
+
+The project's IAM policy names users, groups or whole domains outside the organization's and the entity's own domains. Personal Gmail accounts are outside any company's control: there is no way to require 2-Step Verification on them or take them back when someone leaves.
+
+**How to fix**
+
+1. Replace the outside accounts with accounts in your own Workspace or Cloud Identity.
+2. If a partner needs access, add their domain to this entity in Keelson, or grant their account narrowly and review it.
+3. Enforce the domain restricted sharing policy (iam.allowedPolicyMemberDomains).
+
+#### GCI-011: Project grants access to a service account of a project outside the entity
+
+**Severity:** Medium · **Reads:** The project's IAM policy, IAM policies of the project's folders and organization, which the project inherits (grant Keelson's role at the organization to read them) · [Google Cloud docs](https://cloud.google.com/iam/docs/service-account-overview#cross-project)
+
+A service account that belongs to another project, which no Google Cloud account in this entity is, holds a role here. Whoever controls that project, and anything that runs as the account there, has the access. Vendors' integrations look like this; so do forgotten ones.
+
+**How to fix**
+
+1. If the project is yours, add it to this entity in Keelson.
+2. If it is a vendor's, confirm the integration is still in use and its roles are only what it needs.
+3. Otherwise remove the binding from IAM & Admin → IAM.
+
+#### GCI-012: Domain restricted sharing isn't enforced
+
+**Severity:** Low · **Reads:** Organization policies in effect on the project · [Google Cloud docs](https://cloud.google.com/resource-manager/docs/organization-policy/restricting-domains)
+
+The organization policy iam.allowedPolicyMemberDomains limits IAM grants to your own Workspace or Cloud Identity customers. Without it anyone can be granted a role in the project: a personal Gmail account, another company's users, or allUsers.
+
+**How to fix**
+
+In IAM & Admin → Organization Policies, set Domain restricted sharing (iam.allowedPolicyMemberDomains, or its managed counterpart iam.managed.allowedPolicyMembers) to allow only your directory customer IDs, on the organization.
+
+#### GCI-013: Service account keys can be created
+
+**Severity:** Low · **Reads:** Organization policies in effect on the project · [Google Cloud docs](https://cloud.google.com/resource-manager/docs/organization-policy/restricting-service-accounts#disable_service_account_key_creation)
+
+Nothing stops anyone with the permission from downloading a key that signs in as a service account from anywhere and never expires. Google enforces this policy by default on organizations created since May 2024.
+
+**How to fix**
+
+Enforce iam.disableServiceAccountKeyCreation (or iam.managed.disableServiceAccountKeyCreation) on the organization, with exceptions only for the projects that still need keys.
+
+#### GCI-015: API key isn't restricted
+
+**Severity:** Medium · **Reads:** API keys and their restrictions (never the keys) · [Google Cloud docs](https://cloud.google.com/docs/authentication/api-keys#adding-api-restrictions)
+
+The key works for every API the project enables, from any website, address or app. API keys sit in web pages and mobile apps where anyone can read them, and an unrestricted one lets them run up your bill or reach APIs you never meant to expose.
+
+**How to fix**
+
+In APIs & Services → Credentials, edit the key: limit it to the APIs it is for, and to the websites, addresses or apps that use it. Delete keys nothing uses.
+
+#### GCI-016: API key can call the Gemini API
+
+**Severity:** High · **Reads:** API keys and their restrictions (never the keys), APIs enabled in the project · [Google Cloud docs](https://ai.google.dev/gemini-api/docs/api-key)
+
+The project enables the Generative Language (Gemini) API and the key isn't limited to other APIs. Keys made for Maps or Firebase are meant to be public and often are: with Gemini enabled, anyone holding one can run generations on your bill and read the files and cached content the project uploaded to Gemini.
+
+**How to fix**
+
+1. Limit the key to the APIs it is for in APIs & Services → Credentials, leaving out the Generative Language API.
+2. Use a separate key, kept secret on a server, for Gemini.
+3. If a public key may have been used, rotate it.
+
+#### GCI-017: API key is older than 90 days
+
+**Severity:** Low · **Reads:** API keys and their restrictions (never the keys) · [Google Cloud docs](https://cloud.google.com/docs/authentication/api-keys#securing)
+
+An API key never expires. The longer it lives, the more copies of it exist in code, apps and pages.
+
+**How to fix**
+
+Create a new key with the same restrictions, move whatever uses the old one over, then delete the old key in APIs & Services → Credentials.
+
+#### GCI-018: Service account has an HMAC key older than 90 days
+
+**Severity:** Medium · **Reads:** Cloud Storage HMAC keys (never their secrets) · [Google Cloud docs](https://cloud.google.com/storage/docs/authentication/hmackeys)
+
+A Cloud Storage HMAC key is an access key and secret that work like an AWS key, for the service account's access to Cloud Storage, from anywhere and with no expiry. The longer it lives, the more places it has been copied to.
+
+**How to fix**
+
+Create a new HMAC key, move whatever uses the old one over, then deactivate and delete the old one under Cloud Storage → Settings → Interoperability. Where the client allows, use the service account itself instead.
+
+#### GCI-019: Workload identity provider accepts any token its issuer signs
+
+**Severity:** High · **Reads:** Workload identity pools and their providers · [Google Cloud docs](https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines#conditions)
+
+The provider trusts an issuer that signs tokens for anyone's repositories or projects (GitHub Actions, GitLab.com, Terraform Cloud…) and has no attribute condition. Every one of those tokens becomes an identity in your pool: any grant to the pool, or to an attribute an outsider can set, is open to them. Google requires a condition on new providers for this reason.
+
+**How to fix**
+
+Edit the provider in IAM & Admin → Workload Identity Federation and add an attribute condition naming your organization, for example assertion.repository_owner == 'your-org' for GitHub or assertion.namespace_path == 'your-group' for GitLab.
+
+#### GCI-020: CI in any repository can act as this service account or use the project's roles
+
+**Severity:** Critical · **Attack path** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines#conditions)
+
+A grant names the whole workload identity pool, or an attribute that doesn't say whose repository a job runs in, and the provider doesn't limit tokens to your organization. A workflow in anyone's repository can get a token from GitHub or GitLab and use the grant.
+
+**How to fix**
+
+1. Add an attribute condition to the provider naming your organization or group.
+2. Replace the grant to the whole pool with one to your repository: principalSet://…/attribute.repository/your-org/your-repo, or to a protected branch's subject.
+
+#### XP-045: Google Cloud trusts GitHub repositories outside the entity
+
+**Severity:** High · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-google-cloud-platform)
+
+GitHub Actions in a GitHub organization that isn't one of the entity's can act as this service account, or use the project's roles, through workload identity federation. That organization's members, and anyone who gets write access to its repositories, get the access.
+
+**How to fix**
+
+1. If the organization is yours, add it to this entity in Keelson.
+2. If it is a vendor's, confirm they still need it and limit the grant to the repository and branch they use.
+3. Otherwise remove it from the provider's condition and the grant.
+
+#### XP-046: Anyone who can push to the repository can act in Google Cloud
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#example-subject-claims)
+
+The grant trusts GitHub Actions from a repository in the entity, from any branch or pull request, or from a default branch that takes changes without review. Anyone with write access, or a stolen token or deploy key that has it, can push a workflow and act as the service account.
+
+**How to fix**
+
+1. Grant the subject of the protected default branch (principal://…/subject/repo:org/repo:ref:refs/heads/main) or of a GitHub environment with required reviewers, not the whole repository.
+2. Require a reviewed pull request on that branch in GitHub.
+
+#### XP-047: Google Cloud trusts GitLab projects outside the entity
+
+**Severity:** High · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitLab docs](https://docs.gitlab.com/ci/cloud_services/google_cloud/)
+
+GitLab CI in a group that isn't one of the entity's can act as this service account, or use the project's roles, through workload identity federation. That group's members, and anyone who gets into its projects, get the access.
+
+**How to fix**
+
+1. If the group is yours, add it to this entity in Keelson.
+2. If it is a vendor's, confirm they still need it and limit the grant to the project and branch they use.
+3. Otherwise remove it from the provider's condition and the grant.
+
+#### XP-048: Anyone who can push to the GitLab project can act in Google Cloud
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitLab docs](https://docs.gitlab.com/ci/secrets/id_token_authentication/)
+
+The grant trusts GitLab CI from a project in the entity, from any branch, or from a default branch that takes changes without a merge request. Anyone who can push can run a pipeline that acts as the service account.
+
+**How to fix**
+
+1. Narrow the provider's condition or the grant to the protected default branch (assertion.ref == 'main' with assertion.ref_protected == 'true').
+2. Protect that branch in GitLab so changes need an approved merge request.
+
+#### GCS-002: Bucket uses ACLs instead of uniform access
+
+**Severity:** Low · **Reads:** Cloud Storage buckets and their settings · [Google Cloud docs](https://cloud.google.com/storage/docs/uniform-bucket-level-access)
+
+With fine-grained access, every object can carry its own ACL that IAM doesn't show. A single object made public, or shared with someone, is invisible from the bucket's permissions.
+
+**How to fix**
+
+In Cloud Storage → the bucket → Permissions, switch Access control to Uniform. Enforce storage.uniformBucketLevelAccess on the organization for new buckets.
+
+#### GCC-002: Instance runs as the default service account with access to every API
+
+**Severity:** High · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), The project's IAM policy · [Google Cloud docs](https://cloud.google.com/compute/docs/access/service-accounts#default_service_account)
+
+The instance uses the Compute Engine default service account, which holds Editor unless someone removed it, with the cloud-platform access scope. Anything that gets code running on the instance, through a web app's bug for example, can change almost anything in the project.
+
+**How to fix**
+
+Stop the instance, give it a service account of its own with only the roles it needs, and keep scopes to cloud-platform with IAM doing the limiting. Then remove Editor from the default service account.
+
+#### GCC-003: Instance runs as the Compute Engine default service account
+
+**Severity:** Low · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/access/create-enable-service-accounts-for-instances)
+
+Every instance and service that wasn't given its own account shares the default one. Whatever role it gets for one of them, all of them get, and an audit can't tell which one acted.
+
+**How to fix**
+
+Create a service account for the workload with only the roles it needs, and set it on the instance (it must be stopped to change).
+
+#### GCC-004: Internet-facing instance runs as a service account that can take over the project
+
+**Severity:** High · **Attack path** · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/best-practices-service-accounts#restrict-admin-privileges)
+
+The instance has a public address and its service account holds Owner, Editor or a role that grants roles, with access to every API. A bug in anything listening on it hands an attacker the account's token from the metadata server, and with it the project.
+
+**How to fix**
+
+1. Give the instance a service account with only the roles its software needs.
+2. Remove its public address and put it behind a load balancer, or reach it through Identity-Aware Proxy.
+
+#### GCC-005: Project-wide SSH keys can sign in to the instance
+
+**Severity:** Medium · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/connect/restrict-ssh-keys#block-keys)
+
+Keys in the project's metadata work on every instance that doesn't block them. One key added for one server, or left by someone who has gone, opens all of them, and nothing ties the key to a person Google can disable.
+
+**How to fix**
+
+Turn on OS Login for the project, so sign-in is tied to IAM and Google accounts. Until then, set Block project-wide SSH keys on the instance and remove keys nobody uses from Compute Engine → Metadata → SSH keys.
+
+#### GCC-006: OS Login is off for the project
+
+**Severity:** Medium · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/oslogin/set-up-oslogin)
+
+Without OS Login, access to instances is managed with SSH keys in metadata, outside IAM. Removing someone from the company or the project doesn't remove their keys, and there is no 2-Step Verification on sign-in.
+
+**How to fix**
+
+Set enable-oslogin to TRUE in Compute Engine → Metadata, and grant people roles/compute.osLogin or osAdminLogin. Enforce compute.requireOsLogin on the organization.
+
+#### GCC-007: OS Login doesn't ask for 2-Step Verification
+
+**Severity:** Low · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/oslogin/set-up-oslogin#byb)
+
+With OS Login on, SSH keys still sign in on their own. Asking for 2-Step Verification makes a stolen key useless without the person's second factor.
+
+**How to fix**
+
+Set enable-oslogin-2fa to TRUE next to enable-oslogin in Compute Engine → Metadata.
+
+#### GCD-005: Memorystore for Redis has no AUTH
+
+**Severity:** Medium · **Reads:** Memorystore for Redis instances · [Google Cloud docs](https://cloud.google.com/memorystore/docs/redis/about-redis-auth)
+
+Any machine in the authorized network can connect and read or change every key, with no password. One compromised instance or pod in the VPC gets the whole cache, and often the sessions in it.
+
+**How to fix**
+
+Turn on AUTH on the instance, put the AUTH string in Secret Manager, and have clients send it.
+
+#### GCD-008: BigQuery dataset is shared outside the entity
+
+**Severity:** Medium · **Reads:** BigQuery datasets and who they're shared with (never their data) · [Google Cloud docs](https://cloud.google.com/bigquery/docs/control-access-to-resources-iam)
+
+The dataset's access list names users, groups or whole domains outside the organization's and the entity's own domains. They can read its tables directly, outside any review of the project's IAM policy.
+
+**How to fix**
+
+Remove the outside entries under the dataset's Sharing → Permissions, or add the partner's domain to this entity in Keelson if the sharing is intended.
+
+#### GCG-002: GKE cluster uses legacy ABAC
+
+**Severity:** High · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/hardening-your-cluster#leave_abac_disabled)
+
+Legacy attribute-based access control grants broad, static permissions that Kubernetes RBAC can't narrow: service accounts in the cluster typically get full access to the API.
+
+**How to fix**
+
+Disable legacy authorization on the cluster (Security → Legacy authorization) after moving every grant to RBAC roles and bindings.
+
+#### GCG-003: GKE cluster has a static password or client certificate
+
+**Severity:** High · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/api-server-authentication#legacy-auth)
+
+Basic authentication and the legacy client certificate are credentials to the API server that never expire and can't be revoked without rotating the cluster's credentials. Whoever has a copy is a cluster administrator.
+
+**How to fix**
+
+Rotate the cluster's credentials with gcloud container clusters update --no-issue-client-certificate, and use Google accounts or Workload Identity with IAM and RBAC instead.
+
+#### GCG-004: Pods can use the node's credentials
+
+**Severity:** Medium · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/workload-identity)
+
+The node pool exposes Compute Engine's metadata server to pods instead of GKE's. Any pod can take the node's service account token and its access to Google Cloud, and read the kubelet's bootstrap credentials.
+
+**How to fix**
+
+Turn on Workload Identity Federation for GKE on the cluster, then set each node pool's metadata to GKE_METADATA (Node pools → Edit → Security → Enable GKE Metadata Server).
+
+#### GCG-005: GKE nodes run as the Compute Engine default service account
+
+**Severity:** Medium · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/hardening-your-cluster#use_least_privilege_sa)
+
+The default service account usually holds Editor on the project. Every node, and every pod that can reach the node's credentials, can change almost anything in the project.
+
+**How to fix**
+
+Create a service account with only roles/container.defaultNodeServiceAccount, and use it for new node pools; then move workloads off the old pools and delete them.
+
+#### GCW-003: Public service or function runs as an account that can take over the project
+
+**Severity:** High · **Attack path** · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored), Cloud Run services (environment variables scanned for credentials, never stored), The project's IAM policy · [Google Cloud docs](https://cloud.google.com/run/docs/securing/service-identity)
+
+Anyone on the internet can call it, and its service account holds Owner, Editor or a role that grants roles. A bug in its code, or in a library it uses, hands an attacker that account's token, and with it the project.
+
+**How to fix**
+
+Give the service or function its own service account with only the roles it needs (Security → Service account), and deploy a new revision.
+
+#### GCW-005: Service or function runs as the Compute Engine default service account
+
+**Severity:** Medium · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored), Cloud Run services (environment variables scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/run/docs/securing/service-identity#per-service-identity)
+
+Without a service account of its own, it runs as the default one, which usually holds Editor. Every bug in it can then change almost anything in the project.
+
+**How to fix**
+
+Create a service account for it with only the roles it needs, set it under Security → Service account, and deploy a new revision.
+
+#### XP-049: Google Cloud administrator signs in without 2-Step Verification
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** The project's IAM policy · [Google Workspace docs](https://support.google.com/a/answer/9176657)
+
+This person holds Owner, Editor or another administrator role on the project, and their Workspace account isn't enrolled in 2-Step Verification. One phished or reused password signs in to the console as them.
+
+**How to fix**
+
+1. Have them enroll in 2-Step Verification now (security keys for administrators).
+2. Enforce it for their organizational unit in the Admin console under Security → Authentication → 2-Step Verification.
+
+#### XP-050: Google Cloud role granted to a group with members outside the organization
+
+**Severity:** Medium · **Spans providers** · **Reads:** The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/groups-in-cloud-console)
+
+The project's IAM policy grants a role to a Workspace group, and the group has members whose accounts are outside the organization's domains. They get the role with the group, and nobody reviewing the project's IAM policy sees them.
+
+**How to fix**
+
+1. Remove the outside members from the group in the Admin console, or grant them access directly and narrowly instead.
+2. Turn off Allow members outside your organization for groups used in IAM.
+
+#### XP-051: Google Cloud administrator's account is suspended or unused
+
+**Severity:** Medium · **Spans providers** · **Reads:** The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/recommender-overview)
+
+The person holds an administrator role on the project, but their Workspace account hasn't signed in for 90 days, or is suspended. Unused access is what attackers look for: nobody notices it being used, and a suspended account comes back with its roles when someone restores it.
+
+**How to fix**
+
+Remove their roles in IAM & Admin → IAM, and grant them again if they come back. Use IAM Recommender to find roles that haven't been used.
+
+### Google Cloud: Secrets
+
+#### GCC-001: Credential stored in Compute Engine metadata
+
+**Severity:** Critical · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), Instance templates (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/metadata/querying-metadata#guest_attributes)
+
+The instance's metadata, its start-up script, an instance template or the project's metadata holds what looks like a credential. Anyone who can view the instance in the console or API, and every process on it (through the metadata server), can read it.
+
+**How to fix**
+
+1. Rotate the credential: treat it as leaked.
+2. Store it in Secret Manager and read it at start-up with the instance's service account.
+3. Remove it from the metadata, the template and the project metadata.
+
+#### GCK-001: Cloud KMS key anyone can use
+
+**Severity:** Critical · **Reads:** Cloud KMS keys, rotation and IAM policies · [Google Cloud docs](https://cloud.google.com/kms/docs/iam)
+
+The key's IAM policy gives a role to allUsers or allAuthenticatedUsers. Anyone can decrypt what it protects, sign as you, or, with an admin role, destroy it and the data with it.
+
+**How to fix**
+
+Remove allUsers and allAuthenticatedUsers from the key's permissions in Security → Key Management, and grant encrypt and decrypt roles to the service accounts that use it.
+
+#### GCK-002: Cloud KMS key doesn't rotate
+
+**Severity:** Low · **Reads:** Cloud KMS keys, rotation and IAM policies · [Google Cloud docs](https://cloud.google.com/kms/docs/key-rotation)
+
+A symmetric key without automatic rotation encrypts everything with the same key version for as long as it exists, so a leaked version unlocks all of it.
+
+**How to fix**
+
+Set an automatic rotation period of a year or less on the key (Security → Key Management → the key → Edit rotation period).
+
+#### GCK-003: Secret Manager secret anyone can read
+
+**Severity:** Critical · **Attack path** · **Reads:** Secret Manager secrets and their IAM policies (names and dates, never values) · [Google Cloud docs](https://cloud.google.com/secret-manager/docs/access-control)
+
+The secret's IAM policy gives a role to allUsers or allAuthenticatedUsers. Anyone signed in to a Google account, or anyone at all, can read its value.
+
+**How to fix**
+
+1. Remove allUsers and allAuthenticatedUsers from the secret's permissions.
+2. Rotate the secret: treat it as leaked.
+
+#### GCK-004: Secret has no rotation schedule
+
+**Severity:** Low · **Reads:** Secret Manager secrets and their IAM policies (names and dates, never values) · [Google Cloud docs](https://cloud.google.com/secret-manager/docs/secret-rotation)
+
+Without a schedule nothing reminds anyone to change the secret, so a value copied out once stays good for years.
+
+**How to fix**
+
+Set a rotation period and a Pub/Sub topic on the secret, and have a function or job that creates the new version and updates whatever uses it.
+
+#### GCW-001: Credential stored in a Cloud Run or function environment variable
+
+**Severity:** Critical · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored), Cloud Run services (environment variables scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/run/docs/configuring/services/secrets)
+
+Environment variables are shown to anyone who can view the service or function in the console or API, copied into every revision, and printed by many frameworks when something fails.
+
+**How to fix**
+
+1. Rotate the credential: treat it as leaked.
+2. Put it in Secret Manager and reference the secret from the service or function (Variables & Secrets → Reference a secret).
+3. Deploy a new revision without the variable.
+
+#### GCM-004: Credential stored inside an image
+
+**Severity:** High · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Google Cloud docs](https://cloud.google.com/build/docs/securing-builds/use-secrets)
+
+Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
+
+**How to fix**
+
+1. Rotate the credential: treat it as leaked.
+2. Remove it from the build: pass secrets at run time (the platform's secret store) or with a build secret mount, and add the file to .dockerignore.
+3. Rebuild, deploy, and delete the old image tags.
+
+### Google Cloud: TLS & HTTPS
+
+#### GCE-001: Load balancer accepts TLS 1.0 or 1.1
+
+**Severity:** Medium · **Reads:** Load balancers: forwarding rules, proxies, SSL policies, backend services and Cloud Armor · [Google Cloud docs](https://cloud.google.com/load-balancing/docs/ssl-policies-concepts)
+
+Without an SSL policy, or with one whose minimum is below TLS 1.2, Google's front end negotiates TLS 1.0 and 1.1 and their weak ciphers with any client that asks. Browsers dropped both years ago; what still uses them is mostly scanners and attackers, and PCI DSS forbids them.
+
+**How to fix**
+
+Create an SSL policy with minimum TLS version 1.2 and the MODERN or RESTRICTED profile (Network Security → SSL policies), and attach it to the load balancer's target HTTPS or SSL proxy.
+
+#### GCE-003: Load balancer serves plain HTTP alongside HTTPS
+
+**Severity:** Low · **Reads:** Load balancers: forwarding rules, proxies, SSL policies, backend services and Cloud Armor · [Google Cloud docs](https://cloud.google.com/load-balancing/docs/https/setting-up-http-https-redirect)
+
+The address answers on HTTP with content instead of redirecting to HTTPS. Anyone on the network path can read and change what is served there, and cookies without the Secure flag travel in the clear.
+
+**How to fix**
+
+Point the HTTP front end at a URL map that only redirects to HTTPS (Load balancing → the load balancer → Edit → Frontend configuration, HTTP to HTTPS redirect).
+
+#### GCD-002: Cloud SQL instance accepts unencrypted connections
+
+**Severity:** Medium · **Reads:** Cloud SQL instances, authorized networks, TLS and flags · [Google Cloud docs](https://cloud.google.com/sql/docs/mysql/configure-ssl-instance)
+
+Clients may connect without TLS, so passwords and query results can cross the network in the clear. On a public address that is the internet; inside the VPC it is anyone who can watch its traffic.
+
+**How to fix**
+
+Under Connections → Security, set SSL mode to Allow only SSL connections, or require trusted client certificates. The Cloud SQL Auth Proxy and connectors encrypt on their own.
+
+#### GCD-006: Memorystore for Redis doesn't encrypt connections
+
+**Severity:** Low · **Reads:** Memorystore for Redis instances · [Google Cloud docs](https://cloud.google.com/memorystore/docs/redis/about-in-transit-encryption)
+
+Without in-transit encryption, data and the AUTH string cross the network in the clear.
+
+**How to fix**
+
+In-transit encryption is set when an instance is created: create one with it on, move the data, and switch clients to TLS.
+
+### Google Cloud: WAF & bots
+
+#### GCE-002: Public web backend has no Cloud Armor policy
+
+**Severity:** Medium · **Reads:** Load balancers: forwarding rules, proxies, SSL policies, backend services and Cloud Armor · [Google Cloud docs](https://cloud.google.com/armor/docs/security-policy-overview)
+
+The external HTTP(S) load balancer sends internet traffic to this backend service with nothing filtering it: no rate limits, no blocking of known attack patterns, no address allowlist. Every request reaches the application.
+
+**How to fix**
+
+Create a Cloud Armor security policy (start with the preconfigured OWASP rules in preview mode and a rate-limiting rule), and attach it to the backend service under Network Security → Cloud Armor.
+
+#### XP-037: Google Cloud origin behind Cloudflare accepts traffic from the whole internet
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), VPC networks, subnetworks and firewall rules · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
+
+Visitors reach this instance through Cloudflare, where your WAF, rate limits and bot rules run. Its firewall rules also let anyone connect to it directly, and origin addresses are easy to find (certificate logs, old DNS records, internet scans). An attacker who connects directly skips every Cloudflare protection.
+
+**How to fix**
+
+1. In the firewall rule that opens ports 80 and 443, replace 0.0.0.0/0 with Cloudflare's address ranges (cloudflare.com/ips).
+2. Or connect the origin through Cloudflare Tunnel and remove the inbound rule.
+3. Turn on Authenticated Origin Pulls in Cloudflare so the origin can refuse requests that didn't come through your zone.
+
+### Google Cloud: DNS
+
+#### GCZ-001: DNSSEC is off for a public Cloud DNS zone
+
+**Severity:** Low · **Reads:** Cloud DNS zones and records · [Google Cloud docs](https://cloud.google.com/dns/docs/dnssec-config)
+
+Without DNSSEC, resolvers can't tell a forged answer from a real one, so a poisoned cache or an attacker on the path can send your visitors and mail elsewhere.
+
+**How to fix**
+
+Turn on DNSSEC for the zone in Network services → Cloud DNS → the zone, then add the DS record it shows at your registrar.
+
+#### GCZ-002: Cloud DNS zone signs with RSASHA1
+
+**Severity:** Low · **Reads:** Cloud DNS zones and records · [Google Cloud docs](https://cloud.google.com/dns/docs/dnssec-advanced#choose_signing_algorithms)
+
+RSASHA1 relies on SHA-1, which is broken for collisions, and some resolvers no longer validate it.
+
+**How to fix**
+
+Change the zone's DNSSEC key-signing and zone-signing algorithms to ECDSAP256SHA256 or RSASHA256, then update the DS record at your registrar.
+
+#### GCZ-003: Cloud DNS record points at a Cloud Storage bucket the entity doesn't have
+
+**Severity:** Medium · **Reads:** Cloud DNS zones and records, Cloud Storage buckets and their settings · [Google Cloud docs](https://cloud.google.com/storage/docs/hosting-static-website)
+
+The record names a bucket that none of the entity's Google Cloud projects has. A bucket named after a domain can only be created by someone who proves they own the domain, so that record is dead; one with a plain name can be created by anyone, and whatever loads from it loads their files.
+
+**How to fix**
+
+1. If the site was retired, delete the record in Cloud DNS.
+2. If it should be live, recreate the bucket or point the record at the current site.
+3. If the bucket is in a project that isn't in Keelson, add the project to this entity.
+
+#### GCZ-004: Cloud DNS record points at an address the entity released
+
+**Severity:** High · **Attack path** · **Reads:** Cloud DNS zones and records, External and internal addresses, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
+
+Keelson saw this address in one of the entity's Google Cloud projects on an earlier scan, and it is gone now: the instance was deleted or the address released. Google hands released addresses to other customers, and whoever gets this one receives your hostname's traffic and can obtain a certificate for it.
+
+**How to fix**
+
+1. If the server is gone, delete the record in Cloud DNS.
+2. If it moved, point the record at its current address, and reserve a static address so it can't change again.
+3. If the address moved to a project that isn't in Keelson, add the project to this entity.
+
+#### XP-040: Cloud DNS record points at Vercel, but no Vercel project in the entity serves it
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Cloud DNS zones and records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
+
+The record sends visitors to Vercel, yet none of the entity's Vercel projects has this hostname. Whoever adds it to their own Vercel project first serves your traffic under your domain.
+
+**How to fix**
+
+1. If the site moved or was retired, delete the record in Cloud DNS.
+2. If it should be live, add the hostname to the right Vercel project under Settings → Domains.
+3. If it belongs to a Vercel team that isn't in Keelson, add that team to this entity, or mark the finding as a false positive.
+
+#### XP-041: Cloud DNS record points at an AWS resource or address the entity doesn't have
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Cloud DNS zones and records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
+
+The record names a CloudFront distribution, load balancer or S3 bucket that none of the entity's AWS accounts has, or an address Keelson saw leave them. A missing bucket or CloudFront alias can be claimed by anyone, and a released address is handed to another AWS customer.
+
+**How to fix**
+
+1. If the site moved or was retired, delete the record in Cloud DNS.
+2. If it should be live, recreate the resource or point the record at the current one.
+3. If the resource belongs to an AWS account that isn't in Keelson, add that account to this entity.
+
+#### XP-042: Cloud DNS record points at an Alibaba Cloud resource or address the entity doesn't have
+
+**Severity:** Medium · **Spans providers** · **Reads:** Cloud DNS zones and records · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/oss/user-guide/map-custom-domain-names-5)
+
+The record names an OSS bucket, load balancer or CDN domain that none of the entity's Alibaba Cloud accounts has, or an address Keelson saw leave them. A deleted bucket's name can be registered again, and a released address goes to another customer.
+
+**How to fix**
+
+1. If the site moved or was retired, delete the record in Cloud DNS.
+2. If it should be live, recreate the resource or point the record at the current one.
+3. If the resource belongs to an Alibaba Cloud account that isn't in Keelson, add that account to this entity.
+
+#### XP-043: Cloud DNS record points at GitHub Pages, but no repository in the entity publishes it
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Cloud DNS zones and records · [GitHub docs](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages)
+
+The record sends visitors to GitHub Pages, yet none of the entity's GitHub organizations has a Pages site with this custom domain. Anyone can add the hostname to a Pages site of their own and serve content under your domain, unless the domain is verified in GitHub.
+
+**How to fix**
+
+1. If the site was retired, delete the record in Cloud DNS.
+2. If it should be live, set the custom domain on the right repository's Pages settings.
+3. Verify the domain in your GitHub organization's settings.
+4. If the site belongs to an organization that isn't in Keelson, add it to this entity.
+
+#### XP-044: Cloud DNS record points at GitLab Pages, but no Pages site in the entity uses it
+
+**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Cloud DNS zones and records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
+
+The record sends visitors to GitLab Pages on gitlab.com, yet none of the entity's GitLab groups has a Pages site with this domain. Anyone can add an unverified domain to a Pages site of their own and serve content under it.
+
+**How to fix**
+
+1. If the site was retired, delete the record in Cloud DNS.
+2. If it should be live, add and verify the domain on the right project's Pages settings.
+3. If the site belongs to a group that isn't in Keelson, add it to this entity.
+
+### Google Cloud: Platform
+
+#### GCC-009: Instance boots without Secure Boot
+
+**Severity:** Low · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/shielded-vm/docs/shielded-vm)
+
+Secure Boot refuses boot loaders and kernels that aren't signed, so malware can't persist below the operating system. Shielded VM images support it at no cost.
+
+**How to fix**
+
+Stop the instance and turn on Secure Boot under Edit → Security and access → Shielded VM. Images that don't support it need a Shielded VM image instead.
+
+#### GCN-006: Legacy network in use
+
+**Severity:** Low · **Reads:** VPC networks, subnetworks and firewall rules · [Google Cloud docs](https://cloud.google.com/vpc/docs/legacy)
+
+Legacy networks have one address range for every region and no subnetworks, so flow logs, Private Google Access and most network controls can't be used on them.
+
+**How to fix**
+
+Create a VPC network with subnetworks, move the instances over, and delete the legacy network.
+
+#### GCD-003: Cloud SQL instance has no automated backups
+
+**Severity:** Low · **Reads:** Cloud SQL instances, authorized networks, TLS and flags · [Google Cloud docs](https://cloud.google.com/sql/docs/mysql/backup-recovery/backups)
+
+Without backups, a deleted table, a bad migration or ransomware that wipes the database can't be undone.
+
+**How to fix**
+
+Turn on automated backups and point-in-time recovery under the instance's Backups tab.
+
+#### GCD-004: Cloud SQL flag lets logins reach beyond their database
+
+**Severity:** Low · **Reads:** Cloud SQL instances, authorized networks, TLS and flags · [Google Cloud docs](https://cloud.google.com/sql/docs/mysql/flags)
+
+MySQL's local_infile lets a client make the server read local files into a table; SQL Server's cross database ownership chaining, external scripts, contained database authentication and remote access let a login run code, act in other databases or skip server-level logins. Each turns one compromised login into more.
+
+**How to fix**
+
+Set the listed flags to off under the instance's Edit → Flags, unless an application needs them, and restart when Cloud SQL asks.
+
+#### GCG-006: GKE cluster runs a version GKE no longer offers
+
+**Severity:** Medium · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/versioning)
+
+Its Kubernetes minor version isn't among the versions GKE offers in its location any more: it gets no security patches, and GKE will upgrade it on its own schedule rather than yours.
+
+**How to fix**
+
+Upgrade the control plane, then the node pools, to a supported version; enrolling the cluster in a release channel keeps it there.
+
+#### GCG-007: GKE node pool doesn't upgrade automatically
+
+**Severity:** Low · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/node-auto-upgrades)
+
+Nodes keep running the kubelet and node image they were created with, missing security fixes, until someone upgrades them by hand.
+
+**How to fix**
+
+Turn on Auto-upgrade under the node pool's Management settings, with a maintenance window that suits you.
+
+#### GCG-009: Shielded GKE nodes are off
+
+**Severity:** Low · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/shielded-gke-nodes)
+
+Shielded nodes prove their identity to the control plane, so an attacker who gets a node's bootstrap credentials can't join a node of their own and receive the cluster's secrets.
+
+**How to fix**
+
+Turn on Shielded GKE nodes on the cluster (Security → Shielded GKE nodes). Nodes are recreated.
+
+#### GCW-004: Function runs on a runtime Google no longer supports
+
+**Severity:** Medium · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/functions/docs/runtime-support)
+
+The runtime is deprecated or decommissioned: its language version and base image get no security fixes, and Google may stop deploying it.
+
+**How to fix**
+
+Move the function to a supported runtime version, test it, and deploy it again.
+
+### Google Cloud: Supply chain
+
+#### GCM-001: Image in use has a vulnerability attackers are exploiting
+
+**Severity:** Critical · **Attack path** · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [Google Cloud docs](https://cloud.google.com/artifact-analysis/docs/container-scanning-overview)
+
+A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
+
+**How to fix**
+
+1. Rebuild the image with the fixed versions: update the base image for operating system packages, and the lock file for the application's own dependencies (the Images page says which is which).
+2. Push it and deploy the workloads that run it.
+3. Where there is no fix yet, limit who can reach the workload until there is.
+
+#### GCM-002: Image in use has critical or high vulnerabilities with a fix
+
+**Severity:** High · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Google Cloud docs](https://cloud.google.com/artifact-analysis/docs/container-scanning-overview)
+
+The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
+
+**How to fix**
+
+1. Rebuild the image with the fixed versions: update the base image for operating system packages, and the lock file for the application's own dependencies (the Images page says which is which).
+2. Push it and deploy the workloads that run it.
+3. Where there is no fix yet, limit who can reach the workload until there is.
+
+#### GCM-003: Image in use is built on an operating system or runtime past its end of life
+
+**Severity:** Medium · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Google Cloud docs](https://cloud.google.com/artifact-analysis/docs/container-scanning-overview)
+
+The operating system release in the image, or the release line of the runtime it is built around (Node.js, Python, nginx…), no longer gets security fixes. Vulnerabilities found in it from now on stay open, and scanners stop reporting them for it.
+
+**How to fix**
+
+Change the Dockerfile's FROM line to a release that is still supported (or to the newest tag of the same base image), rebuild, test and deploy.
+
+### Google Cloud: Monitoring
+
+#### GCI-014: Nobody receives Google Cloud's security notices for the project
+
+**Severity:** Low · **Reads:** Essential contacts for security notices · [Google Cloud docs](https://cloud.google.com/resource-manager/docs/managing-notification-contacts)
+
+Google tells essential contacts about security incidents, leaked keys it found online, and abuse coming from your resources. Without a security contact these go to whoever happens to own the project, or nobody.
+
+**How to fix**
+
+In IAM & Admin → Essential Contacts (on the organization, so every project inherits it), add a team mailbox for the Security category.
+
+#### GCN-007: VPC flow logs are off where instances run
+
+**Severity:** Low · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/vpc/docs/using-flow-logs)
+
+Without flow logs there is no record of which addresses an instance talked to, which an investigation needs to tell how far an intruder got or where data went.
+
+**How to fix**
+
+Turn on flow logs for the subnetwork in VPC network → the network → the subnetwork → Edit. A sample rate of 0.5 with 5-second aggregation keeps the cost down.
+
+## Google Workspace
+
+### Google Workspace: Attack surface
+
+#### GWF-002: Files can be published on the web
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/60781)
+
+People can publish documents to the web or make them visible to anyone with the link, where search engines and link scanners find them.
+
+**How to fix**
+
+In Drive and Docs → Sharing settings, uncheck Allow users to publish files on the web or make them visible to the world as public or unlisted files.
+
+#### GWC-007: Chat accepts incoming webhooks
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7651360)
+
+Anyone holding a space's webhook address can post into it as an app, with no sign-in: a ready-made channel for convincing phishing inside the organization.
+
+**How to fix**
+
+In Google Chat → Chat apps, uncheck Allow users to add incoming webhooks, or allow them only for the teams that need them.
+
+### Google Workspace: Identity & access
+
+#### GWA-001: 2-Step Verification isn't enforced
+
+**Severity:** High · **Attack path** · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9176657)
+
+People may sign in with a password alone. Phishing, password reuse and leaked password lists then lead straight into mail, files and everything signed in with Google, including Google Cloud.
+
+**How to fix**
+
+In the Admin console, go to Security → Authentication → 2-Step Verification, turn on Enforcement for the organization (with a short new-user enrollment period), and remove exceptions for organizational units and groups.
+
+#### GWA-002: People can't turn on 2-Step Verification
+
+**Severity:** High · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/175197)
+
+Enrollment is off, so people can't add a second factor even if they want to, and enforcement can't work.
+
+**How to fix**
+
+In Security → Authentication → 2-Step Verification, check Allow users to turn on 2-Step Verification.
+
+#### GWA-003: Super administrators can sign in without a security key or passkey
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API), Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9176657#methods)
+
+A code from an app, a text or a prompt can be phished in real time; a security key or passkey can't. Super administrators can do everything in Workspace, so they are the accounts attackers phish first.
+
+**How to fix**
+
+Put super administrators in an organizational unit of their own and set its 2-Step Verification methods to Only security key (passkeys) under Security → Authentication → 2-Step Verification.
+
+#### GWA-004: Password policy is weak
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/139399)
+
+Short or reused passwords are accepted, or the policy isn't enforced when people sign in, so a password that fails it keeps working. With 2-Step Verification in place a password matters less, but it is still the first factor.
+
+**How to fix**
+
+In Security → Authentication → Password management, require strong passwords of at least 12 characters, don't allow reuse, and turn on Enforce password policy at next sign-in.
+
+#### GWA-005: Less secure apps can sign in
+
+**Severity:** High · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/6260879)
+
+Apps that sign in with only a username and password (old mail clients, scripts) skip 2-Step Verification. A stolen password works through them even where 2-Step Verification is enforced.
+
+**How to fix**
+
+In Security → Access and data control → Less secure apps, choose Disable access to less secure apps for everyone, and move the apps that need it to OAuth.
+
+#### GWA-006: Super administrators can recover their own accounts
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9436964)
+
+Self-service recovery sends a code to the recovery phone or email. An attacker who controls that phone number (SIM swap) or that mailbox can take over a super administrator without their password or second factor.
+
+**How to fix**
+
+In Security → Account recovery → Super admin account recovery, turn off Allow super admins to recover their account, and keep two or more super administrators who can reset each other.
+
+#### GWA-007: Sessions last longer than 12 hours
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7576830)
+
+A stolen session cookie keeps working until the session ends: with Google's default that is 14 days, long enough to read and forward mail at leisure.
+
+**How to fix**
+
+In Security → Access and data control → Google session control, set Web session duration to 12 hours or less.
+
+#### GWA-008: Advanced Protection isn't available, or allows security codes
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9378686)
+
+Advanced Protection is Google's strongest account protection, for the people attackers target most (administrators, executives, finance). Without self-enrollment they can't turn it on; with security codes allowed, its sign-in can be phished.
+
+**How to fix**
+
+In Security → Authentication → Advanced Protection Program, allow users to enroll and don't allow security codes, then enroll administrators.
+
+#### GWA-009: Third-party apps can reach every Google service
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7281227)
+
+No Google service is restricted under API controls, so people can grant any app they find access to their Gmail, Drive or Calendar. Consent phishing (a malicious app asking for mail access) needs nothing more.
+
+**How to fix**
+
+In Security → Access and data control → API controls → Manage Google services, restrict Gmail and Drive (at least) so that only apps you trust may access them, then mark those apps as trusted.
+
+#### GWA-010: Every app made in the organization is trusted
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7281227#internal)
+
+Any OAuth app a person in the organization creates in Google Cloud gets access to restricted Google services without review. One rogue or careless internal project can reach everyone's mail and files.
+
+**How to fix**
+
+In Security → Access and data control → API controls, uncheck Trust internal, domain-owned apps, and trust the internal apps that need it one by one.
+
+#### GWU-001: Super administrator without 2-Step Verification
+
+**Severity:** Critical · **Attack path** · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9011373)
+
+This account can do everything in Workspace: read anyone's mail, reset any password, add administrators, and sign in to Google Cloud as an organization owner. It is protected by a password alone.
+
+**How to fix**
+
+Have them enroll a security key or passkey now (myaccount.google.com → Security → 2-Step Verification), and enforce 2-Step Verification for their organizational unit.
+
+#### GWU-002: Administrator without 2-Step Verification
+
+**Severity:** High · **Attack path** · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9011373)
+
+This account holds an admin role (managing users, groups, devices or a service's settings) and is protected by a password alone. One phished password is an administrator.
+
+**How to fix**
+
+Have them enroll in 2-Step Verification now, preferably with a security key, and enforce it for their organizational unit.
+
+#### GWU-003: People sign in without 2-Step Verification
+
+**Severity:** Medium · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9011373)
+
+These active users haven't enrolled in 2-Step Verification. Where it isn't enforced, a password alone opens their mail and files; where it is, whoever signs in first with their password, they or an attacker, is asked to enroll.
+
+**How to fix**
+
+Enforce 2-Step Verification for their organizational units (Security → Authentication → 2-Step Verification), and use the Users list's 2-Step Verification enrollment filter to follow up with each.
+
+#### GWU-004: Fewer than two or more than four super administrators
+
+**Severity:** Low · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9011373#superadmin)
+
+With one super administrator, losing that account locks everyone out of the organization's settings. With many, there are more accounts that can do everything, and more to phish.
+
+**How to fix**
+
+Keep two to four super administrator accounts, used only for administration, and give everyone else a narrower admin role under Account → Admin roles.
+
+#### GWU-005: Administrator account unused for 90 days
+
+**Severity:** Medium · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/1110339)
+
+An admin account nobody signs in to still holds its privileges. If its password leaks, nobody notices it being used.
+
+**How to fix**
+
+Remove the admin role (Users → the user → Admin roles and privileges), or suspend the account if nobody needs it.
+
+#### GWU-006: Accounts unused for 90 days
+
+**Severity:** Low · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/33312)
+
+Accounts of people who left, or who never started, still have mail, files and access to everything signed in with Google. Unused accounts are where attackers go unnoticed.
+
+**How to fix**
+
+Suspend or delete the accounts nobody uses (after moving their data), or archive them to keep their data without a license.
+
+#### GWG-001: Groups can be reached from outside the organization
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/167097)
+
+Group owners may open their groups to people outside the organization: to read conversations, post or join. A group used as a mailing list or for access to files then reaches whoever is let in.
+
+**How to fix**
+
+In Apps → Google Workspace → Groups for Business → Sharing settings, set Sharing options to Private (only people in the organization).
+
+#### GWG-002: Group owners can add members from outside the organization
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/167097)
+
+An outside member of a group gets everything shared with the group: Drive folders, calendars, and roles in Google Cloud. Nobody reviewing those permissions sees the outsider.
+
+**How to fix**
+
+In Groups for Business → Sharing settings, uncheck Group owners can allow external members, and add outsiders to the few groups that need them by hand.
+
+#### GWG-003: Anyone can create groups
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/167097)
+
+Groups made by anyone become mailing lists, Drive shares and IAM principals nobody reviews, sometimes with names that look official.
+
+**How to fix**
+
+In Groups for Business → Sharing settings, set Creating groups to Only organization admins can create groups, or to users in the organization if they need to.
+
+#### GWG-004: New groups' conversations are visible beyond their members
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/167097)
+
+By default, anyone in the organization (or further) can read a new group's conversations. Groups for HR, finance or incidents start out readable by everyone until their owners notice.
+
+**How to fix**
+
+In Groups for Business → Sharing settings, set Default for permission to view conversations to All group members.
+
+#### GWG-005: Group has members outside the organization
+
+**Severity:** Low · **Reads:** Groups and how many of their members are outside the organization · [Google Workspace docs](https://support.google.com/a/answer/9400082)
+
+Members outside the organization's domains get whatever is shared with the group: files, calendars, mail and cloud roles, and stay members when the business relationship ends.
+
+**How to fix**
+
+Review the outside members in Directory → Groups → the group → Members, and remove the ones that no longer need it.
+
+#### GWF-001: Files can be shared with anyone outside the organization
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/60781)
+
+People can share Drive files with any outside account, and without a warning nobody pauses before they do. Shared files outlive the work they were shared for, and leaks start with one click.
+
+**How to fix**
+
+In Apps → Google Workspace → Drive and Docs → Sharing settings, limit sharing outside the organization to allowlisted domains (or turn it off), and keep Warn when files owned by users are shared outside checked.
+
+#### GWF-003: Drive suggests sharing files more widely than their recipients
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/60781)
+
+When someone shares a file in a chat or an event, the access checker offers to open it to everyone in the conversation, the organization or the public. One wrong pick publishes it.
+
+**How to fix**
+
+In Drive and Docs → Sharing settings → Access checker, choose Recipients only.
+
+#### GWF-004: Shared drives let people in beyond their members
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7662202)
+
+Files in a shared drive can be shared with people who aren't members, or managers can loosen the drive's settings themselves, so what the drive's member list says isn't who can read its files.
+
+**How to fix**
+
+In Drive and Docs → Sharing settings → Shared drive creation, uncheck Allow people who aren't shared drive members to be added to files and Allow members with manager access to override the settings below.
+
+#### GWF-005: Viewers on shared drives can download, print and copy
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7662202)
+
+Anyone who can only view a shared drive's files can still take a full copy of them out of Drive.
+
+**How to fix**
+
+In Drive and Docs → Sharing settings → Shared drive creation, allow downloading, copying and printing for editors (or managers) only.
+
+#### GWF-006: People can move files to shared drives of other organizations
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/60781)
+
+A file moved into another organization's shared drive belongs to that organization: you lose control of it and can't take it back.
+
+**How to fix**
+
+In Drive and Docs → Sharing settings → Distributing content outside, choose Only users in the organization, or None.
+
+#### GWF-007: Drive for desktop works on any computer
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7491633)
+
+Drive for desktop syncs people's files to the computer it runs on, which may be a personal one the organization knows nothing about and can't wipe.
+
+**How to fix**
+
+In Drive and Docs → Features and Applications → Drive for desktop, allow it only on authorized devices (with endpoint management), or turn it off.
+
+#### GWC-001: People can share their calendar's details outside the organization
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/60765)
+
+Event titles, attendees, places and meeting links tell outsiders who meets whom about what: material for targeted phishing, and sometimes the meeting itself.
+
+**How to fix**
+
+In Apps → Google Workspace → Calendar → Sharing settings, set External sharing options for primary calendars to Only free/busy information.
+
+#### GWC-002: Other calendars can be shared outside the organization with their details
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/60765)
+
+Team and resource calendars people create can be shared with outsiders in full, or with editing rights.
+
+**How to fix**
+
+In Calendar → Sharing settings, set External sharing options for secondary calendars to Only free/busy information.
+
+#### GWC-003: No warning when inviting people from outside
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/60765)
+
+Without a warning, an invitation with an internal agenda or attachment goes to an outside address on a single autocomplete mistake.
+
+**How to fix**
+
+In Calendar → Sharing settings, turn on Warn users when inviting guests outside of the domain.
+
+#### GWC-004: People can chat with anyone outside the organization
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9540647)
+
+Chat with any Google account is a way in for phishing that skips Gmail's filters, and a way out for files and messages.
+
+**How to fix**
+
+In Apps → Google Workspace → Google Chat → External Chat Settings, allow external chat only with trusted domains, or turn it off.
+
+#### GWC-005: Chat spaces can include people outside the organization
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9540647)
+
+Spaces open to outsiders mix internal conversation with people who may not belong in it, and stay that way as members change.
+
+**How to fix**
+
+In Google Chat → External spaces, turn off spaces with external people, or limit them to trusted domains.
+
+#### GWC-006: Files can be shared in Chat with people outside
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9540647)
+
+Files sent in Chat to outsiders skip Drive's sharing controls and data loss rules.
+
+**How to fix**
+
+In Google Chat → Chat file sharing, set External file sharing to No files, or images only.
+
+### Google Workspace: Email
+
+#### GWG-006: Group owners can let anyone on the internet email their groups
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/167097)
+
+A group that accepts mail from anyone is an address spammers and phishers can reach everyone in the group through, with the group's name as the sender's audience.
+
+**How to fix**
+
+In Groups for Business → Sharing settings, uncheck Group owners can allow incoming email from outside the organization.
+
+#### GWM-001: Mail can be forwarded outside the organization automatically
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/2491924)
+
+People can set Gmail to forward every message to an outside address. It is the first thing attackers set up in a mailbox they get into, and an easy way for mail to keep leaving after someone leaves.
+
+**How to fix**
+
+In Apps → Gmail → End user access, uncheck Allow users to automatically forward incoming email to another address. Allow it for the few who need it through an organizational unit, with a routing rule that limits where.
+
+#### GWM-002: People can send mail through outside SMTP servers
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/176054)
+
+Mail sent through another server as one of your addresses skips Gmail's outbound rules, DLP and logs, and can break your SPF and DMARC alignment.
+
+**How to fix**
+
+In Apps → Gmail → End user access, uncheck Allow per-user outbound gateways.
+
+#### GWM-003: Gmail doesn't act on spoofed mail
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9157861)
+
+Gmail can warn about or quarantine mail that pretends to come from your domain, a look-alike domain, your employees' names or your groups. With these protections off, or set to take no action, impersonation reaches inboxes as it is: the start of most invoice fraud.
+
+**How to fix**
+
+In Apps → Gmail → Safety → Spoofing and authentication, turn on every protection and choose Move email to spam or Quarantine for each, or Use recommended settings.
+
+#### GWM-004: Gmail doesn't act on risky attachments
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9157861)
+
+Encrypted attachments from untrusted senders, attachments with scripts and unusual attachment types are how malware is delivered. With these protections off, or set to take no action, they reach inboxes.
+
+**How to fix**
+
+In Apps → Gmail → Safety → Attachments, turn on all three protections and choose Move email to spam or Quarantine.
+
+#### GWM-005: Gmail's link and image protections are off
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9157861)
+
+Gmail can look behind short links, scan images that link elsewhere, and warn before people open links from untrusted senders. Phishing links hide behind exactly these.
+
+**How to fix**
+
+In Apps → Gmail → Safety → Links and external images, turn on all three.
+
+#### GWM-006: POP or IMAP access is on
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/105694)
+
+POP and IMAP let any mail client download whole mailboxes. Clients that sign in with an app password skip 2-Step Verification, and a copy downloaded to a laptop is out of the organization's control.
+
+**How to fix**
+
+In Apps → Gmail → End user access, turn off POP and IMAP access, or allow IMAP only for the clients you approve.
+
+#### GWM-007: People can let others read their mail
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7223765)
+
+Mail delegation gives another account full access to a mailbox without sharing a password, and is a quiet way to keep reading someone's mail.
+
+**How to fix**
+
+In Apps → Gmail → User settings, uncheck Mail delegation, or allow it only for the organizational units that need it.
+
+#### GWM-008: Gmail's enhanced pre-delivery scanning is off
+
+**Severity:** Low · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/7380368)
+
+Enhanced scanning holds suspicious mail back briefly so Gmail can check it more thoroughly before it reaches the inbox, catching phishing that a quick look misses.
+
+**How to fix**
+
+In Apps → Gmail → Spam, Phishing and Malware, turn on Enhanced pre-delivery message scanning.
+
+### Google Workspace: Supply chain
+
+#### GWO-001: People can install any Marketplace app
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/6089179)
+
+Any app on the Google Workspace Marketplace can be installed and given access to the installer's mail, files and calendar, by anyone. Malicious and abandoned apps are published there too.
+
+**How to fix**
+
+In Apps → Google Workspace Marketplace apps → Settings, choose Allow users to install and run allowlisted apps only, and allowlist the apps your teams use.
+
+#### GWO-002: Third-party app was given access to mail, files or the directory
+
+**Severity:** Medium · **Reads:** Third-party apps people gave access to their data in the last 30 days (OAuth token audit log) · [Google Workspace docs](https://support.google.com/a/answer/13152743)
+
+People authorized this app in the last 30 days with scopes that read or change Gmail, all of Drive, calendars, contacts, the directory or Google Cloud. Whoever runs the app, or breaks into it, has that access to every account that authorized it.
+
+**How to fix**
+
+1. Check the app in Security → Access and data control → API controls → Accessed apps.
+2. If it isn't one you trust, block it there and revoke its tokens.
+3. Restrict Gmail and Drive under Manage Google services so only apps you trust can reach them.
+
+### Google Workspace: Monitoring
+
+#### GWR-001: Important security alerts are off or reach nobody
+
+**Severity:** Medium · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/3230421)
+
+Google raises system alerts for leaked passwords, suspicious sign-ins, government-backed attacks and new administrators. Turned off, or sent to nobody, an account takeover happens without anyone being told.
+
+**How to fix**
+
+In Security → Alert center → Rules (or Rules in the Admin console), turn on the listed system rules and send their alerts to all super administrators or a security mailbox.
 
 ## GitHub
 
@@ -4764,7 +6324,7 @@ The hostname is proxied through Cloudflare to hide its origin, but Shodan lists 
 
 **How to fix**
 
-1. Let only Cloudflare reach the origin: in AWS or Alibaba Cloud, a security group that admits only Cloudflare's ranges (a prefix list keeps it current); elsewhere, the firewall.
+1. Let only Cloudflare reach the origin: in AWS or Alibaba Cloud, a security group that admits only Cloudflare's ranges (a prefix list keeps it current); in Google Cloud, a firewall rule that does the same; elsewhere, the firewall.
 2. Better, use a Cloudflare Tunnel so the origin has no open port.
 3. Use Authenticated Origin Pulls, so the origin refuses connections without Cloudflare's client certificate.
 4. Move the origin to a new address once it is locked, since the old one is known.

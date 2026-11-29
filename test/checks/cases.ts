@@ -323,6 +323,8 @@ export const CASES: Record<CheckId, () => Inventory> = {
   "XP-028": () => withDns(record(`handbook.${Z}`, "CNAME", "example-group.gitlab.io")),
   "XP-016": () => withDns(record(`files.${Z}`, "CNAME", "old-bucket.oss-cn-hangzhou.aliyuncs.com")),
   "XP-017": () => withDns(record(`old-ecs.${Z}`, "A", "203.0.113.77")),
+  "XP-035": () => withDns(record(`assets.${Z}`, "CNAME", "old-assets.storage.googleapis.com")),
+  "XP-036": () => withDns(record(`old-vm.${Z}`, "A", "203.0.113.88")),
 };
 
 /** Engine options a case needs beyond the defaults: checks that span providers read the entity's other accounts. */
@@ -343,4 +345,6 @@ export const CASE_OPTS: Partial<Record<CheckId, Partial<EngineOptions>>> = {
   "XP-028": { related: { gitlabPages: [{ host: `www.${Z}`, repo: "example-group/site" }] } },
   "XP-016": { related: { alibabaEndpoints: [{ kind: "oss", name: "current-bucket" }] } },
   "XP-017": { related: { alibabaAddresses: ["203.0.113.9"], alibabaReleased: [{ ip: "203.0.113.77", at: "2026-05-20T00:00:00.000Z" }] } },
+  "XP-035": { related: { gcpEndpoints: [{ kind: "gcs", name: "current-assets" }] } },
+  "XP-036": { related: { gcpAddresses: ["203.0.113.9"], gcpReleased: [{ ip: "203.0.113.88", at: "2026-05-20T00:00:00.000Z" }] } },
 };

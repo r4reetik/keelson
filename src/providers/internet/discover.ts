@@ -49,6 +49,10 @@ export const INPUTS: LinkKey[] = [
   "alidnsDns",
   "alibabaAddresses",
   "alibabaReleased",
+  "gcpDnsZones",
+  "gcpDns",
+  "gcpAddresses",
+  "gcpReleased",
   "vercelDomains",
   "githubPages",
   "gitlabPages",
@@ -89,11 +93,12 @@ export async function discover(client: InternetClient, input: DiscoverInput): Pr
   const loadBalancers = [...(related.awsLoadBalancers ?? []), ...(related.alibabaLoadBalancers ?? [])];
   const lbByName = new Map(loadBalancers.map((lb) => [lb.dnsName, lb]));
 
-  const records = [...(related.cloudflareDns ?? []), ...(related.route53Dns ?? []), ...(related.alidnsDns ?? [])];
+  const records = [...(related.cloudflareDns ?? []), ...(related.route53Dns ?? []), ...(related.alidnsDns ?? []), ...(related.gcpDns ?? [])];
   const zones = new Map<string, ProviderId>([
     ...(related.cloudflareZones ?? []).map((z) => [lower(z), "cloudflare"] as const),
     ...(related.route53Zones ?? []).map((z) => [lower(z), "aws"] as const),
     ...(related.alidnsZones ?? []).map((z) => [lower(z), "alibaba"] as const),
+    ...(related.gcpDnsZones ?? []).map((z) => [lower(z), "gcp"] as const),
   ]);
 
   // Domains: the zones as they are, everything else by its registrable name; a domain under another is dropped.
@@ -230,11 +235,12 @@ export async function discover(client: InternetClient, input: DiscoverInput): Pr
   const holder = new Map<string, ProviderId>([
     ...(related.awsAddresses ?? []).map((ip) => [ip, "aws"] as const),
     ...(related.alibabaAddresses ?? []).map((ip) => [ip, "alibaba"] as const),
+    ...(related.gcpAddresses ?? []).map((ip) => [ip, "gcp"] as const),
   ]);
   const held = new Set(holder.keys());
   // Only with AWS accounts in the entity: then an AWS address none of them holds is someone else's.
   const ec2 = related.awsAddresses ? input.ec2 : null;
-  const released = new Set([...(related.awsReleased ?? []), ...(related.alibabaReleased ?? [])].map((r) => r.ip));
+  const released = new Set([...(related.awsReleased ?? []), ...(related.alibabaReleased ?? []), ...(related.gcpReleased ?? [])].map((r) => r.ip));
   const hosts: Host[] = [];
   // Names that don't resolve, or that weren't looked up past the limit.
   let unresolved = 0;
@@ -325,7 +331,7 @@ export async function discover(client: InternetClient, input: DiscoverInput): Pr
     unresolved,
     addresses,
     loadBalancers,
-    exposure: [...(related.awsExposure ?? []), ...(related.alibabaExposure ?? [])],
+    exposure: [...(related.awsExposure ?? []), ...(related.alibabaExposure ?? []), ...(related.gcpExposure ?? [])],
     amass,
   };
 }
@@ -493,6 +499,10 @@ const SHARED = [
   "firebaseapp.com",
   "appspot.com",
   "run.app",
+  "cloudfunctions.net",
+  "googleapis.com",
+  "googleusercontent.com",
+  "pkg.dev",
   "fly.dev",
   "onrender.com",
   "railway.app",

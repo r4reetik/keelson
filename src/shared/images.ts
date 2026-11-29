@@ -57,12 +57,13 @@ export const imageName = (r: Pick<ImageRef, "registry" | "repository">): string 
 export const pullRef = (r: ImageRef): string => `${imageName(r)}${r.digest ? `@${r.digest}` : `:${r.tag ?? "latest"}`}`;
 
 /** The kinds of registry Keelson tells apart by their host. */
-export type RegistryKind = "ecr" | "ecr-public" | "acr" | "ghcr" | "gitlab" | "dockerhub" | "other";
+export type RegistryKind = "ecr" | "ecr-public" | "acr" | "gar" | "ghcr" | "gitlab" | "dockerhub" | "other";
 
 export const REGISTRY_LABEL: Record<RegistryKind, string> = {
   ecr: "Amazon ECR",
   "ecr-public": "Amazon ECR Public",
   acr: "Alibaba Cloud Container Registry",
+  gar: "Google Artifact Registry",
   ghcr: "GitHub Container Registry",
   gitlab: "GitLab Container Registry",
   dockerhub: "Docker Hub",
@@ -74,6 +75,7 @@ export const REGISTRY_PROVIDER: Record<RegistryKind, ProviderId | null> = {
   ecr: "aws",
   "ecr-public": null,
   acr: "alibaba",
+  gar: "gcp",
   ghcr: "github",
   gitlab: "gitlab",
   dockerhub: null,
@@ -88,6 +90,8 @@ export function registryKind(host: string): RegistryKind {
   // gitlab.com's registry. An instance its users host names its registry itself, and is "other" by its host alone.
   if (h === "registry.gitlab.com") return "gitlab";
   if (h === "docker.io") return "dockerhub";
+  // Artifact Registry's Docker hosts, and the gcr.io names it now serves for Container Registry.
+  if (/^[a-z0-9-]+-docker\.pkg\.dev$/.test(h) || /^([a-z]+\.)?gcr\.io$/.test(h)) return "gar";
   if (/(^|[.-])registry(-vpc|-intl|-intl-vpc|-internal)?\.[a-z0-9-]+\.(cr\.)?aliyuncs\.com$/.test(h)) return "acr";
   return "other";
 }

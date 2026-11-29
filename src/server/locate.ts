@@ -70,13 +70,13 @@ interface DnsRecord {
 }
 
 /** The lists each kind of thing is published in. A new cloud adds its keys here. */
-const ADDRESS_LISTS: LinkKey[] = ["awsAddresses", "alibabaAddresses"];
-const EXPOSURE: LinkKey[] = ["awsExposure", "alibabaExposure"];
-const RELEASED: LinkKey[] = ["awsReleased", "alibabaReleased"];
+const ADDRESS_LISTS: LinkKey[] = ["awsAddresses", "alibabaAddresses", "gcpAddresses"];
+const EXPOSURE: LinkKey[] = ["awsExposure", "alibabaExposure", "gcpExposure"];
+const RELEASED: LinkKey[] = ["awsReleased", "alibabaReleased", "gcpReleased"];
 const LOAD_BALANCERS: LinkKey[] = ["awsLoadBalancers", "alibabaLoadBalancers"];
-const ENDPOINTS: LinkKey[] = ["awsEndpoints", "alibabaEndpoints"];
+const ENDPOINTS: LinkKey[] = ["awsEndpoints", "alibabaEndpoints", "gcpEndpoints"];
 /** DNS records by the service that serves them, named as people know it. */
-const DNS: Partial<Record<LinkKey, string>> = { cloudflareDns: "Cloudflare DNS", route53Dns: "Route 53", alidnsDns: "Alibaba Cloud DNS" };
+const DNS: Partial<Record<LinkKey, string>> = { cloudflareDns: "Cloudflare DNS", route53Dns: "Route 53", alidnsDns: "Alibaba Cloud DNS", gcpDns: "Cloud DNS" };
 
 /** Services a finding can be about, by what its title or detail calls them, and their usual port. */
 const SERVICES: [RegExp, number, string][] = [
@@ -106,6 +106,7 @@ const ENDPOINT_WORD: { [kind: string]: string } = {
   oss: "OSS bucket",
   slb: "load balancer",
   cdn: "CDN domain",
+  gcs: "Cloud Storage bucket",
 };
 const MAX_HOPS = 5;
 

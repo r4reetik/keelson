@@ -14,6 +14,7 @@ import cloudflareLinks from "./cloudflare-links.ts";
 import githubActions from "./github-actions.ts";
 import gitlabCi from "./gitlab-ci.ts";
 import gitlabPages from "./gitlab-pages.ts";
+import gcpLinks from "./gcp-links.ts";
 import access from "./access.ts";
 import workloads from "./workloads.ts";
 import datastores from "./datastores.ts";
@@ -47,6 +48,7 @@ export const AWS_MODULES = [
   githubActions,
   gitlabCi,
   gitlabPages,
+  gcpLinks,
 ] as const;
 
 type IdsOf<M> = M extends CheckModule<infer Id, infer _C, infer _S> ? Id : never;

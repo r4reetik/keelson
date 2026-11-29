@@ -17,7 +17,7 @@ const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
 
 const TITLE = "Resources";
 const DESCRIPTION =
-  "Every cloud resource Keelson checks, in the cloud's own words: where it is, how the internet reaches it, and its open findings. Regions with nothing in them are left out.";
+  "Every resource Keelson checks, in the platform's own words: where it is, how the internet reaches it, and its open findings. Regions with nothing in them are left out.";
 const ALL = "all";
 
 /** "Singapore (ap-southeast-1)", or the ID alone when the cloud gave no name. */
@@ -41,6 +41,9 @@ export function ResourcesPage() {
     );
   }
   const view = data.resources;
+  // A region, or what stands in for one: Google Workspace's rows are in organizational units.
+  const place = view.place ?? "region";
+  const Place = `${place[0].toUpperCase()}${place.slice(1)}`;
   const labels = new Map(view.regions.map((r) => [r.name, r.label]));
   const q = (params.get("q") || "").toLowerCase();
   const group = params.get("group") ?? ALL;
@@ -71,7 +74,7 @@ export function ResourcesPage() {
 
   return (
     <Page title={TITLE} description={DESCRIPTION}>
-      <ListCard title="Regions in use">
+      <ListCard title={`${Place}s in use`}>
         <div className="flex flex-col gap-2 p-3 text-sm">
           {view.regions.length ? (
             <div className="flex flex-wrap gap-x-6 gap-y-2">
@@ -87,7 +90,7 @@ export function ResourcesPage() {
               ))}
             </div>
           ) : (
-            <span className="text-kumo-subtle">Nothing runs in any region yet: only account-wide resources were found.</span>
+            <span className="text-kumo-subtle">Nothing runs in any {place} yet: only account-wide resources were found.</span>
           )}
           {(view.emptyRegions > 0 || view.skippedRegions.length > 0) && (
             <span className="text-kumo-subtle">
@@ -121,12 +124,12 @@ export function ResourcesPage() {
               items={{ [ALL]: "Every kind", ...Object.fromEntries(groups.map((g) => [g, g])) }}
             />
             <Select
-              aria-label="Region"
+              aria-label={Place}
               className="min-w-36 flex-1 sm:w-60 sm:flex-none"
               value={region}
               onValueChange={(v) => pick("region", v === ALL ? null : String(v))}
               items={{
-                [ALL]: "Every region",
+                [ALL]: `Every ${place}`,
                 ...Object.fromEntries(regionNames.map((n) => [n, n === "Global" ? "Global (account-wide)" : regionText(n, labels.get(n))])),
               }}
             />
@@ -186,7 +189,7 @@ export function ResourcesPage() {
             <Table.Header variant="compact">
               <Table.Row>
                 <Table.Head sticky="left">Resource</Table.Head>
-                <Table.Head>Region</Table.Head>
+                <Table.Head>{Place}</Table.Head>
                 <Table.Head className="whitespace-nowrap">From the internet</Table.Head>
                 <Table.Head>Details</Table.Head>
                 <Table.Head className="whitespace-nowrap">Open findings</Table.Head>

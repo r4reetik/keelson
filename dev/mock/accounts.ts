@@ -10,6 +10,8 @@ import { MOCK_AWS_ACCOUNT, MOCK_AWS_TOKEN } from "./aws.ts";
 import { MOCK_ALIBABA_ACCOUNT, MOCK_ALIBABA_TOKEN } from "./alibaba.ts";
 import { MOCK_GITHUB_ACCOUNT, MOCK_GITHUB_TOKEN } from "./github.ts";
 import { MOCK_GITEA_ACCOUNT, MOCK_GITEA_TOKEN } from "./gitea.ts";
+import { MOCK_GCP_ACCOUNT, MOCK_GCP_TOKEN } from "./gcp.ts";
+import { MOCK_WORKSPACE_ACCOUNT, MOCK_WORKSPACE_TOKEN } from "./googleworkspace.ts";
 import { MOCK_GITLAB_ACCOUNT, MOCK_GITLAB_TOKEN } from "./gitlab.ts";
 import { MOCK_LEGACY_DOMAIN } from "./internet.ts";
 import { accountIdForEntity } from "../../src/shared/providers.ts";
@@ -91,6 +93,28 @@ export function seedGitea(repo: Repo, vault: TokenVault, o: { entity?: string | 
     name: "Mock Platform",
     entity: o.entity ?? "Mock Group",
     provider: "gitea",
+  });
+}
+
+/** Adds the mock Google Cloud production project the way the Accounts page would. */
+export function seedGcp(repo: Repo, vault: TokenVault, o: { entity?: string | number } = {}) {
+  return seedAccount(repo, vault, {
+    id: MOCK_GCP_ACCOUNT,
+    token: MOCK_GCP_TOKEN,
+    name: "Mock Shop production (mock-shop-prod)",
+    entity: o.entity ?? "Mock Group",
+    provider: "gcp",
+  });
+}
+
+/** Adds the mock Google Workspace organization the way the Accounts page would. */
+export function seedWorkspace(repo: Repo, vault: TokenVault, o: { entity?: string | number } = {}) {
+  return seedAccount(repo, vault, {
+    id: MOCK_WORKSPACE_ACCOUNT,
+    token: MOCK_WORKSPACE_TOKEN,
+    name: "Mock Shop (mock-shop.example)",
+    entity: o.entity ?? "Mock Group",
+    provider: "googleworkspace",
   });
 }
 

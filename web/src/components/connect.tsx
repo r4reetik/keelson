@@ -5,7 +5,7 @@
 // useConnect; everything is worded from PROVIDER_INFO, so nothing branches on a
 // provider's name.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Banner, Button, CodeBlock, Input, Link, Select, SensitiveInput, Table, LayerCard, useKumoToastManager } from "@cloudflare/kumo";
 import { ArrowSquareOutIcon, CheckCircleIcon, WarningIcon, XCircleIcon } from "@phosphor-icons/react";
 import {
@@ -14,6 +14,7 @@ import {
   api,
   capitalize,
   CREDENTIAL_SEPARATOR,
+  gcpRoleCommands,
   githubAppTemplate,
   link,
   plural,
@@ -22,6 +23,7 @@ import {
   type ProviderId,
   type SessionEntity,
   type TemplateResponse,
+  workspaceScopes,
 } from "../lib.ts";
 import { FormGrid } from "./ui.tsx";
 import { copyText } from "./selection.tsx";
@@ -38,6 +40,8 @@ const TOKEN_HELP: Record<ProviderId, () => React.ReactNode> = {
   vercel: VercelTokenHelp,
   aws: AwsTokenHelp,
   alibaba: AlibabaTokenHelp,
+  gcp: GcpTokenHelp,
+  googleworkspace: WorkspaceTokenHelp,
   github: GithubTokenHelp,
   gitlab: GitlabTokenHelp,
   gitea: GiteaTokenHelp,
@@ -88,9 +92,31 @@ export function CredentialFields({
       variant: (last && error ? "error" : "default") as "error" | "default",
       error: last ? error || undefined : undefined,
     };
-    return f.secret ? <SensitiveInput key={f.label} {...props} /> : <Input key={f.label} {...props} autoComplete="off" spellCheck={false} />;
+    const input = f.secret ? <SensitiveInput key={f.label} {...props} /> : <Input key={f.label} {...props} autoComplete="off" spellCheck={false} />;
+    if (!f.file) return input;
+    // A downloaded key file can be chosen instead of pasted; it is read here and never leaves the browser except as the credential.
+    const choose = (file: File | undefined) => file?.text().then((text) => onChange(fields.map((_, j) => (j === i ? text.trim() : (values[j] ?? "")))));
+    return (
+      <div key={f.label} className="flex flex-col gap-2">
+        {input}
+        <FileButton accept={f.file.accept} onFile={choose} />
+      </div>
+    );
   });
   return fields.length > 1 ? <FormGrid>{inputs}</FormGrid> : inputs[0];
+}
+
+/** Picks a file from disk, for a credential that is downloaded as one (a service account's JSON key). */
+function FileButton({ accept, onFile }: { accept: string; onFile: (file: File | undefined) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div>
+      <input ref={input} type="file" accept={accept} className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
+      <Button size="sm" variant="secondary" onClick={() => input.current?.click()}>
+        Choose the key file
+      </Button>
+    </div>
+  );
 }
 
 function CloudflareTokenHelp() {
@@ -208,6 +234,87 @@ function AlibabaTokenHelp() {
       <li>
         Copy the AccessKey ID and AccessKey secret it shows, and paste them into Keelson. An AccessKey belongs to one Alibaba Cloud account, so each account
         needs its own. Don't use the main account's AccessKey.
+      </li>
+    </ol>
+  );
+}
+
+function CopyButton({ text, what }: { text: string; what: string }) {
+  const toasts = useKumoToastManager();
+  return (
+    <Button
+      className="mt-2"
+      size="sm"
+      onClick={() =>
+        copyText(text)
+          .then(() => toasts.add({ title: `${what} copied`, variant: "success" }))
+          .catch((e: Error) => toasts.add({ title: "Couldn't copy", description: e.message, variant: "error" }))
+      }
+    >
+      Copy {what.toLowerCase()}
+    </Button>
+  );
+}
+
+function GcpTokenHelp() {
+  const commands = gcpRoleCommands();
+  return (
+    <ol className="ml-5 list-decimal space-y-2 text-base text-kumo-default marker:text-kumo-subtle">
+      <li>
+        Create Keelson's role, a service account with it, and a key. These gcloud commands do it: replace ORGANIZATION_ID and PROJECT_ID (the project the
+        service account lives in), and run them in Cloud Shell. The role lists only the reads Keelson makes: it can't change anything, and it can't read the
+        objects in your buckets, your BigQuery tables or your secrets' values, which Google's Viewer role partly can.{" "}
+        <Link href="https://console.cloud.google.com/iam-admin/roles" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
+          Open IAM roles <ArrowSquareOutIcon />
+        </Link>
+        <div className="mt-2 max-h-48 overflow-y-auto">
+          <CodeBlock lang="bash" code={commands} />
+        </div>
+        <CopyButton text={commands} what="Commands" />
+      </li>
+      <li>
+        To scan only some projects, grant the role on their folder or on each project instead of the organization (use --project for the role, and gcloud
+        projects add-iam-policy-binding). Every project the service account can see is offered in the next step.
+      </li>
+      <li>
+        Paste the key file's contents, or choose the file. If your organization blocks key creation (iam.disableServiceAccountKeyCreation), allow it for the
+        service account's project only. Keelson reports keys like its own as findings, so you can see it among them.
+      </li>
+    </ol>
+  );
+}
+
+function WorkspaceTokenHelp() {
+  const scopes = workspaceScopes();
+  return (
+    <ol className="ml-5 list-decimal space-y-2 text-base text-kumo-default marker:text-kumo-subtle">
+      <li>
+        In a Google Cloud project, create a service account (it needs no role) and a JSON key for it, and enable the{" "}
+        <span className="font-medium">Admin SDK API</span> and the <span className="font-medium">Cloud Identity API</span> in that project.{" "}
+        <Link
+          href="https://console.cloud.google.com/iam-admin/serviceaccounts"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1"
+        >
+          Open service accounts <ArrowSquareOutIcon />
+        </Link>
+      </li>
+      <li>
+        In the Admin console, go to <span className="font-medium">Security → Access and data control → API controls → Domain-wide delegation</span>, choose{" "}
+        <span className="font-medium">Add new</span>, enter the service account's client ID (client_id in the key file) and paste these scopes. All of them only
+        read: none can change a setting, read mail or files, or sign anyone out.{" "}
+        <Link href="https://admin.google.com/ac/owl/domainwidedelegation" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
+          Open domain-wide delegation <ArrowSquareOutIcon />
+        </Link>
+        <div className="mt-2 max-h-48 overflow-y-auto">
+          <CodeBlock lang="bash" code={scopes.split(",").join(",\n")} />
+        </div>
+        <CopyButton text={scopes} what="Scopes" />
+      </li>
+      <li>
+        Enter a super administrator's email and the key. Keelson acts as that administrator, limited to the scopes above: Google's settings API answers only
+        super administrators. Use an account that stays, since the scan stops if it is suspended.
       </li>
     </ol>
   );

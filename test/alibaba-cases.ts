@@ -306,6 +306,7 @@ export const ALIBABA_CASES: Record<AlibabaCheckId, () => AlibabaInventory> = {
   "XP-031": () => withGitlabRole(["project_path:other-group/app:ref_type:branch:ref:main"]),
   "XP-032": () => withGitlabRole(["project_path:example/app:*"]),
   "XP-033": () => withRecord("handbook.example.com", "CNAME", "someone.gitlab.io"),
+  "XP-039": () => withRecord("assets.example.com", "CNAME", "old-assets.storage.googleapis.com"),
 
   "LMO-001": () => alibabaInventory({ trails: [] }),
   "LMO-002": () => withRegion({ vpcs: [{ id: VPC, flowLogs: false }] }),
@@ -336,4 +337,5 @@ export const ALIBABA_CASE_OPTS: Partial<Record<AlibabaCheckId, Partial<EngineOpt
   "XP-031": { related: GITLAB_ENTITY },
   "XP-032": { related: GITLAB_ENTITY },
   "XP-033": { related: { gitlabPages: [{ host: "www.example.com", repo: "example/site" }] } },
+  "XP-039": { related: { gcpEndpoints: [{ kind: "gcs", name: "current-assets" }] } },
 };

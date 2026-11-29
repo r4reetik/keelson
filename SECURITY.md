@@ -23,15 +23,16 @@ A false positive or missed finding in a check is not a vulnerability; use the
 ## Threat model
 
 Keelson holds the credentials of the platforms you connect (Cloudflare API tokens, Vercel access tokens,
-AWS access keys, Alibaba Cloud AccessKeys, GitHub App private keys, a Shodan API key), and a database describing accounts' configuration, including member email addresses. It is designed to:
+AWS access keys, Alibaba Cloud AccessKeys, Google service account keys, GitHub App private keys, a Shodan API key), and a database describing accounts' configuration, including member and user email addresses. It is designed to:
 
 - **Only read.** The scanner issues GET requests, plus Cloudflare GraphQL analytics queries (GraphQL is sent
   as POST, as Cloudflare requires, and only ever queries). Use a Cloudflare token with read permissions;
   Keelson never needs anything else. Vercel can't issue read-only tokens, so a Vercel token can do what its
   user's role allows: Keelson still only sends GET requests to Vercel, and tests fail on anything else.
   Scanning container images pulls them from your registries with a registry login that expires within hours:
-  three ECR read actions on AWS and one registry permission on Alibaba Cloud, each optional. Trivy, which reads the
-  images, gets that login for the one registry host and never an account's own credential.
+  three ECR read actions on AWS, one registry permission on Alibaba Cloud and one on Google Cloud, each optional.
+  Trivy, which reads the images, gets that login for the one registry host and never an account's own credential;
+  on Google Cloud the login is an hour-long access token asked for with read-only scopes only.
   For AWS, give the access key's user only the managed SecurityAudit policy; Keelson sends signed GET requests,
   and to services whose APIs only accept POST (CloudTrail, KMS, ECS and others) only the read actions it names
   (Describe, List, Get). The client refuses any other action before sending it, and tests fail on anything else.
@@ -40,6 +41,16 @@ AWS access keys, Alibaba Cloud AccessKeys, GitHub App private keys, a Shodan API
   action that isn't a Describe, List or Get named in that policy before sending it, and tests fail on anything else.
   Keelson never asks for an object in an OSS bucket or a secret's value, which Alibaba Cloud's ReadOnlyAccess policy
   would allow.
+  For Google Cloud, give the service account the custom role Keelson shows, which lists only read permissions: most
+  Google Cloud APIs accept only the full cloud-platform OAuth scope even to read, so the role is what limits it. Keelson
+  signs a short JWT with the key and sends one POST to Google's own token endpoint (never the one a key file names) for
+  an hour-long access token; every other request is a GET, except the read methods Google only offers as POST
+  (Resource Manager's and IAM's getIamPolicy), which the client sends by name and refuses anything else. Tests fail on
+  any other request. It never asks for an object in a bucket, a secret's value, an API key's string or an HMAC secret.
+  For Google Workspace, grant the service account's client ID domain-wide delegation with the read-only scopes
+  Keelson shows, and give it a super administrator's email: Keelson acts as that administrator only within those
+  scopes, which can't change a setting, read mail or files, or revoke anyone's tokens. It asks for one token per scope
+  and sends only GET requests, and tests fail on anything else.
   For GitHub, register the App with read-only permissions. On each scan Keelson signs a short-lived JWT with the
   App's private key and sends one POST to GitHub, for an installation token limited to the read permissions it
   needs, so a token Keelson holds can't write even if the App can. Every other request is GET, and tests fail on
@@ -53,6 +64,10 @@ AWS access keys, Alibaba Cloud AccessKeys, GitHub App private keys, a Shodan API
   are scanned in memory and dropped, an ALB rule's header condition keeps only the header's name, and of an AccessKey
   ID only the last four characters are kept. GitHub secret scanning alerts are read with `hide_secret` and the value
   field is dropped regardless; GitHub webhook URLs keep only their scheme and host, and deploy keys only their title.
+  Google Cloud IAM policies are kept as who holds which role; instance and project metadata, start-up scripts and
+  Cloud Run and function environment variables are scanned for credentials in memory and dropped. Google Workspace
+  users keep their email, name, organizational unit, administrator role, 2-Step Verification and last sign-in; a
+  group keeps how many of its members are outside the organization, never who.
 - **Contact only what it needs.** Besides the APIs of the platforms you connect and public DNS, the optional takeover check
   sends one GET to your own hostnames that point at known cloud providers, and the update check reads
   GitHub's public list of releases once a day, sending nothing about the installation. Both can be turned off in Settings.

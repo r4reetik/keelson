@@ -825,6 +825,46 @@ export interface ProviderLinks {
   alibabaWorkloads?: WorkloadLink[];
   /** The images a GitHub organization's workflows build and push, by repository. */
   githubImageBuilds?: ImageBuildLink[];
+  /** The Google Cloud project's ID and number, so its siblings can tell a service account of the entity's from an outsider's. */
+  gcpProjects?: { id: string; number: string }[];
+  /** Endpoints a Google Cloud project has: its Cloud Storage buckets. */
+  gcpEndpoints?: { kind: GcpEndpointKind; name: string }[];
+  /** External addresses a Google Cloud project holds: reserved addresses, instances' and load balancers' addresses. */
+  gcpAddresses?: string[];
+  /** Addresses Keelson saw leave a Google Cloud project between scans, with when. A DNS record that still points at one is dangling. */
+  gcpReleased?: { ip: string; at: string }[];
+  /** Who can reach each of a Google Cloud project's instances on ports 80 and 443, from its firewall rules, in AWS's shape. */
+  gcpOrigins?: AwsOrigin[];
+  /** Every external address of a Google Cloud project's instances, with what its firewall rules let anyone reach. */
+  gcpExposure?: AwsExposureLink[];
+  /** Cloud DNS's public zones. */
+  gcpDnsZones?: string[];
+  /** Cloud DNS's host records (A, AAAA, CNAME) in public zones. */
+  gcpDns?: DnsHostRecord[];
+  /** A Google Cloud project's workloads that run container images (Cloud Run services). */
+  gcpWorkloads?: WorkloadLink[];
+  /** A Google Workspace organization's verified domains and aliases, lowercase. */
+  workspaceDomains?: string[];
+  /** The Workspace customer ID, which a Google Cloud organization names as its directory. */
+  workspaceCustomers?: string[];
+  /** Every Workspace user, with what the other platforms' checks need: whether they're an administrator, use 2-Step Verification, and last signed in. */
+  workspaceUsers?: WorkspaceUserLink[];
+  /** Every Workspace group, with how many of its members are outside the organization's domains. */
+  workspaceGroups?: { email: string; outsiders: number; members: number }[];
+}
+
+/** A Workspace user as other platforms' checks see them. */
+export interface WorkspaceUserLink {
+  email: string;
+  /** "super" for a super administrator, "delegated" for another admin role, null for neither. */
+  admin: "super" | "delegated" | null;
+  /** Enrolled in 2-Step Verification. */
+  twoSv: boolean;
+  /** Workspace makes them use it (their organizational unit enforces it). */
+  enforced: boolean;
+  suspended: boolean;
+  /** Their last sign-in (ISO), or null for never. */
+  lastLogin: string | null;
 }
 
 /** An AWS load balancer as a hostname that names it reaches it. Alibaba Cloud publishes its ALBs, NLBs and CLBs in the same shape. */
@@ -936,6 +976,9 @@ export type AwsEndpointKind = "cloudfront" | "elb" | "s3";
 /** The kinds of Alibaba Cloud endpoint a DNS record can point at by name: an OSS bucket, an ALB or NLB load balancer, a CDN domain. */
 export type AlibabaEndpointKind = "oss" | "slb" | "cdn";
 
+/** The kinds of Google Cloud endpoint a DNS record can point at by name: a Cloud Storage bucket. */
+export type GcpEndpointKind = "gcs";
+
 /** Every list in ProviderLinks: the scanner merges each across an entity's accounts. */
 export const LINK_KEYS = [
   "toVercel",
@@ -972,6 +1015,19 @@ export const LINK_KEYS = [
   "awsWorkloads",
   "alibabaWorkloads",
   "githubImageBuilds",
+  "gcpProjects",
+  "gcpEndpoints",
+  "gcpAddresses",
+  "gcpReleased",
+  "gcpOrigins",
+  "gcpExposure",
+  "gcpDnsZones",
+  "gcpDns",
+  "gcpWorkloads",
+  "workspaceDomains",
+  "workspaceCustomers",
+  "workspaceUsers",
+  "workspaceGroups",
 ] as const satisfies readonly (keyof ProviderLinks)[];
 export type LinkKey = (typeof LINK_KEYS)[number];
 
@@ -1011,6 +1067,19 @@ export const LINK_PROVIDER: Record<LinkKey, ProviderId> = {
   awsWorkloads: "aws",
   alibabaWorkloads: "alibaba",
   githubImageBuilds: "github",
+  gcpProjects: "gcp",
+  gcpEndpoints: "gcp",
+  gcpAddresses: "gcp",
+  gcpReleased: "gcp",
+  gcpOrigins: "gcp",
+  gcpExposure: "gcp",
+  gcpDnsZones: "gcp",
+  gcpDns: "gcp",
+  gcpWorkloads: "gcp",
+  workspaceDomains: "googleworkspace",
+  workspaceCustomers: "googleworkspace",
+  workspaceUsers: "googleworkspace",
+  workspaceGroups: "googleworkspace",
 };
 
 /** One region of an AWS or Alibaba Cloud account as the Regions page shows it, or the account's global resources. */
@@ -1078,6 +1147,8 @@ export interface ResourcesView {
   emptyRegions: number;
   /** Regions that refused the credential, so nothing there was read. */
   skippedRegions: string[];
+  /** What a row's `region` is, when it isn't a region: Google Workspace's rows are in organizational units. */
+  place?: string;
 }
 
 export interface ResourcesResponse {

@@ -1,4 +1,4 @@
-// Keelson against mocked provider APIs (Cloudflare, Vercel, AWS, Alibaba Cloud, GitHub, a GitLab instance and a Gitea instance) and Sonar's sources (crt.sh, Shodan), in memory:
+// Keelson against mocked provider APIs (Cloudflare, Vercel, AWS, Alibaba Cloud, Google Cloud, Google Workspace, GitHub, a GitLab instance and a Gitea instance) and Sonar's sources (crt.sh, Shodan), in memory:
 // three Cloudflare accounts, a Vercel team, an AWS account, an Alibaba Cloud account and a GitHub organization in two entities,
 // plus a Vercel-only entity with a personal account. Everything is scanned twice,
 // so trends, "new since last scan" and the checks that span providers have data.
@@ -15,13 +15,27 @@ import { installMockAws, mockAws } from "./aws.ts";
 import { installMockAlibaba, mockAlibaba } from "./alibaba.ts";
 import { installMockGithub } from "./github.ts";
 import { installMockGitea } from "./gitea.ts";
+import { installMockGcp } from "./gcp.ts";
+import { installMockWorkspace } from "./googleworkspace.ts";
 import { installMockGitlab } from "./gitlab.ts";
 import { installMockInternet } from "./internet.ts";
 import { installMockNetworks, seedNetworks } from "./networks.ts";
 import { MOCK_DIGEST, mockTrivy } from "./trivy.ts";
 import { mockDatabases } from "./anchore.ts";
 import { trivyLimits } from "../../src/core/trivy.ts";
-import { seedAccount, seedAlibaba, seedAws, seedGitea, seedGithub, seedGitlab, seedInternet, seedTriageHistory, seedVercel } from "./accounts.ts";
+import {
+  seedAccount,
+  seedAlibaba,
+  seedAws,
+  seedGcp,
+  seedGitea,
+  seedGithub,
+  seedGitlab,
+  seedInternet,
+  seedTriageHistory,
+  seedVercel,
+  seedWorkspace,
+} from "./accounts.ts";
 import { providerList } from "../../src/shared/providers.ts";
 import { ROLES, ROLE_INFO } from "../../src/shared/roles.ts";
 import { hashPasswordSync } from "../../src/server/passwords.ts";
@@ -33,6 +47,8 @@ installMockCloudflare();
 installMockVercel();
 installMockAws();
 installMockAlibaba();
+installMockGcp();
+installMockWorkspace();
 installMockGithub();
 installMockGitea();
 installMockGitlab();
@@ -78,6 +94,8 @@ if (!signup)
 seedVercel(repo, vault, { entity: "Mock Group", personal: { entity: "Side Projects" } });
 seedAws(repo, vault, { entity: "Mock Group" });
 seedAlibaba(repo, vault, { entity: "Mock Group" });
+seedGcp(repo, vault, { entity: "Mock Group" });
+seedWorkspace(repo, vault, { entity: "Mock Group" });
 seedGithub(repo, vault, { entity: "Mock Group" });
 seedGitea(repo, vault, { entity: "Mock Group" });
 seedGitlab(repo, vault, { entity: "Mock Group" });

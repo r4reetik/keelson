@@ -30,7 +30,7 @@
   <img src="docs/images/overview.png" alt="The Keelson overview: attack paths, posture score, overdue and unowned findings, and the findings to fix first">
 </picture>
 
-Point Keelson at your Cloudflare accounts, your Vercel teams, your AWS and Alibaba Cloud accounts, your GitHub organizations, your GitLab groups, the Gitea you host yourself, or any mix of them, and it
+Point Keelson at your Cloudflare accounts, your Vercel teams, your AWS, Alibaba Cloud and Google Cloud accounts, your Google Workspace, your GitHub organizations, your GitLab groups, the Gitea you host yourself, or any mix of them, and it
 scans them (one, or dozens across several companies), scores them, and tracks every finding until it's fixed:
 who owns it, when it's due, and which risks were accepted and until when. It runs on your machine or your
 server, and only ever reads. Use it for one platform or several: a company's accounts on every platform sit
@@ -43,7 +43,7 @@ organizations' settings and security alerts; next come the code itself, where th
 reach it, cloud activity such as CloudTrail and VPC flow logs, runtime security, and an AI penetration tester that
 works from all of it. See the [roadmap](#roadmap).
 
-> Keelson is an independent open-source project, not affiliated with or endorsed by Cloudflare, Vercel, AWS, Alibaba Cloud, GitHub, GitLab or Gitea.
+> Keelson is an independent open-source project, not affiliated with or endorsed by Cloudflare, Vercel, AWS, Alibaba Cloud, Google, GitHub, GitLab or Gitea.
 > Its interface is built with [Kumo](https://github.com/cloudflare/kumo), Cloudflare's open-source design system.
 
 ## Quick start
@@ -57,7 +57,7 @@ docker logs keelson
 
 That's the whole install: Keelson ships as this one image, for Intel and Arm, and needs nothing but Docker. Open
 http://localhost:4317 and create the admin account with the setup code that `docker logs keelson` shows. Then
-choose a platform (Cloudflare, Vercel, AWS, Alibaba Cloud, GitHub, GitLab or Gitea), add its token, access key, AccessKey or GitHub App, pick the accounts,
+choose a platform (Cloudflare, Vercel, AWS, Alibaba Cloud, Google Cloud, Google Workspace, GitHub, GitLab or Gitea), add its token, access key, AccessKey, service account key or GitHub App, pick the accounts,
 teams or organizations it should scan, and the first scans run. `127.0.0.1:` keeps it reachable from this machine only; to run it for a team, see
 [below](#run-it-for-a-team-docker).
 
@@ -139,6 +139,47 @@ purchase rather than exposure: Log Service alert rules for the CIS benchmark, Se
 PostgreSQL logging parameters, SQL audit retention, and versioning, logging and HTTPS-only policies on every
 OSS bucket.
 
+### Google Cloud
+
+Every project a service account can see, with the IAM it inherits from its folders and organization. Keelson asks
+for a custom role that lists only the reads it makes (Add accounts shows the gcloud commands), because most Google
+Cloud APIs only accept a full-access OAuth scope, even to read, and Google's Viewer role reads data in some services.
+Metadata, start-up scripts and environment variables are scanned for credentials in memory, and only the key's name
+and the kind found are kept. An API a project hasn't enabled reads as empty, not as a gap.
+
+| Area | Examples |
+|---|---|
+| Identity & access | Grants to allUsers or allAuthenticatedUsers on the project or above it, service accounts with Owner, Editor or another administrator role, the default service accounts' automatic Editor, keys someone downloaded (old, unused, or allowed by organization policy), people who can act as every service account in the project or as one that can take it over, custom roles that let their holders give themselves more, accounts outside the organization's domains (personal Gmail accounts rated higher), service accounts of projects outside the entity, API keys without restrictions or able to call Gemini, old HMAC keys, domain restricted sharing off, no security contact |
+| Workload identity | Providers for GitHub, GitLab.com and other shared issuers without an attribute condition, and grants that let CI in any repository act as a service account or use the project's roles (critical) |
+| Attack surface | Firewall rules open to the internet on SSH, RDP, databases, admin ports or everything, judged by the instances they reach (with deny rules of higher precedence taken into account); public buckets (critical when anyone can write), BigQuery datasets, Pub/Sub topics, KMS keys, secrets and Artifact Registry repositories anyone can use; Cloud SQL open to 0.0.0.0/0; GKE control planes anyone can reach; disk images shared with everyone; serial console access; functions and Cloud Run services anyone can call, and ones that run as an account that can take over the project |
+| Compute & GKE | Instances on the default service account with access to every API, internet-facing instances whose account can take over the project, project-wide SSH keys, OS Login off or without 2-Step Verification, Secure Boot off; GKE legacy ABAC, static credentials, pods that can use the node's credentials, nodes on the default service account, versions GKE no longer offers, the Kubernetes Dashboard, no network policy |
+| Secrets | Credentials in instance, template and project metadata and in Cloud Run and function environment variables, KMS keys and secrets that don't rotate, credentials stored in container images |
+| TLS & data | Load balancers that accept TLS 1.0 or 1.1, HTTP front ends that don't redirect, public web backends without Cloud Armor, Cloud SQL that accepts unencrypted connections, has no backups or flags that widen logins, Memorystore without AUTH or TLS, BigQuery datasets shared outside the entity |
+| DNS | Cloud DNS zones without DNSSEC or signed with RSASHA1, and records that point at a bucket or address the entity no longer has, or at another platform's resource it doesn't have |
+
+Compared with Prowler's Google Cloud checks, Keelson leaves out the ones that judge availability or a CIS benchmark's
+wording rather than exposure: log metric filters and alerts, Access Approval, VPC Service Controls, customer-managed
+encryption keys where Google's encryption is on, deletion protection, automatic restart, instance group autohealing,
+bucket versioning, lifecycle and logging, and PostgreSQL logging flags.
+
+### Google Workspace
+
+One organization, read as one of its super administrators through a service account with domain-wide delegation,
+limited to read-only scopes (Add accounts shows them, ready to paste into the Admin console). Settings come from
+Google's Cloud Identity Policy API and are judged for the whole organization and for every organizational unit or
+group that sets them differently, so an exception made for one team is a finding of its own.
+
+| Area | Examples |
+|---|---|
+| Identity & access | 2-Step Verification not enforced (or turned off for a unit), super administrators and other administrators without it (critical for super administrators), people without it per unit, super administrators who can sign in without a security key, fewer than two or more than four super administrators, administrator and other accounts nobody has used for 90 days, a weak password policy, less secure apps, self-service recovery for super administrators, long sessions, Advanced Protection unavailable |
+| Apps | Third-party apps that can reach any Google service, internal apps trusted wholesale, anyone installing Marketplace apps, and apps people gave access to their mail, Drive, calendars or the directory in the last 30 days |
+| Sharing | Drive files shareable with anyone outside without a warning, publishing to the web, shared drives open beyond their members, calendars shared outside with their details, Chat with any outside account, external spaces, files and incoming webhooks; groups reachable from outside, owners adding outside members, groups that already have them |
+| Email | Automatic forwarding outside the organization, outside SMTP servers, spoofing, attachment and link protections off or set to take no action, POP and IMAP, mail delegation |
+| Monitoring | Google's alerts for leaked passwords, suspicious sign-ins, government-backed attacks and new administrators turned off or sent to nobody |
+
+Across platforms: a Google Cloud administrator who signs in to Workspace without 2-Step Verification, or whose account
+is suspended or unused, and a Google Cloud role granted to a Workspace group with members outside the organization.
+
 ### GitHub
 
 Every organization a GitHub App you register is installed on, and every repository it can read. Keelson reads
@@ -196,14 +237,14 @@ With Syft, Grype and Grant installed, each repository's dependencies are read as
 
 ### Container images
 
-Images in Amazon ECR, Alibaba Cloud Container Registry (Enterprise Edition) and GitHub Container Registry, and the
+Images in Amazon ECR, Alibaba Cloud Container Registry (Enterprise Edition), Google Artifact Registry and GitHub Container Registry, and the
 images your workloads run from public registries such as Docker Hub, scanned with Aqua's
 [Trivy](https://github.com/aquasecurity/trivy), which the Docker image includes. A registry can hold
 thousands of images, so Keelson scans the ones that matter: every image a workload runs, images pulled in the
 last 30 days (something runs them that Keelson can't see, such as a Kubernetes cluster), and the newest image of
 each repository. Each image is followed from the repository that builds it (its own source label, the GitHub
 package's repository, or a workflow that pushes an image of its name) to the workloads that run it (ECS
-services, Elastic Container Instance groups, Function Compute functions built from an image) and to how the
+services, Elastic Container Instance groups, Function Compute functions built from an image, Cloud Run services) and to how the
 internet reaches them: an internet-facing load balancer with the hostnames that point at it, or a public address
 with an open port.
 
@@ -259,27 +300,33 @@ addresses, and not an address a cloud was seen to release, which belongs to some
 
 Checks that compare a company's accounts on different platforms in the same entity:
 
-- **Origins that skip Cloudflare.** A hostname proxied through Cloudflare whose AWS or Alibaba Cloud load balancer or instance also
+- **Origins that skip Cloudflare.** A hostname proxied through Cloudflare whose AWS or Alibaba Cloud load balancer or instance, or Compute Engine instance, also
   accepts web traffic from the whole internet, so an attacker who finds the origin skips your WAF, rate limits and
   bot rules. The same for a Vercel site behind Cloudflare whose *.vercel.app URLs are public.
 - **Dangling records.** A Cloudflare DNS record that points at a CloudFront distribution or S3 bucket that none of
   the entity's AWS accounts has, a Cloudflare, Route 53 or Alibaba Cloud DNS record that points at Vercel when no
   Vercel project serves it, a Cloudflare or Alibaba Cloud DNS record that points at GitHub Pages when no Pages site in
   the entity's GitHub organizations uses it, and records on one cloud's DNS (or Cloudflare's) that point at an OSS
-  bucket, load balancer or CloudFront distribution the entity's accounts on the other cloud no longer have.
+  bucket, load balancer or CloudFront distribution the entity's accounts on the other cloud no longer have. Cloud DNS
+  records are compared with all of these, and with GitLab Pages, and every DNS platform's records with the entity's
+  Cloud Storage buckets.
   Whoever claims the missing resource serves your hostname.
-- **Released addresses.** Keelson remembers the public addresses each AWS and Alibaba Cloud account holds. When one
-  disappears between scans (a deleted instance, a released Elastic IP or EIP) and a Cloudflare, Route 53 or Alibaba
-  Cloud DNS record still points at it, that record is reported: the cloud hands the address to another customer. An AWS address nobody in the entity ever
+- **Released addresses.** Keelson remembers the public addresses each AWS, Alibaba Cloud and Google Cloud account holds. When one
+  disappears between scans (a deleted instance, a released Elastic IP, EIP or static address) and a Cloudflare, Route 53, Alibaba
+  Cloud DNS or Cloud DNS record still points at it, that record is reported: the cloud hands the address to another customer. An AWS address nobody in the entity ever
   held is only noted, at low severity, since it is usually a vendor's server or an account that isn't connected.
 - **Who is inside the entity.** With several AWS or Alibaba Cloud accounts in an entity, a role one of them trusts
   from another is internal; a role, bucket policy or shared image that trusts an account outside the entity is reported.
+  On Google Cloud, a service account of another project in the entity is internal, and the domains of the entity's
+  Google Workspace decide which people and groups are.
+- **Who signs in to the cloud.** A Google Cloud administrator whose Workspace account has no 2-Step Verification, or
+  is suspended or unused, and a Google Cloud role granted to a Workspace group with members outside the organization.
 - **Where a finding is.** Any finding that names an address or a hostname shows where it is in the entity: the DNS
   record, the CNAME or load balancer it goes through, and the instance, load balancer, Vercel project or Pages site that
   holds or serves it, with a link to it. A Cloudflare Security Center report of an exposed RDP server, for example, says
   which instance holds the address and whether its security groups really let anyone reach port 3389, or that none of
   the entity's AWS and Alibaba Cloud accounts holds it, or that one released it.
-- **From a GitHub push to the cloud.** An AWS or Alibaba Cloud role that GitHub Actions can assume is compared with the entity's GitHub
+- **From a GitHub push to the cloud.** An AWS or Alibaba Cloud role, or a Google Cloud service account reached through workload identity federation, that GitHub Actions (or GitLab CI) can use is compared with the entity's GitHub
   organizations: a role that trusts an organization outside the entity is reported, and so is one that anyone who
   can push to the repository can assume, from any branch or from a default branch that takes changes without review.
 
@@ -314,7 +361,7 @@ finding has its own page with a history of each scan and triage change, to share
 - **Zones** (Cloudflare). A settings grid for every zone: TLS, HSTS, DNSSEC, WAF, rate limits, bots and more.
 - **Projects** (Vercel). Every project: who can open its previews and *.vercel.app URLs, fork protection, the firewall and its managed rules, how many secrets are Sensitive.
 - **Regions** (AWS). Every enabled region: what runs there, whether GuardDuty is on, and its open findings, plus each account's global resources.
-- **Resources** (Alibaba Cloud). Every instance, load balancer, bucket, database, function, cluster, security group, RAM user and role, in Alibaba Cloud's words: where it is, how the internet reaches it, and its open findings. Regions are a filter, named, and only the ones in use.
+- **Resources** (Alibaba Cloud, Google Cloud, Google Workspace). Every instance, load balancer, bucket, database, function, cluster, security group or firewall rule, user, role and service account, in the platform's words: where it is, how the internet reaches it, and its open findings. Regions are a filter, named, and only the ones in use; for Google Workspace, organizational units stand in for them, with every user, group and domain.
 - **Repositories** (GitHub, GitLab, Gitea). Every repository, filtered by language or visibility, with picked ones copied as `owner/repo` or downloaded: how its default branch is protected, secret scanning and push protection, open security alerts, what it depends on, its Pages site and its open findings. Each repository's page lists its projects (every part of a monorepo, with its ecosystems, lock file and base images), every package with where it's used, its known vulnerabilities and license, and downloads the SBOM as CycloneDX, SPDX or Syft JSON.
 - **Dependencies** (GitHub, GitLab, Gitea). Every package across your repositories' SBOMs, filtered by vulnerability status (exploited, has a fix, no fix yet, malicious), severity, package manager, repository, license risk, direct or not, runtime or development, and the triage of its findings, with each package's repositories and findings a click away. A Vulnerabilities tab lists each CVE with the packages it affects, and a Licenses tab is Grant's report: every license with its risk class. Filter by language as well as package manager. Tick packages, vulnerabilities or licenses (or every one that matches) to copy the repositories they affect as `owner/repo` or links, the IDs or the upgrades to make, or download them as CSV. Packages export as CSV.
 - **Images** (AWS, Alibaba Cloud, GitHub, GitLab). Every container image Keelson scanned, most exposed first: its registry, whether a workload runs it and whether the internet reaches that workload, its vulnerabilities, the operating system and runtime it is built on, the repository that builds it and its findings. A **Running** tab lists each workload with its images and how it is reached; **Vulnerabilities** works across every image (which images have this CVE, which of them face the internet, which a newer base image would fix); **Components** is the inventory: every package, runtime and operating system at each version, with where it is and whether it is vulnerable or unsupported. An image's own page shows the chain from repository to registry to workloads, what it is built on, the credentials stored in it, each vulnerability with where to fix it, and downloads its SBOM. Every list loads a page at a time. Tick rows to copy images, digests, repositories, workloads, hostnames, components or upgrades, or download them as CSV; a repository's page lists the images it builds.
@@ -590,7 +637,7 @@ workflow to track each finding to a fix across many accounts.
 skipped, and Cloudflare analytics queries adapt to what each zone's plan exposes.
 
 **Which platforms are next?** Keelson is built so each platform is a provider behind one interface
-(`src/providers`). Google Cloud and Google Workspace are the likely next ones.
+(`src/providers`). Microsoft Azure, Microsoft 365 and Okta are the likely next ones.
 
 **A finding is wrong. What do I do?** Mark it **False positive** in its triage panel so it stops counting,
 and please [report it](https://github.com/r4reetik/keelson/issues/new?template=false_positive.yml).
@@ -599,7 +646,9 @@ Wrong findings are the most useful bug reports we get.
 ## Roadmap
 
 Next, in the tracker you use today: alerts before accepted risks expire, comments on findings, ticketing
-integrations (Jira, Linear, GitHub Issues), saved views, and more platforms (Google Cloud, Google Workspace).
+integrations (Jira, Linear, GitHub Issues), saved views, and more platforms (Microsoft Azure, Microsoft 365, Okta).
+On Google Cloud, next: GKE workloads from the Kubernetes API, hierarchical firewall policies, Security Command Center
+findings, and following a hostname through a load balancer's URL map to the instances behind it.
 For compliance: more frameworks (SOC 2, CIS benchmarks).
 On Alibaba Cloud, more services next: ApsaraDB for Redis and MongoDB whitelists, WAF and Cloud Firewall, and
 Resource Directory for many accounts at once.

@@ -278,6 +278,8 @@ const PATH_SOURCES: Record<ProviderId, string> = {
   vercel: "deployment protection, secrets, the firewall and domains",
   aws: "IAM, security groups, buckets, databases and DNS",
   alibaba: "RAM, security groups, OSS buckets, databases and DNS",
+  gcp: "IAM, service accounts, firewall rules, buckets, workload identity and Cloud DNS",
+  googleworkspace: "2-Step Verification, administrators, sharing settings and groups",
   github: "organization settings, branch protection and code security alerts",
   gitlab: "group settings, protected branches, webhooks, deploy keys and tokens, and dependencies",
   gitea: "organization access, branch rules, webhooks and deploy keys",

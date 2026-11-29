@@ -3,7 +3,7 @@
 # Permissions
 
 Keelson only reads, on every provider. Each provider's section lists the data a scan reads and what grants it:
-a token permission on Cloudflare, a team role on Vercel, IAM actions on AWS, RAM actions on Alibaba Cloud, an App permission on GitHub, a token scope and a role on GitLab, a token scope on Gitea, and for Sonar, public sources and Shodan.
+a token permission on Cloudflare, a team role on Vercel, IAM actions on AWS, RAM actions on Alibaba Cloud, IAM permissions on Google Cloud, OAuth scopes on Google Workspace, an App permission on GitHub, a token scope and a role on GitLab, a token scope on Gitea, and for Sonar, public sources and Shodan.
 
 ## Cloudflare
 
@@ -52,7 +52,7 @@ skipped rather than passed. Add accounts tests a token against each source befor
 | mTLS certificates | Account · SSL and Certificates · Read | TLS-014 |
 | Load balancer pools | Account · Load Balancing: Monitors and Pools · Read | DNS-009 |
 | Zone settings | Zone · Zone Settings · Read | TLS-001, TLS-002, TLS-003, TLS-004, TLS-005, TLS-006, TLS-007, TLS-009, TLS-012, WAF-006, WAF-007, WAF-011, TRF-006 |
-| DNS records | Zone · DNS · Read | ZT-008, TLS-010, WAF-015, DNS-001, DNS-002, DNS-003, DNS-004, DNS-005, DNS-007, DNS-008, EML-001, EML-002, EML-003, EML-004, EML-005, EML-006, EML-007, EML-008, EML-009, EML-011, ATS-001, ATS-002, ATS-003, ATS-006, ATS-007, ATS-008, TRF-009, XP-001, XP-002, XP-004, XP-007, XP-008, XP-016, XP-017, XP-009, XP-028 |
+| DNS records | Zone · DNS · Read | ZT-008, TLS-010, WAF-015, DNS-001, DNS-002, DNS-003, DNS-004, DNS-005, DNS-007, DNS-008, EML-001, EML-002, EML-003, EML-004, EML-005, EML-006, EML-007, EML-008, EML-009, EML-011, ATS-001, ATS-002, ATS-003, ATS-006, ATS-007, ATS-008, TRF-009, XP-001, XP-002, XP-004, XP-007, XP-008, XP-016, XP-017, XP-035, XP-036, XP-009, XP-028 |
 | DNSSEC | Zone · DNS · Read | DNS-006 |
 | Edge certificates | Zone · SSL and Certificates · Read | TLS-008, TLS-010, TLS-015 |
 | Origin certificates | Zone · SSL and Certificates · Read | TLS-011, TLS-014, ATS-002 |
@@ -152,7 +152,7 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | API Gateway custom domain names (every enabled region) | `apigateway:GET` | Supporting data for other checks |
 | GuardDuty detectors (every enabled region) | `guardduty:ListDetectors`, `guardduty:GetDetector` | AMO-001 |
 | CloudFront distributions | `cloudfront:ListDistributions` | AED-001, AED-002, AED-003, AED-004, AED-007, AED-010, ADN-001 |
-| Route 53 hosted zones and records | `route53:ListHostedZones`, `route53:ListResourceRecordSets` | ADN-001, ADN-002, ADN-003, XP-005, XP-021, XP-034 |
+| Route 53 hosted zones and records | `route53:ListHostedZones`, `route53:ListResourceRecordSets` | ADN-001, ADN-002, ADN-003, XP-005, XP-021, XP-034, XP-038 |
 | AWS's published address ranges (ip-ranges.amazonaws.com) | None: a public file, read without the access key | ADN-003 |
 | IAM server certificates | `iam:ListServerCertificates` | AED-012 |
 | S3 bucket policies (reduced to the accounts they allow, never stored) | `s3:GetBucketPolicy` | AS3-004 |
@@ -252,7 +252,86 @@ Keelson's policy grows when a check needs a new read. A policy made from an earl
 | ActionTrail trails | `actiontrail:DescribeTrails` | LMO-001 |
 | Security Center agents | `yundun-sas:DescribeCloudCenterInstances` | LMO-003 |
 | CDN domains | `cdn:DescribeUserDomains` | LLB-003, LDN-001 |
-| Alibaba Cloud DNS domains and records | `alidns:DescribeDomains`, `alidns:DescribeDomainRecords` | LDN-001, LDN-002, XP-019, XP-020, XP-024, XP-033 |
+| Alibaba Cloud DNS domains and records | `alidns:DescribeDomains`, `alidns:DescribeDomainRecords` | LDN-001, LDN-002, XP-019, XP-020, XP-024, XP-033, XP-039 |
+
+## Google Cloud
+
+Keelson reads Google Cloud as a service account with a custom role that lists exactly the read permissions below (Add accounts shows
+the gcloud commands ready to paste). Create the role in your organization and grant it there, on a folder, or on one project: every
+project the service account can see becomes an account to add. Google's basic Viewer role isn't enough of a limit, since it reads data
+in some services, and most Google Cloud APIs only accept the full cloud-platform OAuth scope even to read, so the role is what keeps
+Keelson to configuration. Google bills each read to the service account's own project, so the APIs below must be enabled there.
+
+Keelson signs a short JWT with the service account's key (node:crypto) and trades it at Google's token endpoint for an access token
+that lasts an hour; that is one POST. Every other request is a GET, except the read methods Google only offers as POST
+(Resource Manager's and IAM's getIamPolicy), which the client sends by name and refuses anything else; `test/gcp.test.ts` fails on any
+other request. It never asks for an API key's or HMAC key's secret, a secret's value or an object in a bucket, keeps IAM policies as who
+holds which role, and scans metadata, start-up scripts and environment variables for credentials in memory, keeping only the key's name
+and the kind found. An API a project hasn't enabled reads as empty there, not as a gap.
+
+Pulling container images for Trivy needs `artifactregistry.repositories.downloadArtifacts`, the one permission that reads data. Trivy
+gets an access token Keelson asks for with read-only scopes only, valid for an hour, for one registry host, never the key.
+
+| Source | IAM permissions (API) | Checks that read it |
+|---|---|---|
+| The project, its folder and organization | resourcemanager.projects.get (cloudresourcemanager.googleapis.com) | Supporting data for other checks |
+| The project's IAM policy | resourcemanager.projects.getIamPolicy (cloudresourcemanager.googleapis.com) | GCI-001, GCI-002, GCI-003, GCI-007, GCI-008, GCI-010, GCI-011, GCI-020, XP-045, XP-046, XP-047, XP-048, GCC-002, GCC-004, GCW-003, XP-049, XP-050, XP-051 |
+| IAM policies of the project's folders and organization, which the project inherits (grant Keelson's role at the organization to read them) | resourcemanager.folders.get, resourcemanager.folders.getIamPolicy, resourcemanager.organizations.get, resourcemanager.organizations.getIamPolicy (cloudresourcemanager.googleapis.com) | GCI-001, GCI-007, GCI-010, GCI-011 |
+| APIs enabled in the project | serviceusage.services.list (serviceusage.googleapis.com) | GCI-016 |
+| Service accounts, their keys and who may act as them | iam.serviceAccounts.list, iam.serviceAccountKeys.list, iam.serviceAccounts.getIamPolicy (iam.googleapis.com) | GCI-002, GCI-004, GCI-005, GCI-006, GCI-008, GCI-020, XP-045, XP-046, XP-047, XP-048 |
+| Custom roles and their permissions | iam.roles.list, iam.roles.get (iam.googleapis.com) | GCI-009 |
+| Workload identity pools and their providers | iam.workloadIdentityPools.list, iam.workloadIdentityPoolProviders.list (iam.googleapis.com) | GCI-019, GCI-020, XP-045, XP-046, XP-047, XP-048 |
+| Organization policies in effect on the project | orgpolicy.policy.get (orgpolicy.googleapis.com) | GCI-012, GCI-013, GCS-003 |
+| Essential contacts for security notices | essentialcontacts.contacts.list (essentialcontacts.googleapis.com) | GCI-014 |
+| API keys and their restrictions (never the keys) | apikeys.keys.list (apikeys.googleapis.com) | GCI-015, GCI-016, GCI-017 |
+| When service account keys were last used (Policy Analyzer) | policyanalyzer.serviceAccountKeyLastAuthenticationActivities.query (policyanalyzer.googleapis.com) | GCI-006 |
+| Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) | compute.instances.list, compute.projects.get (compute.googleapis.com) | GCC-001, GCC-002, GCC-003, GCC-004, GCC-005, GCC-006, GCC-007, GCC-008, GCC-009, GCN-001, GCN-002, GCN-003, GCN-004, GCN-007, GCZ-004, XP-037 |
+| Instance templates (start-up scripts scanned for credentials, never stored) | compute.instanceTemplates.list (compute.googleapis.com) | GCC-001 |
+| VPC networks, subnetworks and firewall rules | compute.firewalls.list, compute.networks.list, compute.subnetworks.list (compute.googleapis.com) | GCN-001, GCN-002, GCN-003, GCN-004, GCN-005, GCN-006, GCN-007, XP-037 |
+| External and internal addresses | compute.addresses.list, compute.globalAddresses.list (compute.googleapis.com) | GCZ-004 |
+| Custom disk images and who they're shared with | compute.images.list, compute.images.getIamPolicy (compute.googleapis.com) | GCC-010 |
+| Load balancers: forwarding rules, proxies, SSL policies, backend services and Cloud Armor | compute.forwardingRules.list, compute.globalForwardingRules.list, compute.targetHttpsProxies.list, compute.targetHttpProxies.list, compute.targetSslProxies.list, compute.sslPolicies.list, compute.backendServices.list, compute.regionBackendServices.list, compute.securityPolicies.list, compute.urlMaps.list, compute.instanceGroups.list, compute.instanceGroups.get (compute.googleapis.com) | GCE-001, GCE-002, GCE-003 |
+| Cloud Storage buckets and their settings | storage.buckets.list (storage.googleapis.com) | GCS-001, GCS-002, GCS-003, GCZ-003 |
+| Cloud Storage buckets' IAM policies | storage.buckets.getIamPolicy (storage.googleapis.com) | GCS-001 |
+| Cloud Storage HMAC keys (never their secrets) | storage.hmacKeys.list (storage.googleapis.com) | GCI-018 |
+| Cloud SQL instances, authorized networks, TLS and flags | cloudsql.instances.list (sqladmin.googleapis.com) | GCD-001, GCD-002, GCD-003, GCD-004 |
+| Memorystore for Redis instances | redis.instances.list (redis.googleapis.com) | GCD-005, GCD-006 |
+| BigQuery datasets and who they're shared with (never their data) | bigquery.datasets.get (bigquery.googleapis.com) | GCD-007, GCD-008 |
+| Pub/Sub topics and their IAM policies | pubsub.topics.list, pubsub.topics.getIamPolicy (pubsub.googleapis.com) | GCD-009 |
+| Cloud KMS keys, rotation and IAM policies | cloudkms.locations.list, cloudkms.keyRings.list, cloudkms.cryptoKeys.list, cloudkms.cryptoKeys.getIamPolicy (cloudkms.googleapis.com) | GCK-001, GCK-002 |
+| Secret Manager secrets and their IAM policies (names and dates, never values) | secretmanager.secrets.list, secretmanager.secrets.getIamPolicy (secretmanager.googleapis.com) | GCK-003, GCK-004 |
+| GKE clusters and node pools | container.clusters.list (container.googleapis.com) | GCG-001, GCG-002, GCG-003, GCG-004, GCG-005, GCG-006, GCG-007, GCG-008, GCG-009, GCG-010, GCG-011 |
+| Cloud Run functions (environment variables scanned for credentials, never stored) | cloudfunctions.functions.list, cloudfunctions.functions.getIamPolicy (cloudfunctions.googleapis.com) | GCW-001, GCW-002, GCW-003, GCW-004, GCW-005 |
+| Cloud Run services (environment variables scanned for credentials, never stored) | run.services.list, run.services.getIamPolicy (run.googleapis.com) | GCW-001, GCW-002, GCW-003, GCW-005 |
+| Cloud DNS zones and records | dns.managedZones.list, dns.resourceRecordSets.list (dns.googleapis.com) | GCZ-001, GCZ-002, GCZ-003, GCZ-004, XP-040, XP-041, XP-042, XP-043, XP-044 |
+| Artifact Registry repositories and their Docker images | artifactregistry.locations.list, artifactregistry.repositories.list, artifactregistry.repositories.getIamPolicy, artifactregistry.dockerimages.list (artifactregistry.googleapis.com) | GCM-001, GCM-002, GCM-003, GCM-004, GCR-001 |
+| Pulling images from Artifact Registry, for Trivy to scan | artifactregistry.repositories.downloadArtifacts (optional; without it images are listed, not scanned) | GCM-001, GCM-002, GCM-003, GCM-004 |
+| Connecting to Artifact Registry from where Keelson runs, to pull images | A connection to each repository's host (<location>-docker.pkg.dev). A VPC Service Controls perimeter around Artifact Registry refuses others: add Keelson's address or identity to the perimeter's access level | GCM-001, GCM-002, GCM-003, GCM-004 |
+| Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | GCM-001, GCM-002, GCM-003, GCM-004 |
+| CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | GCM-001 |
+
+## Google Workspace
+
+Keelson reads Google Workspace as a service account with domain-wide delegation, acting as one of your super administrators with the
+read-only scopes below and nothing else. Create the service account (no Google Cloud role needed) and a key in any project, enable the
+Admin SDK API and the Cloud Identity API there, then in the Admin console under **Security → Access and data control → API controls →
+Domain-wide delegation** add its client ID with the scopes Add accounts shows. Enter a super administrator's email with the key: the
+Cloud Identity Policy API, which holds the security, Gmail, Drive, Calendar, Chat and Groups settings, answers only super administrators.
+
+Keelson asks Google for one token per scope, so a scope you didn't grant leaves only its sources unread. Every request is a GET (`test/googleworkspace.test.ts`
+fails on anything else); none of the scopes can change anything, read mail or files, or revoke anyone's tokens. Users keep their email,
+name, organizational unit and the facts the checks read; a group keeps how many members are outside the organization, never who.
+
+| Source | OAuth scope | Checks that read it |
+|---|---|---|
+| The organization and its primary domain | https://www.googleapis.com/auth/admin.directory.customer.readonly (domain-wide delegation) | Supporting data for other checks |
+| Verified domains and aliases | https://www.googleapis.com/auth/admin.directory.domain.readonly (domain-wide delegation) | Supporting data for other checks |
+| Organizational units | https://www.googleapis.com/auth/admin.directory.orgunit.readonly (domain-wide delegation) | Supporting data for other checks |
+| Users: administrators, 2-Step Verification, last sign-in and suspension | https://www.googleapis.com/auth/admin.directory.user.readonly (domain-wide delegation) | GWA-003, GWU-001, GWU-002, GWU-003, GWU-004, GWU-005, GWU-006 |
+| Admin roles and who holds them | https://www.googleapis.com/auth/admin.directory.rolemanagement.readonly (domain-wide delegation) | Supporting data for other checks |
+| Groups and how many of their members are outside the organization | https://www.googleapis.com/auth/admin.directory.group.readonly (domain-wide delegation) | GWG-005 |
+| Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) | https://www.googleapis.com/auth/cloud-identity.policies.readonly (domain-wide delegation) | GWA-001, GWA-002, GWA-003, GWA-004, GWA-005, GWA-006, GWA-007, GWA-008, GWA-009, GWA-010, GWG-001, GWG-002, GWG-003, GWG-004, GWG-006, GWM-001, GWM-002, GWM-003, GWM-004, GWM-005, GWM-006, GWM-007, GWM-008, GWF-001, GWF-002, GWF-003, GWF-004, GWF-005, GWF-006, GWF-007, GWC-001, GWC-002, GWC-003, GWC-004, GWC-005, GWC-006, GWC-007, GWO-001, GWR-001 |
+| Third-party apps people gave access to their data in the last 30 days (OAuth token audit log) | https://www.googleapis.com/auth/admin.reports.audit.readonly (domain-wide delegation) | GWO-002 |
 
 ## GitHub
 
@@ -370,7 +449,7 @@ runs, when installed, and aren't token scopes.
 ## Internet (Sonar)
 
 Sonar looks at each entity from outside. It isn't a platform with an API: Keelson adds one internet account per entity, and it
-starts from what the entity's other accounts know (their domains, DNS records and the addresses AWS and Alibaba Cloud hold), so it is scanned after them.
+starts from what the entity's other accounts know (their domains, DNS records and the addresses AWS, Alibaba Cloud and Google Cloud hold), so it is scanned after them.
 It sends nothing to the entity's own hosts. It sends the entity's domain names to crt.sh (certificate transparency logs) and to
 Shodan, and its public addresses to Shodan, and looks names up in public DNS over HTTPS.
 

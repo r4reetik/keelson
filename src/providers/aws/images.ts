@@ -108,7 +108,7 @@ export async function scanAwsImages(
   o.onProgress({ phase: "Reading image indexes" });
   await foldIndexes(client, inv);
   const own = workloadLinks(inv) ?? [];
-  const workloads = [...own, ...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? [])];
+  const workloads = [...own, ...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? []), ...(o.related.gcpWorkloads ?? [])];
   // One login per region, asked for only when an image there is scanned.
   const logins = new Map<string, () => Promise<RegistryLogin | null>>();
   const loginFor = (region: string) => {

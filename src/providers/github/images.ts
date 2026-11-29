@@ -91,7 +91,7 @@ export async function scanGithubImages(
 ): Promise<void> {
   o.onProgress({ phase: "Reading container packages" });
   const listed = await readPackages(client);
-  const workloads = [...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? [])];
+  const workloads = [...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? []), ...(o.related.gcpWorkloads ?? [])];
   const registry = listed?.images ?? [];
   // Images the entity runs from this organization's namespace that the package list doesn't show.
   const prefix = `${inv.login.toLowerCase()}/`;

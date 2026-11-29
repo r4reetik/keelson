@@ -5,7 +5,7 @@
 // Everything the UI and the server say about a provider comes from PROVIDER_INFO,
 // so no screen has to branch on a provider's name.
 
-export const PROVIDERS = ["cloudflare", "vercel", "aws", "alibaba", "github", "gitlab", "gitea", "internet"] as const;
+export const PROVIDERS = ["cloudflare", "vercel", "aws", "alibaba", "gcp", "googleworkspace", "github", "gitlab", "gitea", "internet"] as const;
 export type ProviderId = (typeof PROVIDERS)[number];
 
 /** One input of a provider's credential. Most providers have one; AWS and Alibaba Cloud have a key ID and a secret, a GitHub App its ID and private key. */
@@ -14,6 +14,8 @@ export interface CredentialField {
   /** Hidden while typing. A key ID is shown, a secret isn't. */
   secret: boolean;
   placeholder?: string;
+  /** A file people download and paste whole (a Google service account's JSON key): it can also be chosen from disk. */
+  file?: { accept: string };
   /** May be left empty: the provider then reads only what needs no credential. */
   optional?: boolean;
 }
@@ -26,6 +28,7 @@ export const PLATFORM_CATEGORIES = {
   cloud: { label: "Cloud", description: "Identities, networks, storage, databases and workloads" },
   edge: { label: "Edge and hosting", description: "DNS, CDN, WAF and where your sites are deployed" },
   code: { label: "Code", description: "Repositories, their settings, alerts and dependencies" },
+  workspace: { label: "Workplace", description: "Who works in the company, how they sign in, and what they share" },
   outside: { label: "From the internet", description: "What anyone can see of an entity from outside" },
 } as const;
 export type PlatformCategory = keyof typeof PLATFORM_CATEGORIES;
@@ -190,6 +193,70 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
     idHint: "An Alibaba Cloud account ID is 16 digits.",
     lowercaseIds: false,
   },
+  gcp: {
+    id: "gcp",
+    category: "cloud",
+    keywords: [
+      "google",
+      "google cloud platform",
+      "gcp",
+      "iam",
+      "gcs",
+      "cloud storage",
+      "compute engine",
+      "gke",
+      "cloud run",
+      "cloud sql",
+      "bigquery",
+      "cloud dns",
+    ],
+    label: "Google Cloud",
+    account: "project",
+    accounts: "projects",
+    resource: "region",
+    blurb: "IAM, service accounts, Cloud Storage, firewalls, Compute Engine, Cloud SQL, GKE, Cloud Run and Cloud DNS",
+    covers: "IAM and service accounts, Cloud Storage, firewall rules, Compute Engine, Cloud SQL, GKE, Cloud Run, functions, KMS and Cloud DNS",
+    credential: "service account key",
+    fields: [{ label: "Service account key (JSON)", secret: true, placeholder: '{"type": "service_account", …}', file: { accept: ".json,application/json" } }],
+    dashboard: "console",
+    // A service account given Keelson's custom role can only read configuration.
+    readOnlyCredential: true,
+    apiHost: "*.googleapis.com",
+    checkHost: "oauth2.googleapis.com",
+    sites: ["cloud.google.com", "console.cloud.google.com"],
+    noAccounts:
+      "The service account can see no project. Grant it Keelson's role on the projects to scan, or on their folder or organization, and enable the Cloud Resource Manager API in its own project.",
+    needsToRead: "gets the permissions, and its project has the API enabled",
+    idHint: "A Google Cloud project ID in Keelson is gcp_ followed by the project's number.",
+    lowercaseIds: false,
+  },
+  googleworkspace: {
+    id: "googleworkspace",
+    category: "workspace",
+    keywords: ["google", "gsuite", "g suite", "gmail", "drive", "admin console", "2-step verification", "2sv", "mfa", "cloud identity", "directory"],
+    label: "Google Workspace",
+    account: "organization",
+    accounts: "organizations",
+    resource: "organizational unit",
+    blurb: "Sign-in and 2-Step Verification, administrators, Gmail, Drive sharing, groups and third-party apps",
+    covers: "how people sign in, 2-Step Verification, administrators, Gmail, Drive and Calendar sharing, Chat, groups and third-party apps",
+    credential: "service account key with domain-wide delegation",
+    fields: [
+      { label: "Super administrator's email", secret: false, placeholder: "admin@example.com" },
+      { label: "Service account key (JSON)", secret: true, placeholder: '{"type": "service_account", …}', file: { accept: ".json,application/json" } },
+    ],
+    dashboard: "Admin console",
+    // Domain-wide delegation is granted read-only scopes, so the token Keelson asks for can only read.
+    readOnlyCredential: true,
+    apiHost: "admin.googleapis.com and cloudidentity.googleapis.com",
+    checkHost: "oauth2.googleapis.com",
+    sites: ["admin.google.com", "support.google.com", "workspace.google.com"],
+    noAccounts:
+      "Google refused to act as that administrator. Check that the service account's client ID is listed under domain-wide delegation in the Admin console with Keelson's scopes, and that the email is a super administrator's.",
+    needsToRead: "is granted the scope under domain-wide delegation, and acts as a super administrator",
+    idHint: "A Google Workspace ID in Keelson is gws_ followed by the customer ID (C…).",
+    lowercaseIds: false,
+  },
   github: {
     id: "github",
     category: "code",
@@ -301,13 +368,18 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
 
 export const isProvider = (v: unknown): v is ProviderId => typeof v === "string" && (PROVIDERS as readonly string[]).includes(v);
 
-/** Account IDs as each provider issues them: Cloudflare's are 32 hex characters, Vercel's are team or user IDs, AWS's are 12 digits, Alibaba Cloud's 16, GitHub's are gh_ and the organization's number, GitLab's are gl_, its instance and the group's number, Gitea's are gt_, its instance and the organization's number, and the internet's are ext_ and the entity's number. */
+/** Account IDs as each provider issues them: Cloudflare's are 32 hex characters, Vercel's are team or user IDs, AWS's are 12 digits, Alibaba Cloud's 16, Google Cloud's are gcp_ and the project's number, Google Workspace's gws_ and the customer ID, GitHub's are gh_ and the organization's number, GitLab's are gl_, its instance and the group's number, Gitea's are gt_, its instance and the organization's number, and the internet's are ext_ and the entity's number. */
 export const ACCOUNT_ID_PATTERN: Record<ProviderId, RegExp> = {
   cloudflare: /^[0-9a-f]{32}$/,
   vercel: /^(team_)?[A-Za-z0-9]{8,40}$/,
   aws: /^\d{12}$/,
   // The account's UID (the main account's ID), as GetCallerIdentity and the console show it.
   alibaba: /^\d{16}$/,
+  // Project numbers are plain numbers, which would pass for AWS's; the prefix keeps them apart. Project IDs can't be
+  // used: legacy ones carry a domain and a colon.
+  gcp: /^gcp_\d{6,20}$/,
+  // The Workspace customer ID, which every Admin console and API names the organization by.
+  googleworkspace: /^gws_C[0-9A-Za-z]{5,16}$/,
   // GitHub's organization IDs are plain numbers, which would pass for AWS's; the prefix keeps them apart.
   github: /^gh_\d{1,20}$/,
   // Group numbers are only unique within an instance, so the ID also says which instance (a hash of its address).
@@ -323,7 +395,7 @@ export const accountIdForEntity = (entityId: number) => `ext_${entityId}`;
 export const entityOfAccountId = (id: string): number | null => (/^ext_(\d{1,9})$/.test(id) ? Number(id.slice(4)) : null);
 
 /** The provider an account ID can belong to, judged by its shape. The strictest shapes are tried first: 12 digits would also pass as a Vercel user ID. */
-const BY_STRICTEST_ID: ProviderId[] = ["cloudflare", "aws", "alibaba", "github", "gitlab", "gitea", "internet", "vercel"];
+const BY_STRICTEST_ID: ProviderId[] = ["cloudflare", "aws", "alibaba", "gcp", "googleworkspace", "github", "gitlab", "gitea", "internet", "vercel"];
 export const providerForId = (id: string): ProviderId | null => BY_STRICTEST_ID.find((p) => ACCOUNT_ID_PATTERN[p].test(id)) ?? null;
 
 /** Providers that are platforms with accounts of their own, not the per-entity view from outside (Sonar). */

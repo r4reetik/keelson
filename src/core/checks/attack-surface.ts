@@ -160,37 +160,42 @@ function originsOf(list: AwsOrigin[] | null | undefined): { byElb: Map<string, A
 const groupList = (o: AwsOrigin) => o.groups.map((g) => `${g.name} (${g.id})`).join(", ");
 
 /** The clouds whose origins ATS-001 can judge by their security groups, and the check on each that reports the same group. */
-const CLOUDS = { aws: { label: "AWS", xp: "XP-006" }, alibaba: { label: "Alibaba Cloud", xp: "XP-018" } } as const;
+const CLOUDS = {
+  aws: { label: "AWS", xp: "XP-006", rule: "security group" },
+  alibaba: { label: "Alibaba Cloud", xp: "XP-018", rule: "security group" },
+  gcp: { label: "Google Cloud", xp: "XP-037", rule: "firewall rule" },
+} as const;
 
 /** What a cloud origin's security groups change about an exposed address: how bad it is, and what to say. */
 function cloudVerdict(o: AwsOrigin, lock: string | null, cloud: keyof typeof CLOUDS): { severity: Severity; detail: string; steps: EvidenceStep[] } {
-  const { label, xp } = CLOUDS[cloud];
+  const { label, xp, rule } = CLOUDS[cloud];
+  const Rule = `${rule[0].toUpperCase()}${rule.slice(1)}`;
   const where = `${o.resource} in ${o.region}`;
   if (o.web === "open")
     return {
       severity: lock ? "high" : "critical",
-      detail: ` Its ${label} security group ${o.groups.map((g) => g.name).join(", ")} lets anyone connect on ports 80 or 443, so the address can be attacked directly.`,
+      detail: ` Its ${label} ${rule} ${o.groups.map((g) => g.name).join(", ")} lets anyone connect on ports 80 or 443, so the address can be attacked directly.`,
       steps: [
         { label: `${label} origin`, value: where },
-        { label: "Security group", value: `${groupList(o)} allows ports 80 or 443 from 0.0.0.0/0 or ::/0` },
-        { label: "Also reported", value: `${xp} on the entity's ${label} account, for the same security group` },
+        { label: Rule, value: `${groupList(o)} allows ports 80 or 443 from 0.0.0.0/0 or ::/0` },
+        { label: "Also reported", value: `${xp} on the entity's ${label} account, for the same ${rule}` },
       ],
     };
   if (o.web === "cloudflare")
     return {
       severity: "low",
-      detail: ` Its ${label} security groups (${o.groups.map((g) => g.name).join(", ")}) admit only Cloudflare's address ranges on ports 80 and 443, so the address can't be reached directly. Another Cloudflare account could still send traffic to it${lock ? "" : "; Authenticated Origin Pulls closes that"}.`,
+      detail: ` Its ${label} ${rule}s (${o.groups.map((g) => g.name).join(", ")}) admit only Cloudflare's address ranges on ports 80 and 443, so the address can't be reached directly. Another Cloudflare account could still send traffic to it${lock ? "" : "; Authenticated Origin Pulls closes that"}.`,
       steps: [
         { label: `${label} origin`, value: where },
-        { label: "Security group", value: `${groupList(o)} admit ports 80 and 443 only from Cloudflare's ranges` },
+        { label: Rule, value: `${groupList(o)} admit ports 80 and 443 only from Cloudflare's ranges` },
       ],
     };
   return {
     severity: "medium",
-    detail: ` Its ${label} security groups (${o.groups.map((g) => g.name).join(", ")}) don't admit everyone on ports 80 and 443, but they do admit public ranges outside Cloudflare's.`,
+    detail: ` Its ${label} ${rule}s (${o.groups.map((g) => g.name).join(", ")}) don't admit everyone on ports 80 and 443, but they do admit public ranges outside Cloudflare's.`,
     steps: [
       { label: `${label} origin`, value: where },
-      { label: "Security group", value: `${groupList(o)} admit ports 80 and 443 from public ranges that aren't Cloudflare's` },
+      { label: Rule, value: `${groupList(o)} admit ports 80 and 443 from public ranges that aren't Cloudflare's` },
     ],
   };
 }
@@ -290,6 +295,7 @@ export default defineChecks(
     const acc = accessHosts(inv);
     const aws = originsOf(opts.related?.awsOrigins);
     const alibaba = originsOf(opts.related?.alibabaOrigins);
+    const google = originsOf(opts.related?.gcpOrigins);
 
     // ---- ATS-001 / ATS-002: origin exposure and origin lock
     const dnsOnlyByIp = new Map<string, string[]>(),
@@ -349,7 +355,15 @@ export default defineChecks(
             : r.type === "CNAME"
               ? undefined
               : alibaba.byIp.get(r.content);
-        const verdict = awsOrigin ? cloudVerdict(awsOrigin, lock, "aws") : aliOrigin ? cloudVerdict(aliOrigin, lock, "alibaba") : null;
+        // A Compute Engine instance is matched by its address; its firewall rules play the part of a security group.
+        const gcpOrigin = google && r.type !== "CNAME" ? google.byIp.get(r.content) : undefined;
+        const verdict = awsOrigin
+          ? cloudVerdict(awsOrigin, lock, "aws")
+          : aliOrigin
+            ? cloudVerdict(aliOrigin, lock, "alibaba")
+            : gcpOrigin
+              ? cloudVerdict(gcpOrigin, lock, "gcp")
+              : null;
         report("ATS-001", {
           zone: z.name,
           resource: name,

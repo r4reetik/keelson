@@ -244,6 +244,11 @@ export function resources(scans: AccountScan[]): ResourcesView | null {
     regions: views.flatMap(({ account, scan }) => tag(scan.snap.resources!.regions, account)),
     emptyRegions: views.reduce((n, { scan }) => n + scan.snap.resources!.emptyRegions, 0),
     skippedRegions: [...new Set(views.flatMap(({ scan }) => scan.snap.resources!.skippedRegions))].sort(),
+    // Regions, or organizational units: named once when every view agrees, else by the word that covers both.
+    ...(() => {
+      const places = new Set(views.map(({ scan }) => scan.snap.resources!.place ?? "region"));
+      return places.size === 1 && places.has("region") ? {} : { place: places.size === 1 ? [...places][0] : "location" };
+    })(),
   };
 }
 

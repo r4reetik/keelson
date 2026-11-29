@@ -82,16 +82,16 @@ A framework is a file in `src/compliance/` listing its controls in the standard'
 
 ### A check for another provider
 
-The same steps, in the provider's folder (`src/providers/vercel/`, `src/providers/aws/`, `src/providers/alibaba/`, `src/providers/github/`): a module in `checks/` written with that folder's
+The same steps, in the provider's folder (`src/providers/vercel/`, `src/providers/aws/`, `src/providers/alibaba/`, `src/providers/gcp/`, `src/providers/googleworkspace/`, `src/providers/github/`): a module in `checks/` written with that folder's
 `defineChecks`, a `docs` link to the provider's own documentation, `requires` from `sources.ts`, the read in `inventory.ts` (GET only,
 values dropped), a mock route in `dev/mock/<id>.ts`, and a failing case in `test/<id>-cases.ts`, which `test/<id>-checks.test.ts` checks
-the same way. An AWS or Alibaba Cloud finding's `zone` is its region, or "Global" for IAM or RAM, object storage settings, the CDN and DNS; a per-region setting is
+the same way. An AWS, Alibaba Cloud or Google Cloud finding's `zone` is its region, or "Global" for IAM or RAM, object storage settings, firewall rules, the CDN and DNS; a Google Workspace finding's is the organizational unit it applies to; a per-region setting is
 only judged where something runs. A GitHub finding's `zone` is its repository, or none for a setting of the whole organization. Checks that compare providers in an entity get an
 `XP-` ID and read `related` (see [docs/architecture.md](docs/architecture.md#checks-that-span-providers)).
 
 ## Adding a provider
 
-Google Cloud, Google Workspace and others fit the same shape as Vercel, AWS, Alibaba Cloud, GitHub, GitLab and Gitea:
+Microsoft Azure, Microsoft 365, Okta and others fit the same shape as Vercel, AWS, Alibaba Cloud, Google Cloud, Google Workspace, GitHub, GitLab and Gitea:
 
 1. Add it to `src/shared/providers.ts`: its ID, and a `PROVIDER_INFO` entry with its label, its words for an account, a resource and a credential, the credential's fields, its API host (and one host of it that always exists, `checkHost`, which the Networks page asks to test a network) and the shape of its account IDs. The UI and the server word everything from that entry, so nothing else should compare a provider's name. Add its mark to `PROVIDER_GLYPH` (`web/src/components/ui.tsx`): the provider's monochrome logo as one 24×24 SVG path, such as the one Simple Icons publishes.
 2. Create `src/providers/<id>/` with a read-only client (GET or the provider's read-only equivalent, recording coverage, and sending with `request()` from `src/core/net.ts` rather than `fetch`, so a network chosen for the platform applies), a sources registry, an inventory, check modules written with `checksFor<YourContext, YourSourceKey>()`, a catalog and an engine that ends in `summarize` from `src/core/engine.ts`.

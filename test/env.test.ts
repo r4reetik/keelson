@@ -120,6 +120,19 @@ describe("the image, the only way Keelson ships", () => {
   });
 });
 
+test("no file holds a key GitHub's push protection would take for a real one", () => {
+  // Stripe keys carry no checksum, so a fictional one written out in a mock is refused at push; mocks join theirs from parts.
+  let files: string[] = [];
+  try {
+    files = execFileSync("git", ["grep", "-I", "-l", "-E", "[sr]k_(live|test)_[A-Za-z0-9]{16,}"], { cwd: new URL("..", import.meta.url), encoding: "utf8" })
+      .split("\n")
+      .filter(Boolean);
+  } catch (e) {
+    if ((e as { status?: number }).status !== 1) throw e; // 1: nothing found
+  }
+  assert.deepEqual(files, []);
+});
+
 test("the former name is gone, except where history keeps it", () => {
   // Released changelog sections must match what each release shipped, and a shipped migration can't change.
   const name = ["edge", "watch"].join("");

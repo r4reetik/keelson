@@ -16,6 +16,7 @@ import dns from "./dns.ts";
 import monitoring from "./monitoring.ts";
 import cloudflareLinks from "./cloudflare-links.ts";
 import gitlabLinks from "./gitlab-links.ts";
+import gcpLinks from "./gcp-links.ts";
 import type { CheckModule } from "../../../core/checks/define.ts";
 
 export const ALIBABA_MODULES = [
@@ -33,6 +34,7 @@ export const ALIBABA_MODULES = [
   monitoring,
   cloudflareLinks,
   gitlabLinks,
+  gcpLinks,
 ] as const;
 
 type IdsOf<M> = M extends CheckModule<infer Id, infer _C, infer _S> ? Id : never;
