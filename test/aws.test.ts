@@ -411,7 +411,12 @@ describe("AWS scan against the mocked API", () => {
       const v = await json("/api/accounts/verify", "POST", { provider: "aws", token: MOCK_AWS_TOKEN, accountIds: [MOCK_AWS_ACCOUNT] });
       assert.equal(v.token.valid, true);
       assert.deepEqual(v.accounts, [{ id: MOCK_AWS_ACCOUNT, name: "mock-aws", added: false, entityId: null }]);
-      assert.ok(v.probes[MOCK_AWS_ACCOUNT].length > 10 && v.probes[MOCK_AWS_ACCOUNT].every((p: { ok: boolean }) => p.ok));
+      assert.ok(v.probes[MOCK_AWS_ACCOUNT].length > 10);
+      // The mock refuses parameters the real APIs refuse (MQ's page size), so a malformed probe fails here, not as "No access".
+      const failing = v.probes[MOCK_AWS_ACCOUNT]
+        .filter((p: { ok: boolean }) => !p.ok)
+        .map((p: { source: string; message: string }) => `${p.source}: ${p.message}`);
+      assert.deepEqual(failing, []);
 
       for (const bad of ["not-a-key", `${MOCK_AWS_KEY_ID}`, "ASIAMOCKMOCKMOCK0001:mockSecretMockSecretMockSecretMockSecret0"]) {
         const r = await json("/api/accounts/verify", "POST", { provider: "aws", token: bad });

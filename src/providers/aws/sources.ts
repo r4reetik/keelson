@@ -308,7 +308,8 @@ const DEFS = {
   mq: {
     label: "Amazon MQ brokers",
     permission: "mq:ListBrokers, mq:DescribeBroker",
-    probe: (c) => c.json("mq", HOME_REGION, "/v1/brokers", { maxResults: "1" }),
+    // MQ refuses a page size below 5 as a malformed request, which would read as no access.
+    probe: (c) => c.json("mq", HOME_REGION, "/v1/brokers", { maxResults: "5" }),
     regional: true,
   },
   msk: {

@@ -1123,6 +1123,10 @@ export function installMockAws(o: MockOptions = {}): () => void {
       if (answer instanceof Response) return answer;
       return json(answer);
     }
+    // Amazon MQ refuses a page size outside 5 to 100 (ListBrokers in its API reference), as a malformed request.
+    const mqPage = service === "mq" ? url.searchParams.get("maxResults") : null;
+    if (mqPage !== null && !(Number(mqPage) >= 5 && Number(mqPage) <= 100))
+      return json({ __type: "BadRequestException", message: "maxResults must be an integer from 5 to 100" }, 400);
     const rest = restJson(service, url.pathname, region);
     if (rest !== undefined) return rest === null ? json({ message: "Not found" }, 404) : json(rest);
     if (service === "elasticache" || service === "redshift" || service === "sns") {

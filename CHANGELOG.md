@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Add accounts no longer says an AWS credential can't read Amazon MQ brokers when it can.** Keelson's check of what the credential can read asked Amazon MQ for one broker, a page size MQ refuses (it takes 5 to 100), and the refusal showed as "No access" even with SecurityAudit attached. Scans weren't affected.
+
 ## 0.19.0
 
 - **AWS without access keys.** In Add accounts, choose how Keelson signs in to AWS: an access key as before, **this machine's role** when Keelson runs on AWS (an ECS task role, EKS Pod Identity or an EKS service account role, or an EC2 instance profile; nothing to paste or rotate), a **certificate** through IAM Roles Anywhere, or an **OIDC token** from Kubernetes, Google Cloud or Azure. Any of them can then **assume a role in each account**, typed in or listed from your AWS organization, so one Keelson scans every account without a key in each. Add accounts shows the role's trust policy and a CloudFormation template to deploy as a stack or a StackSet. The role trusts Keelson only with the entity's own external ID, which Keelson makes, so a role set up for one entity can't be reached from another; every session is limited to SecurityAudit and the ECR pull actions, whatever else the role allows; and a role that lets Keelson in without the external ID isn't added. Sessions last an hour and are renewed as they run out, so long image scans keep going. Only users who aren't limited to some entities can scan the account of the machine Keelson runs on. Running Keelson on EC2 in Docker needs the instance's metadata hop limit set to 2 (docs/deployment.md, "On AWS, with its role").
