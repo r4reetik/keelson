@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.19.2
+
 - **Add accounts no longer says a Cloudflare token can't read account API tokens or R2 when it can.** Keelson's check of what the token can read asked for one account token per page, which Cloudflare refuses (it takes 5 to 50), and took an account that hasn't turned R2 on as a token without R2 access. Both showed as "No access", even with the "Read all resources" template. An account without R2 now reads as having no buckets, as scans already did.
 
 ## 0.19.1
