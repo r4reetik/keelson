@@ -39,6 +39,8 @@ interface Session {
   account: string;
   arn: string;
   token: string;
+  /** The session's secret key, so a presigned request (EKS's token) can be checked for real. */
+  secret?: string;
 }
 const sessions = new Map<string, Session>();
 let next = 0;
@@ -48,9 +50,13 @@ function issue(account: string, arn: string): { key: string; secret: string; tok
   next++;
   const key = `ASIAMOCK${String(next).padStart(12, "0")}`;
   const token = `mock-session-token-${next}`;
-  sessions.set(key, { account, arn, token });
-  return { key, secret: `mockSessionSecretMockSessionSecret${String(next).padStart(6, "0")}`, token, expiration: ago(60) };
+  const secret = `mockSessionSecretMockSessionSecret${String(next).padStart(6, "0")}`;
+  sessions.set(key, { account, arn, token, secret });
+  return { key, secret, token, expiration: ago(60) };
 }
+
+/** A session the mock handed out, by its key ID: who it is, its secret and its token. */
+export const sessionOf = (key: string): Session | null => sessions.get(key) ?? null;
 
 /** The caller of a signed request, or null when its credential isn't one the mock knows (or its session token doesn't match). */
 export function callerOf(auth: string, sessionToken: string | null, mainKey: string): Session | null {

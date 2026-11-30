@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installMockAlibaba, MOCK_ALIBABA_ACCOUNT, MOCK_ALIBABA_POD_SECRET, MOCK_ALIBABA_REGISTRY_PASSWORD, MOCK_ALIBABA_TOKEN } from "../dev/mock/alibaba.ts";
 import { installMockAws, MOCK_AWS_ACCOUNT, MOCK_AWS_REGISTRY_PASSWORD, MOCK_AWS_TOKEN, mockAws } from "../dev/mock/aws.ts";
+import { mockKube } from "../dev/mock/kubernetes.ts";
 import { installMockCloudflare } from "../dev/mock/cloudflare.ts";
 import { installMockGithub, MOCK_GITHUB_ACCOUNT } from "../dev/mock/github.ts";
 import { seedAccount, seedAlibaba, seedAws, seedGithub } from "../dev/mock/accounts.ts";
@@ -952,6 +953,8 @@ describe("image scans against the mocked platforms", () => {
   let restore: () => void = () => {};
   const pulls: { ref: string; login: string | null; platform: string | null }[] = [];
   const install = (o: MockTrivyOptions = {}) => {
+    // The mock EKS cluster's workloads run images of their own (test/eks.test.ts follows them): left out, so the counts here stay about these.
+    mockKube.workloads = false;
     const onImage: MockTrivyOptions["onImage"] = (ref, login, platform) =>
       pulls.push({ ref, login: login ? `${login.username}:${login.password}` : null, platform });
     const mocks = [
@@ -960,7 +963,10 @@ describe("image scans against the mocked platforms", () => {
       installMockAlibaba({ trivy: { ...o, onImage } }),
       installMockGithub({ trivy: { ...o, onImage } }),
     ];
-    restore = () => mocks.reverse().forEach((r) => r());
+    restore = () => {
+      mocks.reverse().forEach((r) => r());
+      mockKube.workloads = true;
+    };
   };
   /** The mock entity: Cloudflare DNS, an AWS account, an Alibaba Cloud account and a GitHub organization. */
   const entity = async (only?: "aws") => {

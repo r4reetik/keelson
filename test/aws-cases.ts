@@ -6,7 +6,20 @@ import type { AwsCheckId } from "../src/providers/aws/checks/index.ts";
 import type { EngineOptions } from "../src/core/types.ts";
 import { toPrefixes } from "../src/core/aws-ranges.ts";
 import { imageCase } from "./helpers/images.ts";
-import type { AwsBucket, AwsDistribution, AwsInventory, AwsRegion, AwsRole, AwsSecurityGroup, AwsUser, PublicAccessBlock } from "../src/providers/aws/types.ts";
+import type {
+  AwsBucket,
+  AwsDistribution,
+  AwsInventory,
+  AwsKubernetes,
+  AwsRegion,
+  AwsRole,
+  AwsSecurityGroup,
+  AwsUser,
+  KubeBinding,
+  KubeInside,
+  KubeWorkload,
+  PublicAccessBlock,
+} from "../src/providers/aws/types.ts";
 
 export const NOW = Date.parse("2026-06-01T00:00:00Z");
 const days = (n: number) => NOW + n * 86_400_000;
@@ -32,12 +45,100 @@ const bucket = (extra: Partial<AwsBucket> = {}): AwsBucket => ({
   ...extra,
 });
 
+/** A workload of the fixture's EKS cluster, behind an Ingress on the internet-facing load balancer. */
+export const workload = (extra: Partial<KubeWorkload> = {}): KubeWorkload => ({
+  kind: "Deployment",
+  namespace: "shop",
+  name: "web",
+  running: 2,
+  serviceAccount: "web",
+  automountToken: true,
+  labels: { app: "web" },
+  containers: [{ name: "web", image: `111122223333.dkr.ecr.${R}.amazonaws.com/app:1` }],
+  hostAccess: [],
+  hostAccessReadOnly: false,
+  hostPorts: [],
+  hostNetwork: false,
+  secret: null,
+  ...extra,
+});
+
+export const binding = (extra: Partial<KubeBinding> = {}): KubeBinding => ({
+  kind: "RoleBinding",
+  namespace: "shop",
+  name: "web",
+  role: "Role/web",
+  subjects: [{ kind: "ServiceAccount", name: "web", namespace: "shop" }],
+  powers: { admin: false, takeover: [], secrets: false, any: true },
+  ...extra,
+});
+
+export const inside = (extra: Partial<KubeInside> = {}): KubeInside => ({
+  workloads: [workload()],
+  services: [
+    {
+      namespace: "shop",
+      name: "web",
+      type: "ClusterIP",
+      selector: { app: "web" },
+      ports: [{ port: 80, protocol: "TCP" }],
+      hostnames: [],
+      sourceRanges: [],
+      scheme: null,
+    },
+  ],
+  ingresses: [{ namespace: "shop", name: "web", services: ["web"], hostnames: [LB_DNS], scheme: null }],
+  serviceAccounts: [{ namespace: "shop", name: "web", roleArn: "arn:aws:iam::111122223333:role/app" }],
+  bindings: [binding()],
+  awsAuth: [],
+  forbidden: [],
+  truncated: [],
+  ...extra,
+});
+
+export const cluster = (extra: Partial<AwsKubernetes> = {}): AwsKubernetes => ({
+  name: "prod",
+  version: "1.33",
+  publicEndpoint: true,
+  openToAll: false,
+  secretsEncrypted: true,
+  auditLogs: true,
+  versionStatus: "STANDARD_SUPPORT",
+  authenticationMode: "API",
+  accessEntries: [
+    {
+      principalArn: "arn:aws:iam::111122223333:role/platform-admins",
+      type: "STANDARD",
+      groups: [],
+      policies: [{ arn: "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy", cluster: true }],
+    },
+  ],
+  podIdentities: [],
+  inside: inside(),
+  insideError: null,
+  ...extra,
+});
+const withCluster = (extra: Partial<AwsKubernetes>) => awsInventory({ regions: [region({ kubernetes: [cluster(extra)] })] });
+const withInside = (extra: Partial<KubeInside>) => withCluster({ inside: inside(extra) });
+
 export function region(extra: Partial<AwsRegion> = {}): AwsRegion {
   return {
     name: R,
     securityGroups: [sg("sg-web", openTo("tcp", 443)), sg("sg-db")],
     instances: [
-      { id: "i-1", name: "web", running: true, publicIp: IP, vpcId: VPC, securityGroups: ["sg-web"], imdsV2: true, profile: "web", userDataSecret: null },
+      {
+        id: "i-1",
+        name: "web",
+        running: true,
+        publicIp: IP,
+        vpcId: VPC,
+        securityGroups: ["sg-web"],
+        imdsV2: true,
+        profile: "web",
+        userDataSecret: null,
+        hopLimit: 1,
+        cluster: "prod",
+      },
     ],
     interfaces: [
       { id: "eni-1", publicIp: IP, securityGroups: ["sg-web"], kind: "instance", owner: "i-1" },
@@ -90,9 +191,7 @@ export function region(extra: Partial<AwsRegion> = {}): AwsRegion {
     secrets: [{ name: "db-password", createdAt: days(-400), changedAt: days(-30), accessedAt: days(-1), rotation: true, publicPolicy: false }],
     repositories: [{ name: "app", scanned: true, immutableTags: true, publicPolicy: false }],
     taskDefinitions: [{ name: "app:3", services: ["app"], privileged: [], hostNamespaces: [], secret: null }],
-    kubernetes: [
-      { name: "prod", version: "1.33", publicEndpoint: true, openToAll: false, secretsEncrypted: true, auditLogs: true, versionStatus: "STANDARD_SUPPORT" },
-    ],
+    kubernetes: [cluster()],
     tables: [{ name: "orders", pitr: true }],
     userPools: [{ id: "pool-1", name: "customers", mfa: "OPTIONAL" }],
     identityPools: [{ id: "idp-1", name: "app", guest: false, guestRole: null }],
@@ -291,6 +390,82 @@ export const AWS_CASES: Record<AwsCheckId, () => AwsInventory> = {
   "AEC-013": () => withRegion({ functions: [{ ...region().functions![0], publicPolicy: true }] }),
   "AEC-014": () => withRegion({ functions: [{ ...region().functions![0], envSecret: { where: "STRIPE_KEY", kind: "a Stripe secret key", likely: false } }] }),
   "AEC-015": () => withRegion({ notebooks: [{ name: "research", internet: true }] }),
+
+  "AEK-001": () =>
+    withInside({
+      bindings: [
+        binding({
+          kind: "ClusterRoleBinding",
+          namespace: null,
+          name: "everyone-view",
+          role: "ClusterRole/view",
+          subjects: [{ kind: "Group", name: "system:authenticated", namespace: null }],
+        }),
+      ],
+    }),
+  "AEK-002": () =>
+    withInside({
+      bindings: [
+        binding({
+          kind: "ClusterRoleBinding",
+          namespace: null,
+          name: "ops-admin",
+          role: "ClusterRole/cluster-admin",
+          subjects: [{ kind: "Group", name: "ops", namespace: null }],
+          powers: { admin: true, takeover: [], secrets: true, any: true },
+        }),
+      ],
+    }),
+  "AEK-003": () =>
+    withInside({
+      bindings: [
+        binding({
+          kind: "ClusterRoleBinding",
+          namespace: null,
+          name: "web-secrets",
+          role: "ClusterRole/secret-reader",
+          powers: { admin: false, takeover: [], secrets: true, any: true },
+        }),
+      ],
+    }),
+  "AEK-004": () => withInside({ workloads: [workload({ hostAccess: ["privileged container web"] })] }),
+  "AEK-005": () => withInside({ workloads: [workload({ secret: { where: "web: STRIPE_KEY", kind: "a Stripe key", likely: false } })] }),
+  "AEK-006": () => withRegion({ instances: [{ ...region().instances![0], hopLimit: 2 }] }),
+  "AEK-007": () =>
+    withCluster({
+      accessEntries: [
+        {
+          principalArn: "arn:aws:iam::999988887777:role/contractor",
+          type: "STANDARD",
+          groups: [],
+          policies: [{ arn: "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy", cluster: true }],
+        },
+      ],
+    }),
+  "AEK-008": () => withCluster({ authenticationMode: "CONFIG_MAP" }),
+  "AEK-009": () =>
+    awsInventory({
+      roles: [role(), role({ name: "admin", admin: true, profiles: [] })],
+      regions: [
+        region({ kubernetes: [cluster({ podIdentities: [{ namespace: "shop", serviceAccount: "web", roleArn: "arn:aws:iam::111122223333:role/admin" }] })] }),
+      ],
+    }),
+  "AEK-010": () =>
+    withInside({
+      services: [
+        ...inside().services,
+        {
+          namespace: "shop",
+          name: "db",
+          type: "LoadBalancer",
+          selector: { app: "db" },
+          ports: [{ port: 5432, protocol: "TCP" }],
+          hostnames: [LB_DNS],
+          sourceRanges: [],
+          scheme: null,
+        },
+      ],
+    }),
 
   "ACN-001": () => withRegion({ kubernetes: [{ ...region().kubernetes![0], openToAll: true }] }),
   "ACN-002": () => withRegion({ kubernetes: [{ ...region().kubernetes![0], auditLogs: false }] }),

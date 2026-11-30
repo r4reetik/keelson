@@ -10,6 +10,7 @@ import type { RegistryImage } from "../../core/images.ts";
 import { admitsOn, opens, opensWeb, ruleText } from "./checks/define.ts";
 import { originRanges, rangesField } from "../../core/admits.ts";
 import { GLOBAL, type AwsInventory, type AwsRegion, type AwsSecurityGroup } from "./types.ts";
+import { kubeExposure, workloadKey } from "./kubernetes.ts";
 
 export { addressHistory } from "../../core/addresses.ts";
 
@@ -233,13 +234,45 @@ export function exposureLinks(inv: AwsInventory): AwsExposureLink[] | null {
 }
 
 /**
- * The account's workloads that run container images: its ECS services, each with its containers' images and how the
- * internet reaches it (an internet-facing load balancer in front of it, or a public address with a port its security
- * groups open to anyone). Null when a region's services couldn't be read.
+ * The account's workloads that run container images: its ECS services and the workloads of the EKS clusters Keelson
+ * could read inside, each with its containers' images and how the internet reaches it (an internet-facing load
+ * balancer in front of it, or a public address with a port its security groups open to anyone). Null when a region's
+ * ECS services couldn't be read.
  */
 export function workloadLinks(inv: AwsInventory): WorkloadLink[] | null {
   if (inv.regions.some((r) => r.services === null || r.taskDefinitions === null)) return null;
   const account = inv.accountName ?? inv.accountId;
+  return [...ecsWorkloads(inv, account), ...eksWorkloads(inv, account)];
+}
+
+/** The workloads of every EKS cluster Keelson could read inside, with how the internet reaches each (kubeExposure). */
+function eksWorkloads(inv: AwsInventory, account: string): WorkloadLink[] {
+  return inv.regions.flatMap((r) =>
+    (r.kubernetes ?? []).flatMap((k) => {
+      if (!k.inside) return [];
+      const exposure = kubeExposure(r, k.inside);
+      return k.inside.workloads.map((w): WorkloadLink => {
+        const e = exposure.get(workloadKey(w));
+        return {
+          provider: "aws",
+          kind: `EKS ${w.kind}`,
+          name: `${w.namespace}/${w.name}`,
+          group: k.name,
+          account,
+          region: r.name,
+          link: `https://${r.name}.console.aws.amazon.com/eks/home?region=${r.name}#/clusters/${encodeURIComponent(k.name)}`,
+          containers: w.containers,
+          running: w.running,
+          internet: e?.internet ?? null,
+          via: e?.via ?? [],
+          loadBalancers: e?.loadBalancers ?? [],
+        };
+      });
+    }),
+  );
+}
+
+function ecsWorkloads(inv: AwsInventory, account: string): WorkloadLink[] {
   return inv.regions.flatMap((r) =>
     (r.services ?? []).map((s): WorkloadLink => {
       const lbs = r.loadBalancers ?? [];

@@ -12,6 +12,7 @@ import {
   Button,
   ClipboardText,
   CodeBlock,
+  Dialog,
   Input,
   InputArea,
   Link,
@@ -30,11 +31,15 @@ import {
   boundToEntity,
   capitalize,
   credentialOf,
+  eksAccessCommands,
   fieldKey,
   fieldShown,
   fieldStart,
   gcpRoleCommands,
   githubAppTemplate,
+  KUBE_GROUP,
+  KUBE_ROLE,
+  kubeRoleYaml,
   link,
   methodsOf,
   plural,
@@ -50,7 +55,7 @@ import {
   type TrustSetup,
   workspaceScopes,
 } from "../lib.ts";
-import { FormGrid } from "./ui.tsx";
+import { DialogHeader, FormGrid } from "./ui.tsx";
 import { copyText } from "./selection.tsx";
 import type { PermissionProbe, VisibleAccount, VerifyResponse, AddAccountsResponse } from "../lib.ts";
 type Probe = PermissionProbe;
@@ -367,6 +372,100 @@ function AwsTokenHelp({ c }: { c?: Connect }) {
         ))}
       </ol>
       <AwsRoleSetup c={c} />
+      <div className="flex flex-col gap-1">
+        <h3 className="m-0 text-base font-semibold text-kumo-default">Scan inside EKS clusters</h3>
+        <p className="m-0 text-sm text-kumo-subtle">
+          Keelson can also read each EKS cluster's own Kubernetes API, as the user or role it scans the account as, with no other credential. Each cluster needs
+          an access entry and Keelson's read-only ClusterRole.
+        </p>
+        <EksAccessLink label="Show the steps" />
+      </div>
+    </div>
+  );
+}
+
+const EKS_DOCS = "https://github.com/r4reetik/keelson/blob/main/docs/eks.md";
+
+/** A link that opens the steps to let Keelson into an EKS cluster in a dialog: from Add accounts, and from a cluster's coverage gap. */
+export function EksAccessLink({
+  label = "Show how to let Keelson into a cluster",
+  ...known
+}: {
+  label?: string;
+  principalArn?: string | null;
+  cluster?: string | null;
+  region?: string | null;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Link render={<button type="button" onClick={() => setOpen(true)} />}>{label}</Link>
+      {open && (
+        <Dialog.Root open onOpenChange={(o: boolean) => !o && setOpen(false)}>
+          <Dialog size="xl" className="max-h-[90vh] overflow-y-auto p-6">
+            <DialogHeader
+              title="Let Keelson into an EKS cluster"
+              description="An access entry and a read-only ClusterRole, in each cluster to scan. Then run a scan."
+            />
+            <EksAccessSteps {...known} />
+          </Dialog>
+        </Dialog.Root>
+      )}
+    </>
+  );
+}
+
+/**
+ * How to let Keelson into an EKS cluster: an access entry for the identity it already signs in to the account as, in
+ * Keelson's group, then Keelson's read-only ClusterRole bound to that group. Shown with Add accounts' AWS steps and from
+ * a cluster's coverage gap; what isn't known yet (the cluster, the identity) stays a placeholder.
+ */
+export function EksAccessSteps({ principalArn, cluster, region }: { principalArn?: string | null; cluster?: string | null; region?: string | null }) {
+  const yaml = kubeRoleYaml();
+  const commands = eksAccessCommands({ principalArn, cluster, region });
+  return (
+    <div className="flex flex-col gap-3">
+      <p className="m-0 text-sm text-kumo-default">
+        Keelson reads each cluster's own Kubernetes API as{" "}
+        {principalArn ? (
+          <span className="font-mono break-all">{principalArn}</span>
+        ) : (
+          "the IAM user or role it scans the account as (the role it assumes there, when it assumes one)"
+        )}
+        , with no other credential. It only lists, and never reads Secrets. Do these two steps in each cluster to let it in.
+      </p>
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-kumo-default">1. Add an access entry that puts Keelson in the group {KUBE_GROUP}</span>
+        <div className="overflow-x-auto">
+          <CodeBlock lang="bash" code={commands.accessEntry} />
+        </div>
+        <CopyButton text={commands.accessEntry} what="Command" />
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="text-sm font-medium text-kumo-default">2. Apply the ClusterRole {KUBE_ROLE}, saved as keelson-reader.yaml</span>
+        <span className="text-sm text-kumo-subtle">It allows get and list on what Keelson reads, and the aws-auth ConfigMap by name.</span>
+        <div className="max-h-56 overflow-auto">
+          <CodeBlock code={yaml} />
+        </div>
+        <CopyButton text={yaml} what="File" />
+        <div className="overflow-x-auto">
+          <CodeBlock lang="bash" code={commands.apply} />
+        </div>
+      </div>
+      <div className="flex flex-col gap-1">
+        <span className="text-sm text-kumo-subtle">
+          A cluster that authenticates through the aws-auth ConfigMap only takes a mapping instead of the access entry:
+        </span>
+        <div className="overflow-x-auto">
+          <CodeBlock lang="bash" code={commands.configMap} />
+        </div>
+      </div>
+      <p className="m-0 text-sm text-kumo-subtle">
+        A private endpoint is reached only from its VPC, or through a network on the Networks page that reaches it.{" "}
+        <Link href={EKS_DOCS} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
+          More about scanning EKS <ArrowSquareOutIcon />
+        </Link>
+      </p>
     </div>
   );
 }

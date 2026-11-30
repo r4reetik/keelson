@@ -144,7 +144,7 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | IAM account summary (root user) | `iam:GetAccountSummary` | AID-001, AID-002 |
 | IAM password policy | `iam:GetAccountPasswordPolicy` | AID-007 |
 | IAM users, their access keys and MFA devices | `iam:ListUsers`, `iam:ListAccessKeys`, `iam:GetAccessKeyLastUsed`, `iam:ListMFADevices`, `iam:GetLoginProfile` | AID-003, AID-004, AID-005, AID-006, AID-007, AID-008 |
-| IAM roles, groups and policies | `iam:GetAccountAuthorizationDetails` | AID-008, AID-009, AID-010, AID-011, AID-013, AEC-007, AID-012, XP-010, XP-011, AID-016, XP-029, XP-030 |
+| IAM roles, groups and policies | `iam:GetAccountAuthorizationDetails` | AID-008, AID-009, AID-010, AID-011, AID-013, AEC-007, AEK-009, AID-012, XP-010, XP-011, AID-016, XP-029, XP-030 |
 | S3 Block Public Access for the account | `s3:GetAccountPublicAccessBlock` | AS3-001, AS3-002, AS3-003 |
 | S3 buckets | `s3:ListAllMyBuckets`, `s3:GetBucketLocation` | AS3-001, AS3-002, AS3-003, ADN-001 |
 | S3 bucket access settings | `s3:GetBucketPublicAccessBlock`, `s3:GetBucketPolicyStatus`, `s3:GetBucketAcl` | AS3-002, AS3-003 |
@@ -152,7 +152,7 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | Security groups (every enabled region) | `ec2:DescribeSecurityGroups` | ANW-001, ANW-002, ANW-003, AEC-007, ADB-001, XP-006 |
 | Managed prefix lists that security groups admit web traffic from (every enabled region) | `ec2:GetManagedPrefixListEntries` | Supporting data for other checks |
 | Network interfaces and Elastic IPs (every enabled region) | `ec2:DescribeNetworkInterfaces`, `ec2:DescribeAddresses` | ANW-001, ANW-002, ANW-003, ADN-002, ADN-003, XP-006 |
-| EC2 instances (every enabled region) | `ec2:DescribeInstances` | AEC-001, AEC-002, AEC-007, AEC-008, AMO-001, AMO-002, AMO-006 |
+| EC2 instances (every enabled region) | `ec2:DescribeInstances` | AEC-001, AEC-002, AEC-007, AEC-008, AEK-006, AMO-001, AMO-002, AMO-006 |
 | EBS encryption, public snapshots and public images (every enabled region) | `ec2:GetEbsEncryptionByDefault`, `ec2:DescribeSnapshots`, `ec2:DescribeImages` | AEC-002, AEC-003, AEC-004 |
 | VPCs and flow logs (every enabled region) | `ec2:DescribeVpcs`, `ec2:DescribeFlowLogs` | AMO-002 |
 | RDS databases (every enabled region) | `rds:DescribeDBInstances` | ADB-001, ADB-002, ADB-003, ADB-005, AMO-001, AMO-002, AMO-006 |
@@ -186,7 +186,11 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | AIM-001, AIM-002, AIM-003, AIM-004 |
 | CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | AIM-001 |
 | ECS services and their task definitions (environment variables scanned for credentials, never stored) (every enabled region) | `ecs:ListClusters`, `ecs:ListServices`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition` | ACN-004, ACN-005 |
-| EKS clusters (every enabled region) | `eks:ListClusters`, `eks:DescribeCluster`, `eks:DescribeClusterVersions` | ACN-001, ACN-002, ACN-003 |
+| EKS clusters (every enabled region) | `eks:ListClusters`, `eks:DescribeCluster`, `eks:DescribeClusterVersions` | ACN-001, ACN-002, ACN-003, AEK-006, AEK-008 |
+| Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity (every enabled region) | `eks:ListAccessEntries`, `eks:DescribeAccessEntry`, `eks:ListAssociatedAccessPolicies`, `eks:ListPodIdentityAssociations`, `eks:DescribePodIdentityAssociation` | AEK-007, AEK-009 |
+| Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) | an access entry in each EKS cluster for the identity Keelson signs in as, in the Kubernetes group keelson-readers, and Keelson's read-only ClusterRole keelson-reader bound to that group. It never reads Secrets | AEK-001, AEK-002, AEK-003, AEK-004, AEK-005, AEK-010 |
+| Inside EKS clusters: roles and role bindings | get and list on roles, rolebindings, clusterroles and clusterrolebindings, which Keelson's ClusterRole keelson-reader allows and AmazonEKSViewPolicy doesn't | AEK-001, AEK-002, AEK-003 |
+| Every EKS cluster's Kubernetes API | the same access entry and ClusterRole in every cluster, and a connection to each cluster's API endpoint: a private endpoint is reached only from its VPC, or through a network that reaches it | Supporting data for other checks |
 | DynamoDB tables and point-in-time recovery (every enabled region) | `dynamodb:ListTables`, `dynamodb:DescribeContinuousBackups` | ADB-013 |
 | Cognito user pools and identity pools (every enabled region) | `cognito-idp:ListUserPools`, `cognito-idp:DescribeUserPool`, `cognito-identity:ListIdentityPools`, `cognito-identity:DescribeIdentityPool`, `cognito-identity:GetIdentityPoolRoles` | AID-014, AID-015 |
 | WAF web ACLs, their logging and what they protect (every enabled region) | `wafv2:ListWebACLs`, `wafv2:GetWebACL`, `wafv2:GetLoggingConfiguration`, `wafv2:ListResourcesForWebACL` | AED-007, AED-008, AMO-007 |

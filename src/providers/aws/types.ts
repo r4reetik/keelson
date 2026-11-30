@@ -141,6 +141,10 @@ export interface AwsInstance {
   profile: string | null;
   /** The kind of credential found in its start-up script (user data). null: none. undefined: not read. The script itself is never kept. */
   userDataSecret: string | null | undefined;
+  /** How many network hops the metadata service's answers survive: above 1, containers on the instance reach it. */
+  hopLimit?: number | null;
+  /** The EKS cluster it is a node of, from the tags EKS, Karpenter and node groups put on it. */
+  cluster?: string | null;
 }
 
 /** A network interface: what a security group is really attached to, and whether it has a public address. */
@@ -376,6 +380,125 @@ export interface AwsKubernetes {
   auditLogs: boolean;
   /** AWS's support status of its version: "STANDARD_SUPPORT", "EXTENDED_SUPPORT", "UNSUPPORTED"; null when unknown. */
   versionStatus: string | null;
+  /** How the cluster learns who an IAM identity is: "API", "API_AND_CONFIG_MAP" or "CONFIG_MAP"; null when unknown. */
+  authenticationMode?: string | null;
+  /** Its access entries; null when they couldn't be read, undefined when not read at all. */
+  accessEntries?: EksAccessEntry[] | null;
+  /** Its EKS Pod Identity associations: which service account acts as which IAM role. null when unread. */
+  podIdentities?: { namespace: string; serviceAccount: string; roleArn: string }[] | null;
+  /** What its own Kubernetes API says; null when Keelson couldn't read it (`insideError` says why), undefined when not read at all. */
+  inside?: KubeInside | null;
+  insideError?: KubeReadError | null;
+}
+
+/** Why a cluster's Kubernetes API wasn't read: not let in, couldn't be reached, or anything else, with the cluster's own words. */
+export interface KubeReadError {
+  kind: "refused" | "unreachable" | "error";
+  message: string;
+}
+
+/** Who an access entry lets into a cluster, and what it lets them do there. */
+export interface EksAccessEntry {
+  principalArn: string;
+  /** "STANDARD", or one of the types EKS uses for nodes ("EC2_LINUX", "FARGATE_LINUX"…). */
+  type: string;
+  /** The Kubernetes groups it puts the identity in, which RBAC bindings name. */
+  groups: string[];
+  /** The access policies associated with it, and whether each covers the whole cluster (not only some namespaces). */
+  policies: { arn: string; cluster: boolean }[];
+}
+
+/** The kinds of workload Keelson reads from a cluster. Jobs and pods only when nothing owns them. */
+export type KubeWorkloadKind = "Deployment" | "StatefulSet" | "DaemonSet" | "CronJob" | "Job" | "Pod";
+
+/** A workload, reduced from its pod template as it is read: environment variable values and annotations are never kept. */
+export interface KubeWorkload {
+  kind: KubeWorkloadKind;
+  namespace: string;
+  name: string;
+  /** Copies ready now, where Kubernetes says. */
+  running: number | null;
+  serviceAccount: string;
+  /** Whether its pods get the service account's token: the pod's own setting, else the service account's, else yes. */
+  automountToken: boolean;
+  /** Its pods' labels, which Services select. */
+  labels: Record<string, string>;
+  /** Every container's image, init containers included. */
+  containers: { name: string; image: string }[];
+  /** Why it can reach the node it runs on: "privileged container app", "the host's network", "hostPath / (read-only)". */
+  hostAccess: string[];
+  /** Every entry of `hostAccess` is a read-only mount. */
+  hostAccessReadOnly: boolean;
+  /** Ports opened on the node itself (hostPort), or every port of the node's (hostNetwork). */
+  hostPorts: number[];
+  hostNetwork: boolean;
+  /** A credential in an environment variable's literal value: where and what kind. The value is never kept. */
+  secret: FoundSecret | null;
+}
+
+export interface KubeService {
+  namespace: string;
+  name: string;
+  /** "ClusterIP", "NodePort", "LoadBalancer" or "ExternalName". */
+  type: string;
+  /** The labels of the pods it sends to; null when it selects none (its endpoints are set by hand). */
+  selector: Record<string, string> | null;
+  ports: { port: number; protocol: string }[];
+  /** The load balancer's DNS names (or addresses) Kubernetes reports for it. */
+  hostnames: string[];
+  /** loadBalancerSourceRanges: who the load balancer lets in; empty means anyone. */
+  sourceRanges: string[];
+  /** What its annotations say the load balancer is; null when they don't. */
+  scheme: "internet-facing" | "internal" | null;
+}
+
+export interface KubeIngress {
+  namespace: string;
+  name: string;
+  /** The Services it routes to, in its namespace. */
+  services: string[];
+  /** The load balancer's DNS names (or addresses) Kubernetes reports for it. */
+  hostnames: string[];
+  scheme: "internet-facing" | "internal" | null;
+}
+
+/** What a role amounts to, judged from its rules as they're read. The rules themselves aren't kept. */
+export interface KubePowers {
+  /** Every verb on every resource: cluster-admin, or a copy of it. */
+  admin: boolean;
+  /** Ways to take over whatever the binding reaches: "create pods", "exec into pods", "impersonate", "bind roles"… */
+  takeover: string[];
+  /** Reads Secrets. */
+  secrets: boolean;
+  /** Allows anything beyond the API's discovery endpoints. */
+  any: boolean;
+}
+
+export interface KubeBinding {
+  kind: "ClusterRoleBinding" | "RoleBinding";
+  /** A RoleBinding's namespace: what it reaches. Null for a ClusterRoleBinding, which reaches the whole cluster. */
+  namespace: string | null;
+  name: string;
+  /** The role it binds, "ClusterRole/<name>" or "Role/<name>". */
+  role: string;
+  subjects: { kind: string; name: string; namespace: string | null }[];
+  powers: KubePowers;
+}
+
+/** An EKS cluster as its own Kubernetes API describes it (src/providers/aws/kubernetes.ts). */
+export interface KubeInside {
+  workloads: KubeWorkload[];
+  services: KubeService[];
+  ingresses: KubeIngress[];
+  /** Each service account and the IAM role its eks.amazonaws.com/role-arn annotation names (IRSA). */
+  serviceAccounts: { namespace: string; name: string; roleArn: string | null }[];
+  /** Role bindings of both kinds; null when RBAC couldn't be read (AmazonEKSViewPolicy can't). */
+  bindings: KubeBinding[] | null;
+  /** The aws-auth ConfigMap's mappings of IAM identities to groups; null when it couldn't be read or isn't there. */
+  awsAuth: { arn: string; groups: string[] }[] | null;
+  /** Kinds Keelson wasn't allowed to list ("ingresses", "rolebindings"…), and kinds cut short at the page limit. */
+  forbidden: string[];
+  truncated: string[];
 }
 
 export interface AwsWebAcl {
@@ -522,6 +645,8 @@ export interface AwsInventory {
   accountName: string | null;
   now: number;
   unreadable: AwsSourceKey[];
+  /** The IAM user or role Keelson signs in to this account as: what an EKS access entry names to let it in. Null when unknown. */
+  identityArn?: string | null;
   /** Whether the access key belongs to the root user. */
   rootKey: boolean;
   root: { mfa: boolean; accessKeys: boolean; users: number } | null;

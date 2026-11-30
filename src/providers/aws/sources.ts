@@ -5,6 +5,7 @@
 
 import type { AwsClient } from "./client.ts";
 import { toolNeed } from "../../shared/tools.ts";
+import { KUBE_GROUP, KUBE_ROLE } from "../../shared/aws.ts";
 
 export interface AwsSource {
   label: string;
@@ -231,6 +232,25 @@ const DEFS = {
     permission: "eks:ListClusters, eks:DescribeCluster, eks:DescribeClusterVersions",
     probe: (c) => c.json("eks", HOME_REGION, "/clusters", { maxResults: "1" }),
     regional: true,
+  },
+  eksAccess: {
+    label: "Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity",
+    permission:
+      "eks:ListAccessEntries, eks:DescribeAccessEntry, eks:ListAssociatedAccessPolicies, eks:ListPodIdentityAssociations, eks:DescribePodIdentityAssociation",
+    regional: true,
+  },
+  // Read from each cluster's own Kubernetes API, not from AWS's: what grants them is set up in the cluster (docs/eks.md).
+  kubernetes: {
+    label: "Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored)",
+    permission: `an access entry in each EKS cluster for the identity Keelson signs in as, in the Kubernetes group ${KUBE_GROUP}, and Keelson's read-only ClusterRole ${KUBE_ROLE} bound to that group. It never reads Secrets`,
+  },
+  kubernetesRbac: {
+    label: "Inside EKS clusters: roles and role bindings",
+    permission: `get and list on roles, rolebindings, clusterroles and clusterrolebindings, which Keelson's ClusterRole ${KUBE_ROLE} allows and AmazonEKSViewPolicy doesn't`,
+  },
+  kubernetesClusters: {
+    label: "Every EKS cluster's Kubernetes API",
+    permission: `the same access entry and ClusterRole in every cluster, and a connection to each cluster's API endpoint: a private endpoint is reached only from its VPC, or through a network that reaches it`,
   },
   dynamodb: {
     label: "DynamoDB tables and point-in-time recovery",

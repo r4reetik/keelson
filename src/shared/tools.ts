@@ -115,12 +115,22 @@ export function coverageNeed(c: Pick<Coverage, "key" | "permission" | "message">
 
 /**
  * What to do about an unreadable source: install a scanner (`missing`), read why a scanner that ran failed, give the
- * account a better credential, or fix the network.
+ * account a better credential, fix the network, or let Keelson into an EKS cluster (`cluster`: an access entry and
+ * Keelson's ClusterRole, set up in the cluster, not on the account's credential).
  */
-export type CoverageFix = { kind: "tool"; tool: ScannerToolKey; missing: boolean } | { kind: "credential" } | { kind: "network" } | { kind: "none" };
+export type CoverageFix =
+  | { kind: "tool"; tool: ScannerToolKey; missing: boolean }
+  | { kind: "credential" }
+  | { kind: "network" }
+  | { kind: "cluster" }
+  | { kind: "none" };
+
+/** Sources read from inside EKS clusters, which the cluster grants (see docs/eks.md). */
+const CLUSTER_SOURCES = new Set(["kubernetes", "kubernetesRbac", "kubernetesClusters"]);
 
 export function coverageFix(c: Pick<Coverage, "key" | "permission" | "message">): CoverageFix {
   if (isScannerTool(c.key)) return { kind: "tool", tool: c.key, missing: scannerMissing(c) };
+  if (c.key && CLUSTER_SOURCES.has(c.key)) return { kind: "cluster" };
   // Public DNS lookups and probes need no permission, only outbound network access.
   if (!c.permission) return { kind: "network" };
   // Read without a credential (public files, other accounts' scans) or a connection to a registry: the needs line says what it takes.

@@ -16,6 +16,7 @@ import {
   type ScansResponse,
 } from "../lib.ts";
 import { Aside, Flag, ListCard, NoRows, Page, PageState } from "../components/ui.tsx";
+import { EksAccessLink } from "../components/connect.tsx";
 import { MoreNames } from "../components/full-list.tsx";
 
 const TITLE = "Scans";
@@ -197,6 +198,14 @@ function CoverageFixes({ c, install }: { c: Coverage; install: InstallKind }) {
         </span>
       )}
       {fix.kind === "network" && <span>Check that this server can reach the internet over HTTPS.</span>}
+      {fix.kind === "cluster" && <ClusterAccess message={c.message} />}
     </div>
   );
+}
+
+/** The steps that let Keelson into an EKS cluster, filled with the identity and the cluster the gap names when it does. */
+function ClusterAccess({ message }: { message?: string }) {
+  const principalArn = /arn:aws:iam::\d{12}:(?:user|role)\/[\w+=,.@/-]+/.exec(message ?? "")?.[0] ?? null;
+  const named = /^([\w-]+) \(([a-z]{2}-[a-z]+-\d)\)/.exec(message ?? "");
+  return <EksAccessLink principalArn={principalArn} cluster={named?.[1] ?? null} region={named?.[2] ?? null} />;
 }

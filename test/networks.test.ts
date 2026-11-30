@@ -13,7 +13,20 @@ import { installMockCloudflare, MOCK_ACCOUNT, MOCK_TOKEN } from "../dev/mock/clo
 import { makeApp } from "./helpers/app.ts";
 import { makeAuthority, makeHttpProxy, makeOrigin, makeSocksProxy } from "./helpers/proxy.ts";
 import { runChild } from "../src/core/anchore.ts";
-import { childProxyEnv, currentRoute, forgetNames, forgetRoute, net, NetworkError, own, ownRequest, request, through, type Route } from "../src/core/net.ts";
+import {
+  childProxyEnv,
+  currentRoute,
+  forgetNames,
+  forgetRoute,
+  net,
+  NetworkError,
+  own,
+  ownRequest,
+  request,
+  requestTrusting,
+  through,
+  type Route,
+} from "../src/core/net.ts";
 import { routeFor } from "../src/networks.ts";
 import { NETWORK_KIND_INFO, NETWORK_KINDS } from "../src/shared/networks.ts";
 import { PROVIDER_INFO, PROVIDERS } from "../src/shared/providers.ts";
@@ -114,6 +127,32 @@ describe("sending through a network", () => {
       assert.match(e.message, /isn't signed by an authority Keelson trusts.*add the certificate it signs with/);
     } finally {
       await origin.close();
+    }
+  });
+
+  test("a host's own authority (an EKS cluster's) is trusted for that request only, and still through the route", async () => {
+    const cluster = makeAuthority("Mock Cluster CA");
+    const origin = await makeOrigin(cluster);
+    const proxy = await makeHttpProxy({});
+    try {
+      const res = await requestTrusting(cluster.ca, `https://localhost:${origin.port}/api`);
+      assert.equal(res.status, 200);
+      await res.text();
+      // The same host asked without it: nothing else trusts that authority, not even later requests.
+      await assert.rejects(() => request(`https://localhost:${origin.port}/api`));
+      const other = makeAuthority("Another Cluster CA");
+      const e = await failure(() => requestTrusting(other.ca, `https://localhost:${origin.port}/api`));
+      assert.match(e.message, /isn't signed by an authority Keelson trusts/);
+      // Inside a scan sent through a proxy, the request goes through the proxy too.
+      const r = via({ proxy: proxyAt(proxy.port), ca: null });
+      const again = await through(r, () => requestTrusting(cluster.ca, `https://localhost:${origin.port}/api`));
+      assert.equal(again.status, 200);
+      await again.text();
+      assert.equal(proxy.connects.length, 1);
+    } finally {
+      forgetRoute("direct");
+      await origin.close();
+      await proxy.close();
     }
   });
 

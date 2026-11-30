@@ -15,6 +15,7 @@
 // the proxy; no error names it.
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
@@ -93,6 +94,27 @@ export function request(input: string | URL, init: RequestInit = {}): Promise<Re
 
 /** `fetch` for Keelson's own lookups, on the default route even in the middle of a platform's scan. */
 export const ownRequest = (input: string | URL, init: RequestInit = {}): Promise<Response> => own(() => request(input, init));
+
+/**
+ * `fetch` to a host whose certificate is signed by an authority of its own, such as an EKS cluster's API server (its
+ * authority comes with DescribeCluster). That authority is trusted for this request only, on top of the route's: the
+ * request still leaves through the network chosen for whatever is running, and nothing else trusts it. Always sent by
+ * Keelson's own transport, since the global fetch can't be given an authority.
+ */
+export function requestTrusting(ca: string, input: string | URL, init: RequestInit = {}): Promise<Response> {
+  const route = currentRoute();
+  const id = createHash("sha256").update(ca).digest("hex").slice(0, 16);
+  return net.send(
+    {
+      key: `${route?.key ?? "direct"}+ca:${id}`,
+      name: route?.name ?? "this machine's connection",
+      proxy: route?.proxy ?? null,
+      ca: route?.ca ? `${route.ca}\n${ca}` : ca,
+    },
+    input,
+    init,
+  );
+}
 
 /**
  * The metadata services of the machine Keelson runs on, where a cloud hands out the identity it gave the machine:
@@ -481,10 +503,14 @@ export const forgetNames = (): void => known.clear();
 
 /** Closes a route's idle connections and forgets it: called when its network changes or is removed. */
 export function forgetRoute(key: string): void {
-  const a = agents.get(key);
-  if (a) for (const agent of [a.https, a.http, a.relay]) agent?.destroy();
-  agents.delete(key);
-  trusted.delete(key);
+  // With the routes made from it for hosts that bring their own authority (requestTrusting).
+  for (const k of [...agents.keys(), ...trusted.keys()]) {
+    if (k !== key && !k.startsWith(`${key}+ca:`)) continue;
+    const a = agents.get(k);
+    if (a) for (const agent of [a.https, a.http, a.relay]) agent?.destroy();
+    agents.delete(k);
+    trusted.delete(k);
+  }
 }
 
 // ---- Requests ----

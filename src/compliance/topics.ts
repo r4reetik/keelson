@@ -82,6 +82,10 @@ export const TOPICS: Record<TopicId, Topic> = {
     label: "Privileged access",
     about: "Owners, administrators and root or main accounts: how many there are, and whether they hold long-lived keys.",
     checks: [
+      "AEK-002",
+      "AEK-003",
+      "AEK-007",
+      "AEK-009",
       "GCI-002",
       "GCI-003",
       "GCI-008",
@@ -124,6 +128,9 @@ export const TOPICS: Record<TopicId, Topic> = {
     label: "Least privilege",
     about: "Permissions wider than needed: wildcard policies, escalation paths, roles anyone can assume, broad tokens and members who can change everything.",
     checks: [
+      "AEK-001",
+      "AEK-003",
+      "AEK-006",
       "GCI-002",
       "GCI-003",
       "GCI-007",
@@ -253,6 +260,7 @@ export const TOPICS: Record<TopicId, Topic> = {
     label: "Secrets in code and configuration",
     about: "Credentials in environment variables, start-up scripts, build settings and rules, and leaked secrets found in repositories.",
     checks: [
+      "AEK-005",
       "GCC-001",
       "GCW-001",
       "GCK-003",
@@ -353,6 +361,7 @@ export const TOPICS: Record<TopicId, Topic> = {
     label: "Services open to the internet",
     about: "Security groups, whitelists and endpoints that let anyone reach admin ports, databases, clusters, queues and functions.",
     checks: [
+      "AEK-010",
       "GCN-001",
       "GCN-002",
       "GCN-003",
@@ -647,6 +656,7 @@ export const TOPICS: Record<TopicId, Topic> = {
     label: "Secure configuration",
     about: "Settings that weaken a platform's defaults: metadata service versions, privileged containers, development modes, directory listings and similar.",
     checks: [
+      "AEK-004",
       "GCC-009",
       "GCG-002",
       "GCG-007",
@@ -716,6 +726,7 @@ export const TOPICS: Record<TopicId, Topic> = {
     label: "Change control",
     about: "Reviewed changes to code and releases, tags and releases that can be rewritten, and security settings lowered recently.",
     checks: [
+      "AEK-008",
       "XP-046",
       "XP-048",
       "GBR-001",
@@ -866,6 +877,7 @@ export const TOPICS: Record<TopicId, Topic> = {
     label: "Access given to other parties",
     about: "Accounts, integrations, apps and people outside the entity that can reach its platforms or data.",
     checks: [
+      "AEK-007",
       "GCI-010",
       "GCI-011",
       "GCI-019",

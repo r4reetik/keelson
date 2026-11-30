@@ -35,16 +35,16 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Vercel | [Platform](#vercel-platform) | 4 |
 | Vercel | [Monitoring](#vercel-monitoring) | 4 |
 | Vercel | [Change risk](#vercel-change-risk) | 1 |
-| AWS | [Attack surface](#aws-attack-surface) | 28 |
-| AWS | [Identity & access](#aws-identity--access) | 22 |
-| AWS | [Secrets](#aws-secrets) | 11 |
+| AWS | [Attack surface](#aws-attack-surface) | 29 |
+| AWS | [Identity & access](#aws-identity--access) | 28 |
+| AWS | [Secrets](#aws-secrets) | 12 |
 | AWS | [TLS & HTTPS](#aws-tls--https) | 11 |
 | AWS | [WAF & bots](#aws-waf--bots) | 4 |
 | AWS | [DNS](#aws-dns) | 7 |
-| AWS | [Platform](#aws-platform) | 15 |
+| AWS | [Platform](#aws-platform) | 16 |
 | AWS | [Supply chain](#aws-supply-chain) | 3 |
 | AWS | [Monitoring](#aws-monitoring) | 8 |
-| AWS | [Change risk](#aws-change-risk) | 2 |
+| AWS | [Change risk](#aws-change-risk) | 3 |
 | Alibaba Cloud | [Attack surface](#alibaba-cloud-attack-surface) | 13 |
 | Alibaba Cloud | [Identity & access](#alibaba-cloud-identity--access) | 23 |
 | Alibaba Cloud | [Secrets](#alibaba-cloud-secrets) | 6 |
@@ -2117,6 +2117,16 @@ Its repository policy lets anyone pull images, and with them any code, configura
 
 In ECR → the repository → Permissions, remove the statement for "*" or name the accounts and roles that need access. Use ECR Public for images meant to be public.
 
+#### AEK-010: EKS Service puts a database or admin port on an internet-facing load balancer
+
+**Severity:** High · **Attack path** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/network-load-balancing.html)
+
+A LoadBalancer Service with no source ranges opens a database, SSH or RDP port to every address on the internet, through a load balancer Kubernetes made for it.
+
+**How to fix**
+
+Make the load balancer internal (service.beta.kubernetes.io/aws-load-balancer-scheme: internal), or set spec.loadBalancerSourceRanges to the addresses that need it. Reach databases from inside the VPC instead.
+
 #### ADB-001: Database is publicly accessible
 
 **Severity:** High · **Attack path** · **Reads:** RDS databases, Security groups · [AWS docs](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html#USER_VPC.Hiding)
@@ -2428,6 +2438,66 @@ The instance has a public address and open ports, and the role attached to it ca
 2. Require IMDSv2 on the instance.
 3. Put it behind a load balancer and close its public ports, or remove its public address.
 
+#### AEK-001: EKS cluster lets anonymous or every signed-in user do more than discovery
+
+**Severity:** Critical · **Attack path** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored), Inside EKS clusters: roles and role bindings · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html)
+
+A role binding grants permissions to system:anonymous, system:unauthenticated or system:authenticated. Anyone who reaches the API endpoint, or every identity the cluster knows, gets them without being named.
+
+**How to fix**
+
+Delete the binding (kubectl delete clusterrolebinding <name>, or rolebinding -n <namespace>) and bind the role to the users, groups or service accounts that need it instead.
+
+#### AEK-002: EKS cluster gives cluster-admin to a user, group or service account
+
+**Severity:** High · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored), Inside EKS clusters: roles and role bindings · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html)
+
+Whoever holds it can do anything in the cluster: read every secret, run any pod on any node, and change who else is an administrator. Each holder, and each service account's pods, is a way to all of it.
+
+**How to fix**
+
+Replace the ClusterRoleBinding with roles limited to what each subject needs, bound in their own namespaces. Keep cluster administration to an access entry with AmazonEKSClusterAdminPolicy for a role people assume when they need it.
+
+#### AEK-003: An EKS workload's service account can take over the cluster or read every secret
+
+**Severity:** Critical · **Attack path** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored), Inside EKS clusters: roles and role bindings · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html)
+
+Its pods carry a token for a service account that can create pods, exec into them, impersonate, bind roles or read Secrets across the cluster. Whoever compromises the application gets the cluster, not only the application.
+
+**How to fix**
+
+Give the workload a service account of its own, bound to a Role in its namespace with only what it needs. If it must read Secrets, name them (resourceNames). If it doesn't call the Kubernetes API, set automountServiceAccountToken: false.
+
+#### AEK-006: Pods on an EKS cluster's nodes can use the nodes' IAM role
+
+**Severity:** Medium · **Reads:** EKS clusters, EC2 instances · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html#restrict-access-to-the-instance-profile-assigned-to-the-worker-node)
+
+The nodes let containers reach the instance metadata service (IMDSv1, or a hop limit above 1), so any pod can take the node's role: pull every image in the account's registries, change network interfaces, and whatever else the role allows.
+
+**How to fix**
+
+Require IMDSv2 with a hop limit of 1 in the node group's launch template (HttpTokens required, HttpPutResponseHopLimit 1), then roll the nodes. Give pods their own roles through EKS Pod Identity or IRSA.
+
+#### AEK-007: An AWS account outside the entity can administer an EKS cluster
+
+**Severity:** Critical · **Attack path** · **Reads:** Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/access-entries.html)
+
+An access entry with a cluster admin policy, or an aws-auth mapping to system:masters or a group bound to cluster-admin, names an IAM identity in an account none of the entity's accounts are. Whoever controls that account controls the cluster.
+
+**How to fix**
+
+In EKS → the cluster → Access, delete the access entry (or remove the mapping from aws-auth in kube-system), or give it a policy scoped to the namespaces it needs. Connect that account to the entity if it is yours.
+
+#### AEK-009: An EKS workload can act as an IAM role with administrator access
+
+**Severity:** Critical · **Attack path** · **Reads:** Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity, IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html)
+
+A service account is given, through EKS Pod Identity or IRSA, an IAM role with administrator access or a way to grant itself more. Whoever compromises a pod that runs as it controls the AWS account.
+
+**How to fix**
+
+Give the service account a role with only the actions and resources the application uses, and keep administrator roles out of the cluster.
+
 #### AID-012: GitHub Actions in any repository can assume this IAM role
 
 **Severity:** Critical · **Attack path** · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html#idp_oidc_Create_GitHub)
@@ -2544,6 +2614,18 @@ Task definitions are readable by anyone who can describe them, in every revision
 1. Rotate the credential.
 2. Store it in Secrets Manager or Parameter Store.
 3. Register a revision that passes it under secrets (valueFrom) instead of environment, and deregister the old revisions.
+
+#### AEK-005: Credential in an EKS workload's environment variables
+
+**Severity:** High · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/data-encryption-and-secrets-management.html)
+
+The value is written in the workload's spec, so anyone who can read Deployments or Pods, every backup of the cluster and the repository it was applied from hold the credential in clear text.
+
+**How to fix**
+
+1. Rotate the credential.
+2. Put it in a Kubernetes Secret, or in Secrets Manager through the Secrets Store CSI driver.
+3. Pass it with valueFrom.secretKeyRef instead of value.
 
 #### AIM-004: Credential stored inside an image
 
@@ -2946,6 +3028,16 @@ Images are pushed and run without anyone being told they contain packages with k
 
 In ECR → Private registry → Feature & Settings → Scanning, add a rule that scans on push for all repositories (filter *), or turn on enhanced scanning with Amazon Inspector.
 
+#### AEK-004: An EKS workload can take over the node it runs on
+
+**Severity:** High · **Attack path** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/pod-security.html)
+
+A privileged container, one in the host's network, processes or IPC, one with capabilities such as SYS_ADMIN, or one that mounts the node's own files or container runtime can act as the node: read every other pod's tokens and files, and use the node's IAM role.
+
+**How to fix**
+
+Remove privileged, hostNetwork, hostPID and hostIPC from the pod spec, drop the added capabilities, and replace hostPath volumes with emptyDir, a ConfigMap or a persistent volume. Enforce the baseline Pod Security Standard on the namespace (pod-security.kubernetes.io/enforce: baseline).
+
 #### ADB-002: Database storage isn't encrypted
 
 **Severity:** Medium · **Reads:** RDS databases · [AWS docs](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Overview.Encryption.html)
@@ -3148,6 +3240,16 @@ Anyone who can push can replace the image behind a tag a service already runs, s
 **How to fix**
 
 In ECR → the repository → Edit, set Tag immutability to Immutable (with exclusions for tags like latest if you need them), and deploy by digest or by release tag.
+
+#### AEK-008: EKS cluster takes its administrators from the aws-auth ConfigMap only
+
+**Severity:** Low · **Reads:** EKS clusters · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/grant-k8s-access.html#set-cam)
+
+Who can sign in is a ConfigMap anyone with write access to kube-system can edit, outside IAM and CloudTrail. A typo in it can lock everyone out, and the identity that created the cluster stays an administrator without appearing anywhere.
+
+**How to fix**
+
+In EKS → the cluster → Access → Manage access, set the authentication mode to EKS API and ConfigMap, move each aws-auth mapping to an access entry, then switch to EKS API.
 
 #### ASC-006: KMS key is scheduled for deletion
 

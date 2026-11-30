@@ -109,3 +109,76 @@ export function awsAccountList(text: string): { ids: string[]; bad: string[] } {
   const words = text.split(/[\s,;]+/).filter(Boolean);
   return { ids: [...new Set(words.filter((w) => /^\d{12}$/.test(w)))], bad: words.filter((w) => !/^\d{12}$/.test(w)) };
 }
+
+// ---- EKS clusters, from the inside
+//
+// Keelson reads each EKS cluster's own Kubernetes API with the identity it already
+// signs in to the account as: an access entry puts that identity in a Kubernetes
+// group, and Keelson's ClusterRole lets the group list exactly what is read here,
+// and nothing else. Never Secrets, never ConfigMaps but aws-auth, by name. The
+// scanner (src/providers/aws/kubernetes.ts) lists these paths and no others, and a
+// test checks that the role allows each of them.
+
+/** The Kubernetes group an access entry puts Keelson in. */
+export const KUBE_GROUP = "keelson-readers";
+/** Keelson's read-only ClusterRole, bound to that group. */
+export const KUBE_ROLE = "keelson-reader";
+
+/** What Keelson lists in each cluster: the API group, the resource, and the path it's listed at across every namespace. */
+export const KUBE_LISTS = [
+  { group: "apps", resource: "deployments", path: "/apis/apps/v1/deployments" },
+  { group: "apps", resource: "statefulsets", path: "/apis/apps/v1/statefulsets" },
+  { group: "apps", resource: "daemonsets", path: "/apis/apps/v1/daemonsets" },
+  { group: "batch", resource: "cronjobs", path: "/apis/batch/v1/cronjobs" },
+  { group: "batch", resource: "jobs", path: "/apis/batch/v1/jobs" },
+  { group: "", resource: "pods", path: "/api/v1/pods" },
+  { group: "", resource: "services", path: "/api/v1/services" },
+  { group: "", resource: "serviceaccounts", path: "/api/v1/serviceaccounts" },
+  { group: "networking.k8s.io", resource: "ingresses", path: "/apis/networking.k8s.io/v1/ingresses" },
+  { group: "rbac.authorization.k8s.io", resource: "clusterroles", path: "/apis/rbac.authorization.k8s.io/v1/clusterroles" },
+  { group: "rbac.authorization.k8s.io", resource: "roles", path: "/apis/rbac.authorization.k8s.io/v1/roles" },
+  { group: "rbac.authorization.k8s.io", resource: "clusterrolebindings", path: "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings" },
+  { group: "rbac.authorization.k8s.io", resource: "rolebindings", path: "/apis/rbac.authorization.k8s.io/v1/rolebindings" },
+] as const;
+
+export type KubeListResource = (typeof KUBE_LISTS)[number]["resource"];
+
+/** The one ConfigMap Keelson reads: which IAM identities clusters on CONFIG_MAP authentication map to which groups. */
+export const KUBE_AWS_AUTH = "/api/v1/namespaces/kube-system/configmaps/aws-auth";
+
+/** Keelson's ClusterRole and its binding, and a Role in kube-system for aws-auth alone, as YAML for kubectl apply. */
+export function kubeRoleYaml(): string {
+  const groups = new Map<string, string[]>();
+  for (const l of KUBE_LISTS) groups.set(l.group, [...(groups.get(l.group) ?? []), l.resource]);
+  const rules = [...groups]
+    .map(([group, resources]) => `  - apiGroups: ["${group}"]\n    resources: [${resources.join(", ")}]\n    verbs: [get, list]`)
+    .join("\n");
+  const subject = `subjects:\n  - kind: Group\n    name: ${KUBE_GROUP}\n    apiGroup: rbac.authorization.k8s.io`;
+  return [
+    `# Keelson reads these and nothing else: never Secrets, and no ConfigMap but aws-auth.\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: ${KUBE_ROLE}\nrules:\n${rules}`,
+    `apiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: ${KUBE_ROLE}\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: ClusterRole\n  name: ${KUBE_ROLE}\n${subject}`,
+    `apiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: ${KUBE_ROLE}-aws-auth\n  namespace: kube-system\nrules:\n  - apiGroups: [""]\n    resources: [configmaps]\n    resourceNames: [aws-auth]\n    verbs: [get]`,
+    `apiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: ${KUBE_ROLE}-aws-auth\n  namespace: kube-system\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: ${KUBE_ROLE}-aws-auth\n${subject}`,
+  ].join("\n---\n");
+}
+
+/**
+ * The commands that let Keelson into a cluster: an access entry for the identity it signs in as, in Keelson's group,
+ * then Keelson's role. Placeholders stand for what isn't known yet. A cluster on CONFIG_MAP authentication takes an
+ * aws-auth mapping instead, whose ARN can't carry a role's path.
+ */
+export function eksAccessCommands(o: { principalArn?: string | null; cluster?: string | null; region?: string | null } = {}): {
+  accessEntry: string;
+  apply: string;
+  configMap: string;
+} {
+  const cluster = o.cluster || "<cluster>";
+  const region = o.region || "<region>";
+  const arn = o.principalArn || "<the ARN of the user or role Keelson scans the account as>";
+  const noPath = o.principalArn ? o.principalArn.replace(/^(arn:aws:iam::\d{12}:role\/).*\/([^/]+)$/, "$1$2") : arn;
+  return {
+    accessEntry: `aws eks create-access-entry --cluster-name ${cluster} --region ${region} \\\n  --principal-arn ${arn} \\\n  --kubernetes-groups ${KUBE_GROUP}`,
+    apply: `aws eks update-kubeconfig --name ${cluster} --region ${region}\nkubectl apply -f keelson-reader.yaml`,
+    configMap: `eksctl create iamidentitymapping --cluster ${cluster} --region ${region} \\\n  --arn ${noPath} \\\n  --username keelson --group ${KUBE_GROUP}`,
+  };
+}

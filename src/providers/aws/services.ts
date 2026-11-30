@@ -1,5 +1,6 @@
 // The reads of one region beyond its network, instances and databases: CloudTrail,
-// Config, KMS, ACM, Secrets Manager, ECR, ECS, EKS, DynamoDB, Cognito, WAF, Systems
+// Config, KMS, ACM, Secrets Manager, ECR, ECS, EKS (and inside its clusters:
+// kubernetes.ts), DynamoDB, Cognito, WAF, Systems
 // Manager documents, CodeBuild, EventBridge, SageMaker, OpenSearch, ElastiCache,
 // Redshift, SNS, SQS, MQ, MSK and EFS, plus EC2 launch templates, volumes, sharing
 // blocks and transit gateways, and RDS snapshots and TLS parameters.
@@ -17,6 +18,7 @@ import { allowsAnyone } from "./policy.ts";
 import { HOME_REGION } from "./sources.ts";
 import { at, bool, find, items, text, type XmlNode } from "../../core/xml.ts";
 import { secretInVariables, secretKindIn } from "../../core/secret-patterns.ts";
+import { readAccessEntries, readInside, readPodIdentities } from "./kubernetes.ts";
 import type {
   AwsDatabase,
   AwsKafka,
@@ -514,11 +516,20 @@ async function readKubernetes(client: AwsClient, region: string): Promise<AwsKub
     const hit = arr(body?.clusterVersions).find((x) => x?.clusterVersion === v);
     versions.set(v, str(hit?.versionStatus) ?? (hit?.status ? String(hit.status).toUpperCase().replace(/-/g, "_") : null));
   }
-  return clusters.map((c) => {
+  return each(clusters, async (c): Promise<AwsKubernetes> => {
     const vpc = c.resourcesVpcConfig ?? {};
     const cidrs = arr(vpc.publicAccessCidrs).map(String);
+    const name = String(c.name ?? "");
+    const mode = str(c.accessConfig?.authenticationMode);
+    // Who the cluster lets in, from AWS; then the cluster's own API, read as the identity this scan signs in as.
+    // A cluster on CONFIG_MAP authentication has no access entries, and EKS refuses to list them.
+    const [accessEntries, podIdentities, inside] = await Promise.all([
+      mode === "CONFIG_MAP" ? [] : client.read("eksAccess", () => readAccessEntries(client, region, name)),
+      client.read("eksAccess", () => readPodIdentities(client, region, name)),
+      readInside(client, region, { name, endpoint: str(c.endpoint), ca: str(c.certificateAuthority?.data), status: str(c.status) }),
+    ]);
     return {
-      name: String(c.name ?? ""),
+      name,
       version: str(c.version),
       publicEndpoint: vpc.endpointPublicAccess === true,
       openToAll: vpc.endpointPublicAccess === true && (cidrs.length === 0 || cidrs.includes("0.0.0.0/0")),
@@ -527,6 +538,11 @@ async function readKubernetes(client: AwsClient, region: string): Promise<AwsKub
       secretsEncrypted: arr(c.encryptionConfig).some((e) => arr(e?.resources).includes("secrets")),
       auditLogs: arr(c.logging?.clusterLogging).some((l) => l?.enabled === true && arr(l?.types).includes("audit")),
       versionStatus: c.version ? (versions.get(c.version) ?? null) : null,
+      authenticationMode: mode,
+      accessEntries,
+      podIdentities,
+      inside: inside.inside,
+      insideError: inside.error,
     };
   });
 }

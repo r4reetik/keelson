@@ -12,7 +12,8 @@
 
 import { MOCK_KNOWN } from "./addresses.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
-import { callerOf, createSession, getRole, machine, organizations, sts, stsWebIdentity } from "./aws-identity.ts";
+import { callerOf, createSession, getRole, machine, organizations, sessionOf, sts, stsWebIdentity } from "./aws-identity.ts";
+import { installMockKubernetes, kubeAnswer, MOCK_EKS, MOCK_EKS_CA_DATA, mockKube, type KeyLookup } from "./kubernetes.ts";
 
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
@@ -300,7 +301,7 @@ const LB_IP = "198.51.100.60";
 const DB_IP = "198.51.100.70";
 const WEB = "i-0web00000000000001";
 
-const instance = (id: string, name: string, o: { ip?: string; sg: string[]; tokens: string; profile?: string }) =>
+const instance = (id: string, name: string, o: { ip?: string; sg: string[]; tokens: string; profile?: string; cluster?: string; hops?: number }) =>
   x(
     "item",
     x(
@@ -313,8 +314,8 @@ const instance = (id: string, name: string, o: { ip?: string; sg: string[]; toke
         o.ip ? x("ipAddress", o.ip) : "",
         x("groupSet", ...o.sg.map((g) => x("item", x("groupId", g)))),
         o.profile ? x("iamInstanceProfile", x("arn", `arn:aws:iam::${MOCK_AWS_ACCOUNT}:instance-profile/${o.profile}`)) : "",
-        x("metadataOptions", x("httpTokens", o.tokens), x("httpEndpoint", "enabled")),
-        x("tagSet", x("item", x("key", "Name"), x("value", name))),
+        x("metadataOptions", x("httpTokens", o.tokens), x("httpEndpoint", "enabled"), o.hops ? x("httpPutResponseHopLimit", o.hops) : ""),
+        x("tagSet", x("item", x("key", "Name"), x("value", name)), o.cluster ? x("item", x("key", "eks:cluster-name"), x("value", o.cluster)) : ""),
       ),
     ),
   );
@@ -381,7 +382,8 @@ const ec2: Record<string, (region: string) => string> = {
         ? [
             // Public, reachable on SSH and HTTPS, IMDSv1 allowed, and running as an administrator.
             instance(WEB, "web-1", { ip: MOCK_AWS_IP, sg: [SG.admin, SG.web], tokens: "optional", profile: "web-admin" }),
-            instance("i-0worker0000000001", "worker-1", { sg: [SG.web], tokens: "required" }),
+            // A node of the EKS cluster "prod", whose metadata service its pods reach (a hop limit of 2).
+            instance("i-0worker0000000001", "worker-1", { sg: [SG.web], tokens: "required", cluster: "prod", hops: 2 }),
           ]
         : []),
     ),
@@ -930,28 +932,81 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
   return undefined;
 }
 
+/**
+ * EKS: the cluster "prod" in eu-west-1, which Keelson can read inside (dev/mock/kubernetes.ts); "legacy" in us-east-1,
+ * empty and still authenticating through the aws-auth ConfigMap; and with mockKube.privateCluster "internal" there
+ * too, whose endpoint is private. null: not found.
+ */
+function eks(path: string, region: string): unknown {
+  const prod = region === WORK;
+  const clusters = prod ? [MOCK_EKS.prod] : region === MOCK_EKS.legacy.region ? [MOCK_EKS.legacy, ...(mockKube.privateCluster ? [MOCK_EKS.internal] : [])] : [];
+  if (path === "/clusters") return { clusters: clusters.map((c) => c.name) };
+  if (path === "/cluster-versions")
+    return {
+      clusterVersions: [
+        { clusterVersion: "1.29", versionStatus: "EXTENDED_SUPPORT" },
+        { clusterVersion: "1.33", versionStatus: "STANDARD_SUPPORT" },
+      ],
+    };
+  const here = clusters.find((c) => path === `/clusters/${c.name}` || path.startsWith(`/clusters/${c.name}/`));
+  if (!here) return null;
+  const rest = path.slice(`/clusters/${here.name}`.length);
+  const open = here !== MOCK_EKS.internal;
+  if (rest === "")
+    return {
+      cluster: {
+        name: here.name,
+        status: "ACTIVE",
+        version: prod ? "1.29" : "1.33",
+        endpoint: `https://${here.host}`,
+        certificateAuthority: { data: MOCK_EKS_CA_DATA },
+        accessConfig: { authenticationMode: prod ? "API_AND_CONFIG_MAP" : "CONFIG_MAP" },
+        resourcesVpcConfig: prod
+          ? { endpointPublicAccess: true, endpointPrivateAccess: false, publicAccessCidrs: ["0.0.0.0/0"] }
+          : open
+            ? { endpointPublicAccess: true, endpointPrivateAccess: true, publicAccessCidrs: ["203.0.113.0/24"] }
+            : { endpointPublicAccess: false, endpointPrivateAccess: true },
+        logging: {
+          clusterLogging: prod
+            ? [
+                { types: ["api"], enabled: true },
+                { types: ["audit", "authenticator"], enabled: false },
+              ]
+            : [{ types: ["api", "audit", "authenticator"], enabled: true }],
+        },
+      },
+    };
+  const admins = `arn:aws:iam::${MOCK_AWS_ACCOUNT}:role/platform-admins`;
+  const nodes = `arn:aws:iam::${MOCK_AWS_ACCOUNT}:role/eks-node-role`;
+  if (rest === "/access-entries") return prod ? { accessEntries: [admins, nodes] } : null;
+  if (rest === `/access-entries/${admins}`) return { accessEntry: { principalArn: admins, type: "STANDARD", kubernetesGroups: [] } };
+  if (rest === `/access-entries/${nodes}`) return { accessEntry: { principalArn: nodes, type: "EC2_LINUX", kubernetesGroups: ["system:nodes"] } };
+  if (rest === `/access-entries/${admins}/access-policies`)
+    return {
+      associatedAccessPolicies: [
+        { policyArn: "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy", accessScope: { type: "cluster", namespaces: [] } },
+      ],
+    };
+  if (rest === `/access-entries/${nodes}/access-policies`) return { associatedAccessPolicies: [] };
+  if (rest === "/pod-identity-associations")
+    return { associations: prod ? [{ associationId: "a-0mock0000000001", namespace: "monitoring", serviceAccount: "node-agent" }] : [] };
+  if (rest === "/pod-identity-associations/a-0mock0000000001")
+    return { association: { namespace: "monitoring", serviceAccount: "node-agent", roleArn: `arn:aws:iam::${MOCK_AWS_ACCOUNT}:role/app-server` } };
+  return null;
+}
+
+/** Who signed a presigned request (EKS's token): the mock key's user, or a session the mock handed out. */
+const keyLookup: KeyLookup = (keyId) => {
+  if (keyId === MOCK_AWS_KEY_ID)
+    return { secret: MOCK_AWS_TOKEN.slice(MOCK_AWS_TOKEN.indexOf(":") + 1), token: null, arn: `arn:aws:iam::${MOCK_AWS_ACCOUNT}:user/keelson` };
+  const s = sessionOf(keyId);
+  return s?.secret ? { secret: s.secret, token: s.token, arn: s.arn } : null;
+};
+
 /** REST-JSON services read with GET: EKS, OpenSearch, MQ, MSK, EFS. undefined: not one of them; null: not found. */
 function restJson(service: string, path: string, region: string): unknown {
   const work = region === WORK;
-  if (service === "eks") {
-    if (path === "/clusters") return { clusters: work ? ["prod"] : [] };
-    if (path === "/clusters/prod")
-      return {
-        cluster: {
-          name: "prod",
-          version: "1.29",
-          resourcesVpcConfig: { endpointPublicAccess: true, endpointPrivateAccess: false, publicAccessCidrs: ["0.0.0.0/0"] },
-          logging: {
-            clusterLogging: [
-              { types: ["api"], enabled: true },
-              { types: ["audit", "authenticator"], enabled: false },
-            ],
-          },
-        },
-      };
-    if (path === "/cluster-versions") return { clusterVersions: [{ clusterVersion: "1.29", versionStatus: "EXTENDED_SUPPORT" }] };
-    return null;
-  }
+  if (service === "eks") return eks(decodeURIComponent(path), region);
   if (service === "es") {
     if (path === "/2021-01-01/domain") return { DomainNames: work ? [{ DomainName: "logs" }] : [] };
     if (path === "/2021-01-01/opensearch/domain/logs")
@@ -1059,6 +1114,7 @@ function rdsMock(action: string, q: URLSearchParams, region: string): string | n
 export function installMockAws(o: MockOptions = {}): () => void {
   const real = globalThis.fetch;
   const restoreTrivy = installMockTrivy(o.trivy);
+  const restoreKube = installMockKubernetes(keyLookup);
   const regions = ["us-east-1", WORK, ...(o.refuseRegions ?? [])];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
@@ -1066,6 +1122,11 @@ export function installMockAws(o: MockOptions = {}): () => void {
     const local = await machine(url, init);
     if (local) return local;
     if (!url.hostname.endsWith(".amazonaws.com")) return real(input as string, init);
+    // A cluster's Kubernetes API, reached here when a mock network sends it on with fetch.
+    if (url.hostname.endsWith(".eks.amazonaws.com")) {
+      const answer = kubeAnswer(url, init, keyLookup);
+      if (answer) return answer;
+    }
     o.onRequest?.(url, init);
     const xml = (body: string, status = 200) => new Response(`<?xml version="1.0"?>${body}`, { status, headers: { "content-type": "text/xml" } });
     const fail = (status: number, code: string, message: string) => xml(x("ErrorResponse", x("Error", x("Code", code), x("Message", message))), status);
@@ -1237,5 +1298,6 @@ export function installMockAws(o: MockOptions = {}): () => void {
   return () => {
     globalThis.fetch = real;
     restoreTrivy();
+    restoreKube();
   };
 }

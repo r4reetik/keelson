@@ -42,6 +42,7 @@ import { inCloudflare, isInternal } from "../../core/cloudflare-ranges.ts";
 import { secretInVariables, secretKindIn } from "../../core/secret-patterns.ts";
 import { allowsAnyone, deniesPlainHttp, escalationPaths, list, otherAccounts, type Statement } from "./policy.ts";
 import { readServices } from "./services.ts";
+import { noteKubernetes } from "./kubernetes.ts";
 
 const REGION_CONCURRENCY = 4;
 const ITEM_CONCURRENCY = 6;
@@ -62,7 +63,9 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
   client.note("identity", true);
   const accountId = text(find(identity, "Account")) ?? "";
   client.accountId = accountId;
-  const rootKey = /:root$/.test(text(find(identity, "Arn")) ?? "");
+  const callerArn = text(find(identity, "Arn")) ?? "";
+  const rootKey = /:root$/.test(callerArn);
+  const identityArn = await iamArnOf(client, callerArn);
   // The alias is only a display name: an account without one, or a key that can't read it, shows its ID.
   const accountName = await client
     .query("iam", HOME_REGION, "ListAccountAliases")
@@ -108,6 +111,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
   regions.sort((a, b) => a.name.localeCompare(b.name));
   // Every region refused: that is a permission problem, not a quiet account.
   if (!regions.length && refusal) for (const k of AWS_SOURCE_KEYS) if (AWS_SOURCES[k].regional) client.note(k, false, refusal);
+  noteKubernetes(client, regions, identityArn);
 
   onProgress({ phase: "Reading CloudFront and Route 53" });
   const [distributions, hostedZones, ec2Prefixes] = await Promise.all([
@@ -121,6 +125,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
     accountName,
     now: Date.now(),
     unreadable: [...client.coverage.values()].filter((c) => !c.ok).map((c) => c.key),
+    identityArn,
     rootKey,
     root,
     passwordPolicy,
@@ -525,8 +530,35 @@ async function resolvePrefixLists(client: AwsClient, region: string, groups: Aws
   }
 }
 
+/**
+ * The IAM user or role Keelson signs in as, which an EKS access entry names. A role's session doesn't say the role's
+ * path, so IAM is asked for it (SecurityAudit allows iam:GetRole); without an answer, the role is named without one.
+ */
+async function iamArnOf(client: AwsClient, caller: string): Promise<string | null> {
+  const session = /^arn:aws:sts::(\d{12}):assumed-role\/([^/]+)\//.exec(caller);
+  if (!session) return /^arn:aws:iam::\d{12}:(user|role)\//.test(caller) ? caller : null;
+  const arn = await client
+    .query("iam", HOME_REGION, "GetRole", { RoleName: session[2] })
+    .then((d) => text(find(d, "Role"), "Arn"))
+    .catch(() => null);
+  return arn ?? `arn:aws:iam::${session[1]}:role/${session[2]}`;
+}
+
+/** The EKS cluster an instance is a node of, from the tags managed node groups, Karpenter, Auto Mode and eksctl put on it. */
+function clusterOf(tags: XmlNode[]): string | null {
+  for (const t of tags) {
+    const key = text(t, "key") ?? "";
+    const value = text(t, "value");
+    if ((key === "eks:cluster-name" || key === "aws:eks:cluster-name" || key === "eks:eks-cluster-name") && value) return value;
+    const owned = /^kubernetes\.io\/cluster\/(.+)$/.exec(key);
+    if (owned && (value === "owned" || value === "shared")) return owned[1];
+  }
+  return null;
+}
+
 function toInstance(i: XmlNode): AwsInstance {
   const meta = at(i, "metadataOptions");
+  const hops = Number(text(meta, "httpPutResponseHopLimit"));
   return {
     id: text(i, "instanceId") ?? "",
     name: text(
@@ -541,6 +573,8 @@ function toInstance(i: XmlNode): AwsInstance {
     // "arn:aws:iam::<account>:instance-profile/<path>/<name>"
     profile: (text(i, "iamInstanceProfile", "arn") ?? "").split("/").pop() || null,
     userDataSecret: undefined,
+    hopLimit: Number.isInteger(hops) && hops > 0 ? hops : null,
+    cluster: clusterOf(items(i, "tagSet")),
   };
 }
 

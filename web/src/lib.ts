@@ -10,6 +10,7 @@ export * from "../../src/shared/providers.ts";
 export * from "../../src/shared/github.ts";
 export * from "../../src/shared/alibaba.ts";
 export * from "../../src/shared/gcp.ts";
+export { eksAccessCommands, kubeRoleYaml, KUBE_GROUP, KUBE_ROLE } from "../../src/shared/aws.ts";
 export * from "../../src/shared/googleworkspace.ts";
 export * from "../../src/shared/dependencies.ts";
 export * from "../../src/shared/images.ts";

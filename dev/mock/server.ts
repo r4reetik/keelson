@@ -12,6 +12,7 @@ import { env } from "../../src/env.ts";
 import { installMockCloudflare, MOCK_ACCOUNT, MOCK_ACCOUNT_2, MOCK_ACCOUNT_3, MOCK_TOKEN_2 } from "./cloudflare.ts";
 import { installMockVercel } from "./vercel.ts";
 import { installMockAws, mockAws } from "./aws.ts";
+import { mockKube } from "./kubernetes.ts";
 import { mockMachine } from "./aws-identity.ts";
 import { machineEnv } from "../../src/providers/aws/credentials.ts";
 import { installMockAlibaba, mockAlibaba } from "./alibaba.ts";
@@ -49,6 +50,8 @@ export const MOCK_PASSWORD = "mock-password";
 installMockCloudflare();
 installMockVercel();
 installMockAws();
+// The account's second EKS cluster has a private endpoint, so Data coverage shows what a cluster Keelson can't reach looks like.
+mockKube.privateCluster = true;
 // The mock Keelson runs as an ECS task, so "This machine's role" signs in as its task role and can assume the mock
 // accounts' KeelsonAudit role (dev/mock/aws-identity.ts).
 mockMachine.kind = "ecs";

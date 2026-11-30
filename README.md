@@ -118,6 +118,19 @@ credentials in memory, and only the variable's name and the kind found are kept.
 
 Per-region settings are only judged where something runs, so an empty region doesn't fill the list.
 
+**Inside EKS clusters**, once a cluster lets Keelson in (an access entry and a read-only ClusterRole, see
+[docs/eks.md](docs/eks.md)), Keelson reads the cluster's own Kubernetes API with the identity it already uses for the account. It finds:
+- role bindings that give anonymous or every signed-in user access, or cluster-admin to users, groups and service accounts;
+- workloads whose service account can take over the cluster or read every Secret;
+- workloads that can take over their node (privileged, the host's network or processes, the container runtime's socket);
+- credentials in environment variables;
+- databases put on an internet-facing load balancer.
+
+Each workload is rated by whether the internet reaches it. From AWS alone, Keelson also finds:
+- nodes whose IAM role any pod can take;
+- accounts outside the entity that can administer a cluster;
+- pods that act as an administrator role.
+
 ### Alibaba Cloud
 
 One account per AccessKey, read in every region ECS lists. Keelson asks for a custom RAM policy
@@ -265,9 +278,9 @@ Each vulnerability says where it is fixed: in the base image (it came with a lay
 repository's code (it still depends on a vulnerable version), by a rebuild (the code already moved on and the
 image is behind it), or in the image's own build. Keelson keeps the packages, the vulnerabilities and the kind and
 place of each credential, never an image's files or a credential's value. Scanners run at the lowest priority on
-at most half the machine's cores, so a scan doesn't take over a laptop. Kubernetes workloads (EKS, ACK) and Lambda functions
-built from an image aren't read yet, and GitHub doesn't let a GitHub App pull private packages, so those are
-listed with where they run but not scanned.
+at most half the machine's cores, so a scan doesn't take over a laptop. The workloads of EKS clusters that let Keelson in are read
+with how the internet reaches them. ACK and GKE workloads and Lambda functions built from an image aren't read yet, and GitHub
+doesn't let a GitHub App pull private packages, so those are listed with where they run but not scanned.
 
 ### Sonar: external attack surface
 
@@ -435,6 +448,11 @@ Keelson signs in to AWS in one of four ways, chosen in Add accounts:
   a role and a profile, and a certificate for Keelson.
 - **An OIDC token** the platform Keelson runs on gives it: a Kubernetes service account token file, or Google Cloud's or Azure's
   metadata service, traded for a role through an OpenID Connect provider in IAM.
+
+**EKS clusters**, to be read from inside, take two more steps each: an access entry that puts the identity
+Keelson signs in as into the Kubernetes group `keelson-readers`, and Keelson's read-only ClusterRole. Add accounts
+shows both, and [docs/eks.md](docs/eks.md) explains them. Keelson uses no other credential for this, and never
+reads Secrets.
 
 SecurityAudit reads configuration only: it can't change anything and can't read what is stored in your
 buckets or databases. Temporary keys pasted by hand (the ones starting with ASIA) aren't accepted because they expire
@@ -609,7 +627,7 @@ history, email domains and alert destinations.
 
 ## Security and privacy
 
-- **Read-only.** The scanner only sends GET requests to every provider, GraphQL analytics queries to Cloudflare (GraphQL is POST by design, and query-only), to GitHub one request for an installation token limited to read permissions, and to AWS services whose APIs only accept POST (CloudTrail, KMS, ECS and others) the read actions Keelson names: Describe, List and Get calls, refused by the client before they're sent if they aren't on its list. Alibaba Cloud's APIs accept GET for changes too, so there the client sends only the Describe, List and Get actions its RAM policy names, and refuses any other. Tests run full scans of each provider and fail if any request is anything else. GitHub secret scanning alerts are read without the secret's value, and GitHub webhook URLs are stored without their paths. Vercel environment variables are listed without their values, drain and webhook URLs are stored without their paths or secrets, and AWS and Alibaba Cloud policy documents, secrets' values, environment variables and start-up scripts are never stored (Keelson never asks for a secret's value; environment variables and start-up scripts are scanned for credentials in memory, and only the kind found is kept).
+- **Read-only.** The scanner only sends GET requests to every provider, GraphQL analytics queries to Cloudflare (GraphQL is POST by design, and query-only), to GitHub one request for an installation token limited to read permissions, and to AWS services whose APIs only accept POST (CloudTrail, KMS, ECS and others) the read actions Keelson names: Describe, List and Get calls, refused by the client before they're sent if they aren't on its list. Alibaba Cloud's APIs accept GET for changes too, so there the client sends only the Describe, List and Get actions its RAM policy names, and refuses any other. An EKS cluster that lets Keelson in is sent GET requests only, for the lists Keelson's ClusterRole allows and the aws-auth ConfigMap: never a Secret. Tests run full scans of each provider and fail if any request is anything else. GitHub secret scanning alerts are read without the secret's value, and GitHub webhook URLs are stored without their paths. Vercel environment variables are listed without their values, drain and webhook URLs are stored without their paths or secrets, and AWS and Alibaba Cloud policy documents, secrets' values, environment variables and start-up scripts are never stored (Keelson never asks for a secret's value; environment variables and start-up scripts are scanned for credentials in memory, and only the kind found is kept).
 - **Local.** Findings and tokens stay in the data directory. The database, tokens and backups are readable by your user only, and so is the directory when Keelson creates it.
   Tokens live in `credentials.json`, apart from the database, which only holds a reference to each one.
 - **Contained.**

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Inside EKS clusters.** An AWS account's scan now reads each EKS cluster's own Kubernetes API, with the IAM user or role Keelson already uses for the account and no other credential: the token is the one `aws eks get-token` makes, signed for that cluster only. To let Keelson in, add an access entry that puts that identity in the Kubernetes group `keelson-readers`, and apply Keelson's read-only ClusterRole. Add accounts → AWS shows both with the identity filled in, as does a cluster's row under **Scans → Data coverage**, and docs/eks.md explains them. Keelson only lists workloads, Services, Ingresses, service accounts and role bindings, and gets the aws-auth ConfigMap. It never reads Secrets or any other ConfigMap, and keeps no environment variable value or annotation.
+
+  Ten new checks (AEK-001 to AEK-010):
+  - role bindings that give anonymous or every signed-in user access, or cluster-admin to users, groups and service accounts;
+  - workloads whose service account can take over the cluster or read every Secret;
+  - workloads that can take over their node;
+  - credentials in environment variables;
+  - databases and SSH on an internet-facing load balancer;
+  - nodes whose IAM role any pod can take;
+  - AWS accounts outside the entity that can administer a cluster;
+  - clusters still authenticating through aws-auth only;
+  - pods that act as an administrator role through EKS Pod Identity or IRSA.
+
+  A workload is rated by whether an internet-facing load balancer sends to it, and EKS's own add-ons in kube-system aren't judged for the access they need. The last four need only AWS's side, so they work before any cluster lets Keelson in. EKS workloads also appear on the **Images** page, so the images they run are scanned and rated by how the internet reaches them instead of as "pulled lately". A cluster Keelson can't reach (a private endpoint, outside its VPC and any network on the Networks page) or isn't let into is listed under Data coverage with the reason, and the other clusters still get their findings.
+
 ## 0.20.0
 
 - **Search across Keelson.** Press **Ctrl+K** (**⌘K** on a Mac), **/**, or **Search** in the top bar, and type: a finding, a hostname, an address, a resource, a repository, a zone or project, a load balancer, a domain, an image, a package, a CVE, a check ID, a known address, a page or an account. Results are grouped by what they are, best answer first (an address typed in full is listed before the findings that mention it), each group lists its best few with how many there are, and **See all** opens that kind's own page with the search applied, where the count is the same. Enter opens a result, Ctrl+Enter (⌘+Enter) opens it in a new tab, and choosing an account or an entity shows it. A finding is found by its owner and note too, as they are now. The search covers the accounts in view; from a narrower view, **Search All accounts** widens it. It never looks outside the entities you may see. What scans hold is answered from memory in a few milliseconds; what scanners found in repositories and images is read from disk the first time after a scan, with a spinner meanwhile, and typing is never held up by either.

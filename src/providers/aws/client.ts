@@ -14,7 +14,7 @@
 // ends, and once more if AWS says it already has.
 
 import { AWS_SOURCES, HOME_REGION, type AwsSourceKey } from "./sources.ts";
-import { awsEncode, canonicalQuery, EMPTY_SHA256, signGet, signPost, type AwsCredentials } from "./sigv4.ts";
+import { awsEncode, canonicalQuery, eksToken, EMPTY_SHA256, signGet, signPost, type AwsCredentials } from "./sigv4.ts";
 import { Credentials } from "./session.ts";
 import { find, parseXml, text, type XmlNode } from "../../core/xml.ts";
 import { CREDENTIAL_SEPARATOR } from "../../shared/providers.ts";
@@ -141,6 +141,8 @@ interface Request {
   headers?: Record<string, string>;
   /** A JSON body: only rpc() sets one, for a read action of a POST-only API. */
   body?: string;
+  /** `path` is already percent-encoded. */
+  encoded?: boolean;
 }
 
 export class AwsClient {
@@ -185,10 +187,21 @@ export class AwsClient {
     return parseXml(await this.#send({ service, region, host, path, query, headers }));
   }
 
-  /** A REST-JSON read: Lambda, GuardDuty, EKS, OpenSearch ("es"), EFS ("elasticfilesystem"), MQ, MSK ("kafka"). */
-  async json(service: string, region: string, path: string, query: Record<string, string> = {}): Promise<Json> {
-    const body = await this.#send({ service, region, host: `${service}.${region}.amazonaws.com`, path, query });
+  /**
+   * A REST-JSON read: Lambda, GuardDuty, EKS, OpenSearch ("es"), EFS ("elasticfilesystem"), MQ, MSK ("kafka"). Each
+   * segment of `path` is encoded, unless `encoded` says the caller did (a segment holding an ARN, whose "/" is part of it).
+   */
+  async json(service: string, region: string, path: string, query: Record<string, string> = {}, encoded = false): Promise<Json> {
+    const body = await this.#send({ service, region, host: `${service}.${region}.amazonaws.com`, path, query, encoded });
     return body ? JSON.parse(body) : null;
+  }
+
+  /**
+   * The token an EKS cluster's API takes, for the identity this client signs in as (see kubernetes.ts). Made here, so a
+   * role's session is renewed before it ends like any other request's.
+   */
+  async kubernetesToken(cluster: string, region: string): Promise<string> {
+    return eksToken(await this.#creds.get(), cluster, region);
   }
 
   /**
@@ -298,7 +311,10 @@ export class AwsClient {
       for (let attempt = 0; ; attempt++) {
         this.calls++;
         const qs = canonicalQuery(req.query);
-        const path = req.path.split("/").map(awsEncode).join("/");
+        const path = req.encoded ? req.path : req.path.split("/").map(awsEncode).join("/");
+        // SigV4 signs every service's path encoded twice, except S3's. It only differs where a segment held a character
+        // that had to be escaped, such as an ARN's ":" and "/".
+        const signed = req.service === "s3" ? path : path.split("/").map(awsEncode).join("/");
         const creds = await this.#creds.get();
         let res: Response;
         try {
@@ -307,8 +323,8 @@ export class AwsClient {
             signal: AbortSignal.timeout(TIMEOUT_MS),
             headers:
               req.body != null
-                ? signPost(creds, { ...req, path }, req.body)
-                : signGet(creds, { ...req, path, headers: { ...req.headers, "x-amz-content-sha256": EMPTY_SHA256 } }),
+                ? signPost(creds, { ...req, path: signed }, req.body)
+                : signGet(creds, { ...req, path: signed, headers: { ...req.headers, "x-amz-content-sha256": EMPTY_SHA256 } }),
             body: req.body,
           });
         } catch (e) {

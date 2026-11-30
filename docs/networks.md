@@ -12,6 +12,10 @@ A platform you host yourself is the plainest case: a Gitea instance at an addres
 office network, with a certificate from the company's own authority. Add a network with that certificate (and the
 proxy into the office network, if Keelson runs outside it), and choose it for Gitea.
 
+An EKS cluster with a private API endpoint is the same case: choose for AWS a network whose proxy reaches the
+cluster's VPC. The cluster's own certificate authority is trusted for its requests without adding it here
+([eks.md](eks.md)).
+
 ## What a network is
 
 A network is one or both of:
