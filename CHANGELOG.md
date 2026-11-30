@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.21.0
+
 - **Inside EKS clusters.** An AWS account's scan now reads each EKS cluster's own Kubernetes API, with the IAM user or role Keelson already uses for the account and no other credential: the token is the one `aws eks get-token` makes, signed for that cluster only. To let Keelson in, add an access entry that puts that identity in the Kubernetes group `keelson-readers`, and apply Keelson's read-only ClusterRole. Add accounts → AWS shows both with the identity filled in, as does a cluster's row under **Scans → Data coverage**, and docs/eks.md explains them. Keelson only lists workloads, Services, Ingresses, service accounts and role bindings, and gets the aws-auth ConfigMap. It never reads Secrets or any other ConfigMap, and keeps no environment variable value or annotation.
 
   Ten new checks (AEK-001 to AEK-010):
