@@ -12,11 +12,14 @@ import {
   ago,
   api,
   EVERY_ENTITY,
+  haystack,
   holds,
+  holdsWords,
   knownAddressesCsv,
   parseCidr,
   parsePaste,
   plural,
+  searchWords,
   sharesAddresses,
   sortLabels,
   tagProblem,
@@ -28,6 +31,7 @@ import {
   type KnownAddressInput,
   type KnownAddressRow,
 } from "../lib.ts";
+import { SearchBox } from "../components/search.tsx";
 import { useShell } from "../shell.tsx";
 import { DialogHeader, FormGrid, ListCard, Page, PageState } from "../components/ui.tsx";
 import { CopyMenu, DownloadCsvButton, downloadCsv, SelectionBar, SelectPage, SelectRow, useSelection } from "../components/selection.tsx";
@@ -50,7 +54,8 @@ export function AddressesPage() {
   const { params } = useLocation();
   const [prefill] = useState(() => (params.get("add") ?? "").split(",").filter(Boolean).join("\n"));
   const [modal, setModal] = useState<Modal>(prefill && can("addresses") ? { kind: "add" } : null);
-  const [q, setQ] = useState("");
+  // A link from the search across the app (?q=) lands on what it found.
+  const [q, setQ] = useState(() => params.get("q") ?? "");
   const [tag, setTag] = useState("all");
   const [applies, setApplies] = useState("all");
   const [page, setPage] = useState(1);
@@ -62,6 +67,7 @@ export function AddressesPage() {
   const tags = useMemo(() => sortLabels(entries.flatMap((e) => e.tags)), [entries]);
   const shown = useMemo(() => {
     const term = q.trim().toLowerCase();
+    const words = searchWords(term);
     // An address or range typed finds the entries that hold it or share addresses with it.
     const asRange = parseCidr(term) ? term : null;
     return entries.filter(
@@ -71,7 +77,8 @@ export function AddressesPage() {
         (!term ||
           (asRange
             ? holds(e.cidr, asRange) || sharesAddresses(e.cidr, asRange)
-            : `${e.cidr} ${e.tags.join(" ")} ${e.note ?? ""}`.toLowerCase().includes(term))),
+            : // Every word typed, in any of them: the rule the search across the app finds entries by.
+              holdsWords(haystack([e.cidr, ...e.tags, e.note]), words))),
     );
   }, [entries, q, tag, applies]);
 
@@ -158,16 +165,15 @@ export function AddressesPage() {
               </SelectionBar>
             ) : (
               <>
-                <Input
-                  aria-label="Search known addresses"
-                  className="w-full sm:w-72"
+                <SearchBox
+                  label="Search known addresses"
+                  className="sm:w-72"
                   placeholder="Search by address, tag or note"
                   value={q}
-                  onChange={(e) => {
-                    setQ(e.target.value);
+                  onChange={(term) => {
+                    setQ(term);
                     setPage(1);
                   }}
-                  autoComplete="off"
                 />
                 <Select
                   aria-label="Tag"

@@ -20,7 +20,7 @@ import {
   PlusIcon,
   TrashIcon,
 } from "@phosphor-icons/react";
-import { useShell } from "../shell.tsx";
+import { useScanStatusPart, useShell } from "../shell.tsx";
 import {
   api,
   ago,
@@ -64,8 +64,11 @@ const SCANNED = PLATFORMS.map((p) => `${PROVIDER_INFO[p].label} ${PROVIDER_INFO[
 const DESCRIPTION = `The ${SCANNED.slice(0, -1).join(", ")} and ${SCANNED[SCANNED.length - 1]} Keelson scans, grouped by the company or team that owns them. An entity can hold accounts on several platforms, has its own email domains and alerts, and you choose which entities appear together in All accounts. Sonar adds an Internet account to an entity, to see it from outside.`;
 
 export function AccountsPage() {
-  const { dataVersion, status, refreshSession, setScope, startScan, can, limited } = useShell();
-  const { data, error, loading, reload } = useApi<{ entities: Entity[] }>("/api/accounts", [dataVersion, status?.running, status?.accountId]);
+  const { dataVersion, refreshSession, setScope, startScan, can, limited } = useShell();
+  // Asked for again as each queued account starts and finishes. Only that part of the status is read, so the page
+  // isn't drawn again each time a scan's progress moves.
+  const turn = useScanStatusPart((s) => `${!!s?.running}|${s?.accountId ?? ""}`);
+  const { data, error, loading, reload } = useApi<{ entities: Entity[] }>("/api/accounts", [dataVersion, turn]);
   const toasts = useKumoToastManager();
   const [modal, setModal] = useState<Modal>(null);
   // Links from before Add accounts had its own pages (?add=1, &provider=, &entity=) go there instead.

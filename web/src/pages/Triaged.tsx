@@ -3,12 +3,27 @@
 // axis; "All changes" lists every triage change and scan outcome, newest first.
 
 import { useMemo, useState } from "react";
-import { Badge, Button, Empty, Input, Pagination, Select, Tabs, Link } from "@cloudflare/kumo";
+import { Badge, Button, Empty, Pagination, Select, Tabs, Link } from "@cloudflare/kumo";
 import { CaretRightIcon, ClipboardTextIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
-import { ago, clampPage, dateOnly, navigate, num, setParams, useLocation, type FindingEvent, type TriagedFinding, type TriagedResponse } from "../lib.ts";
+import {
+  ago,
+  clampPage,
+  dateOnly,
+  haystack,
+  holdsWords,
+  navigate,
+  num,
+  searchWords,
+  setParams,
+  useLocation,
+  type FindingEvent,
+  type TriagedFinding,
+  type TriagedResponse,
+} from "../lib.ts";
 import { ListCard, NoRows, Page, PageState, PlatformMark, Row, SeverityBadge, Stat, StatusBadge } from "../components/ui.tsx";
 import { FindingDialog } from "../components/triage.tsx";
+import { SearchBox } from "../components/search.tsx";
 import { describeEvent, LANE_LABEL, LaneLegend, laneSegments, StatusLane, Timeline, type LaneState } from "../components/history.tsx";
 
 const TITLE = "Triaged";
@@ -50,18 +65,16 @@ export function TriagedPage() {
   const since = period === ALL ? null : now - Number(period) * DAY;
   const all = data?.findings ?? [];
   // Everything but the state filter, so the tiles count what the other filters show.
+  const words = useMemo(() => searchWords(q), [q]);
   const base = useMemo(
     () =>
       all.filter((f) => {
         if (since != null && Date.parse(lastChangeAt(f)) < since) return false;
         if (account !== ALL && f.accountId !== account) return false;
-        if (q) {
-          const hay = `${f.title} ${f.resource} ${f.zone ?? ""} ${f.checkId} ${f.account} ${f.triage?.owner ?? ""} ${f.triage?.note ?? ""}`.toLowerCase();
-          if (!hay.includes(q.toLowerCase())) return false;
-        }
-        return true;
+        // Every word typed, in any of them: the same rule as the Findings page and the search across the app.
+        return !words.length || holdsWords(haystack([f.title, f.resource, f.zone, f.checkId, f.account, f.triage?.owner, f.triage?.note]), words);
       }),
-    [all, since, account, q],
+    [all, since, account, words],
   );
   const rows = useMemo(() => (state === ALL ? base : base.filter((f) => stateOf(f) === state)), [base, state]);
   const lanes = useMemo(() => new Map(rows.map((f) => [f.fingerprint, laneSegments(f, now)])), [rows, now]);
@@ -109,12 +122,12 @@ export function TriagedPage() {
 
   const toolbar = (
     <div className="flex w-full flex-wrap items-center gap-2">
-      <Input
-        className="w-full min-w-48 sm:w-auto sm:flex-1"
-        aria-label="Search triaged findings"
+      <SearchBox
+        className="sm:w-auto sm:flex-1"
+        label="Search triaged findings"
         placeholder="Search findings, hosts, owners, notes"
         value={q}
-        onChange={(e) => param("q", "")(e.target.value)}
+        onChange={param("q", "")}
       />
       <Select
         aria-label="Current state"

@@ -1,21 +1,48 @@
 // Vercel projects: who can open their deployments, the firewall, how secrets are
 // stored, and open findings, one row per project. The Vercel counterpart of Zones.
 
-import { Input, Switch, Table, Link } from "@cloudflare/kumo";
+import { useMemo } from "react";
+import { Switch, Table, Link } from "@cloudflare/kumo";
 import { useScopedApi, useShell } from "../shell.tsx";
-import { num, plural, SCORED_SEVERITIES, setParams, totalScored, useLocation, type ProjectRow, type ProjectsResponse } from "../lib.ts";
+import {
+  num,
+  plural,
+  SCORED_SEVERITIES,
+  SEARCH_TEXT,
+  searchRows,
+  setParams,
+  totalScored,
+  useLocation,
+  type ProjectRow,
+  type ProjectsResponse,
+} from "../lib.ts";
 import { Flag, ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText } from "../components/ui.tsx";
 import { CopyMenu } from "../components/selection.tsx";
+import { SearchBox } from "../components/search.tsx";
+import { usePaged } from "../components/paging.tsx";
 
 const TITLE = "Projects";
 const DESCRIPTION = "Every Vercel project: who can open its deployments, whether the firewall runs, and how its secrets are stored.";
 
+const NONE: ProjectRow[] = [];
 const RULESET: Record<string, string> = { bot_protection: "Bots", ai_bots: "AI bots", owasp: "OWASP", vercel_ruleset: "Vercel", traffic_sources: "Sources" };
 
 export function ProjectsPage() {
   const { multi } = useShell();
   const { params } = useLocation();
   const { data, error, loading, reload } = useScopedApi<ProjectsResponse>("/api/projects");
+  const q = params.get("q") || "";
+  const issuesOnly = params.get("issues") === "1";
+  const every = data?.projects ?? NONE;
+  // Every project that matches, for the count and Copy shown; fifty of them are drawn.
+  const projects = useMemo(
+    () =>
+      searchRows(every, q, SEARCH_TEXT.project)
+        .filter((p) => !issuesOnly || totalScored(p.findings) > 0)
+        .sort((a, b) => totalScored(b.findings) - totalScored(a.findings) || a.name.localeCompare(b.name)),
+    [every, q, issuesOnly],
+  );
+  const { shown, pager } = usePaged(projects, [q, issuesOnly]);
   if (error || !data?.scan || !data.projects) {
     return (
       <PageState
@@ -29,12 +56,6 @@ export function ProjectsPage() {
       />
     );
   }
-  const q = (params.get("q") || "").toLowerCase();
-  const issuesOnly = params.get("issues") === "1";
-  const projects = data.projects
-    .filter((p) => (!q || `${p.name} ${p.account || ""} ${p.domains.join(" ")}`.toLowerCase().includes(q)) && (!issuesOnly || totalScored(p.findings) > 0))
-    .sort((a, b) => totalScored(b.findings) - totalScored(a.findings) || a.name.localeCompare(b.name));
-
   const cols: [string, (p: ProjectRow) => React.ReactNode][] = [
     ["Previews", (p) => <Flag value={p.previews !== "Public"} on={p.previews} off="Public" />],
     ["*.vercel.app URLs", (p) => <Flag value={p.productionUrls !== "Public"} on="Protected" off="Public" warn={p.domains.length === 0} />],
@@ -65,12 +86,12 @@ export function ProjectsPage() {
       <ListCard
         toolbar={
           <>
-            <Input
-              className="w-full min-w-48 sm:w-72"
-              aria-label="Search projects"
+            <SearchBox
+              className="sm:w-72"
+              label="Search projects"
               placeholder="Search projects or domains"
-              value={params.get("q") || ""}
-              onChange={(e) => setParams({ q: e.target.value || null })}
+              value={q}
+              onChange={(term) => setParams({ q: term || null })}
             />
             <span className="inline-flex items-center gap-2 text-sm text-kumo-subtle">
               <Switch
@@ -93,12 +114,15 @@ export function ProjectsPage() {
           </>
         }
         footer={
-          <span>
-            {projects.length === data.projects.length
-              ? plural(data.projects.length, "project")
-              : `${num(projects.length)} of ${plural(data.projects.length, "project")}`}{" "}
-            · most findings first
-          </span>
+          <>
+            <span>
+              {projects.length === data.projects.length
+                ? plural(data.projects.length, "project")
+                : `${num(projects.length)} of ${plural(data.projects.length, "project")}`}{" "}
+              · most findings first
+            </span>
+            {pager}
+          </>
         }
       >
         {!projects.length ? (
@@ -117,7 +141,7 @@ export function ProjectsPage() {
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {projects.map((p) => {
+              {shown.map((p) => {
                 // Findings record the project as their zone; the account is part of the link, as two teams can share a project name.
                 const href = `/findings?zone=${encodeURIComponent(p.name)}${p.accountId ? `&account=${p.accountId}` : ""}&status=all`;
                 return (

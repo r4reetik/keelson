@@ -363,6 +363,35 @@ exposure and load balancer links carry theirs (`ranges`, any port, at most 50), 
 and load balancer rows. `resources()` and `surface()` in `src/server/scope.ts` replace `ranges` with `admits` for each
 row's entity when a page asks, and Sonar's address rows get `known`, the tags of the entries that hold the address.
 
+## Search across the app
+
+The palette in the top bar (Ctrl+K, ⌘K or "/") asks `GET /api/search?q=…&part=quick|deep` for the scope on screen,
+both parts at once, and shows each as it arrives. Pages, accounts and a few actions are matched in the browser.
+
+`quick` is answered from memory. The first search after a scan turns each account's latest scan into an index
+(`src/server/search.ts`): for every finding and every row of its inventory (zones, projects, regions, resources,
+repositories, and Sonar's hostnames, addresses, load balancers and domains), the row's text in lowercase and the
+little a result shows. The index is kept until the account is scanned again or renamed. A search walks those
+strings: a few milliseconds for a hundred thousand rows, in slices that step aside for other requests, and dropped
+when the browser has already asked for the next search. Checks come from the catalog, known addresses from their
+table (an address typed finds the entries that hold it). Triage is read when the search is made, so a finding is
+found by an owner or a note set a moment ago and shows where it stands now.
+
+`deep` is what scanners found inside repositories and images: packages by name and vulnerabilities by ID from each
+account's dependency index (`dependencyNames` in `src/server/sbom.ts`), and images and their vulnerabilities through
+the Images page's own lists. These are read from each account's cache on disk the first time after a scan, which
+can take a second on a large registry; the palette shows a spinner for that part and lists the rest meanwhile.
+
+One rule decides a match everywhere (`src/shared/search.ts`): what is typed is split into words, and a row matches
+when its text holds every word. The text of each kind of row is defined once (`SEARCH_TEXT`) and used by the page
+that lists it and by the index, so a group's count in the palette is the number of rows its page shows for the same
+words, and "See all" lands on exactly those. Groups are ordered by how well their best row answers: the name typed
+in full, then a name that starts with it, then a word of a name, then a mention.
+
+A search never leaves its scope. The route is registered with the same guards as the dashboard's, so the accounts
+searched are the scope's, resolved among the entities the user may see; known addresses are those for every entity
+and for the entities in view.
+
 ## Code layout
 
 ```

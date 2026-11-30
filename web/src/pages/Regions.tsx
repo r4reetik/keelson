@@ -4,7 +4,8 @@
 // Alibaba Cloud has its own page (Resources): its regions and products differ, and
 // a row per region said little there.
 
-import { Badge, Input, Switch, Table, Link } from "@cloudflare/kumo";
+import { useMemo } from "react";
+import { Badge, Switch, Table, Link } from "@cloudflare/kumo";
 import { useScopedApi, useShell } from "../shell.tsx";
 import {
   num,
@@ -12,6 +13,8 @@ import {
   PROVIDER_INFO,
   providerList,
   SCORED_SEVERITIES,
+  SEARCH_TEXT,
+  searchRows,
   setParams,
   totalScored,
   useLocation,
@@ -20,6 +23,8 @@ import {
   type RegionsResponse,
 } from "../lib.ts";
 import { AccountName, Flag, ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText } from "../components/ui.tsx";
+import { SearchBox } from "../components/search.tsx";
+import { usePaged } from "../components/paging.tsx";
 
 const TITLE = "Regions";
 
@@ -30,11 +35,24 @@ function describe(providers: ProviderId[]): string {
 }
 
 const used = (r: RegionRow) => r.resources.reduce((n, x) => n + x.count, 0);
+const NONE: RegionRow[] = [];
 
 export function RegionsPage() {
   const { multi } = useShell();
   const { params } = useLocation();
   const { data, error, loading, reload } = useScopedApi<RegionsResponse>("/api/regions");
+  const q = params.get("q") || "";
+  const issuesOnly = params.get("issues") === "1";
+  const every = data?.regions ?? NONE;
+  const regions = useMemo(
+    () =>
+      searchRows(every, q, SEARCH_TEXT.region)
+        .filter((r) => !issuesOnly || totalScored(r.findings) > 0)
+        .sort((a, b) => totalScored(b.findings) - totalScored(a.findings) || used(b) - used(a) || a.name.localeCompare(b.name)),
+    [every, q, issuesOnly],
+  );
+  // Every enabled region of every account in view is a row: fifty are drawn at a time.
+  const { shown, pager } = usePaged(regions, [q, issuesOnly]);
   // Rows stored before platforms were recorded on them are AWS's, the only cloud there was then.
   const platformOf = (r: RegionRow): ProviderId => r.provider ?? "aws";
   const providers = [...new Set((data?.regions ?? []).map(platformOf))];
@@ -53,24 +71,12 @@ export function RegionsPage() {
       />
     );
   }
-  const q = (params.get("q") || "").toLowerCase();
-  const issuesOnly = params.get("issues") === "1";
-  const regions = data.regions
-    .filter((r) => (!q || `${r.name} ${r.account || ""}`.toLowerCase().includes(q)) && (!issuesOnly || totalScored(r.findings) > 0))
-    .sort((a, b) => totalScored(b.findings) - totalScored(a.findings) || used(b) - used(a) || a.name.localeCompare(b.name));
-
   return (
     <Page title={TITLE} description={DESCRIPTION}>
       <ListCard
         toolbar={
           <>
-            <Input
-              className="w-full min-w-48 sm:w-72"
-              aria-label="Search regions"
-              placeholder="Search regions"
-              value={params.get("q") || ""}
-              onChange={(e) => setParams({ q: e.target.value || null })}
-            />
+            <SearchBox className="sm:w-72" placeholder="Search regions" value={q} onChange={(term) => setParams({ q: term || null })} />
             <span className="inline-flex items-center gap-2 text-sm text-kumo-subtle">
               <Switch
                 aria-label="Only regions with open findings"
@@ -82,10 +88,13 @@ export function RegionsPage() {
           </>
         }
         footer={
-          <span>
-            {regions.length === data.regions.length ? plural(data.regions.length, "row") : `${num(regions.length)} of ${plural(data.regions.length, "row")}`} ·
-            most findings first
-          </span>
+          <>
+            <span>
+              {regions.length === data.regions.length ? plural(data.regions.length, "row") : `${num(regions.length)} of ${plural(data.regions.length, "row")}`}{" "}
+              · most findings first
+            </span>
+            {pager}
+          </>
         }
       >
         {!regions.length ? (
@@ -101,7 +110,7 @@ export function RegionsPage() {
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {regions.map((r) => {
+              {shown.map((r) => {
                 // Findings record the region as their zone; the account is part of the link, as accounts share region names.
                 const href = `/findings?zone=${encodeURIComponent(r.name)}${r.accountId ? `&account=${r.accountId}` : ""}&status=all`;
                 const present = r.resources.filter((x) => x.count > 0);

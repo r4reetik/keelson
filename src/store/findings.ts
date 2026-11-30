@@ -107,6 +107,14 @@ export class FindingRepo {
     return [...seen.values()];
   }
 
+  /**
+   * Every finding's triage, by fingerprint. For the search across the app: owners and notes are searched like the rest
+   * of a finding, and they change without a scan, so they are read when a search is made rather than kept in its index.
+   */
+  triageByFingerprint(): Map<string, Triage> {
+    return new Map(this.#s.all<TriageRecord>("SELECT * FROM triage").map((r) => [r.fingerprint, toTriage(r)]));
+  }
+
   /** Fingerprints whose triage takes them out of the score (accepted and unexpired, or false positive). */
   settled(): Set<string> {
     const today = isoDate();

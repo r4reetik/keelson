@@ -24,6 +24,8 @@ export * from "./lib/router.ts";
 export * from "./lib/scope.ts";
 export * from "./lib/format.ts";
 export * from "./lib/theme.ts";
+export * from "./lib/media.ts";
+export * from "../../src/shared/search.ts";
 
 import type { SeverityCounts } from "../../src/shared/severity.ts";
 export type Counts = SeverityCounts;

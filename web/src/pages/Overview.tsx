@@ -6,7 +6,7 @@
 import { useState } from "react";
 import { Banner, Button, Table, Tabs, Link } from "@cloudflare/kumo";
 import { ArrowRightIcon, ArrowsClockwiseIcon, FileTextIcon, WarningIcon } from "@phosphor-icons/react";
-import { useScopedApi, useShell } from "../shell.tsx";
+import { useScanStatusPart, useScopedApi, useShell } from "../shell.tsx";
 import {
   ago,
   dateTime,
@@ -50,7 +50,11 @@ import { TrendCharts } from "../components/charts.tsx";
 const TITLE = "Overview";
 
 export function OverviewPage() {
-  const { startScan, status, multi, view, setScope, can, session } = useShell();
+  const { startScan, multi, view, setScope, can, session } = useShell();
+  // The first scan's phase, while it runs in this view, and whether any scan runs: the page is drawn again when a
+  // phase begins, not on every status check.
+  const scanning = useScanStatusPart((s) => (s?.running && s.inScope ? (s.phase ?? "") : null));
+  const running = useScanStatusPart((s) => !!s?.running);
   const { data, error, loading, reload } = useScopedApi<Overview>("/api/overview");
   const [since, setSince] = useState<"new" | "resolved">("new");
   const description = multi
@@ -68,15 +72,13 @@ export function OverviewPage() {
         retry={reload}
         // Adding accounts starts their first scan, so most people arrive here while it runs.
         emptyText={
-          status?.running && status.inScope
-            ? `The first scan is running${status.phase ? `: ${status.phase.toLowerCase()}` : ""}. Results appear here when it finishes.`
-            : undefined
+          scanning != null ? `The first scan is running${scanning ? `: ${scanning.toLowerCase()}` : ""}. Results appear here when it finishes.` : undefined
         }
         emptyAction={
-          status?.running && status.inScope ? undefined : !can("scan") ? (
+          scanning != null ? undefined : !can("scan") ? (
             <span className="text-sm text-kumo-subtle">The first scan hasn't run yet. An analyst, manager or admin can start it.</span>
           ) : (
-            <Button variant="primary" icon={<ArrowsClockwiseIcon />} loading={status?.running} onClick={() => startScan()}>
+            <Button variant="primary" icon={<ArrowsClockwiseIcon />} loading={running} onClick={() => startScan()}>
               Run first scan
             </Button>
           )

@@ -180,3 +180,86 @@ test("a row that names the first few of a group opens the rest", () => {
   assert.match(dialog, /downloadCsv\(list\.file, csvOf\(found, list\.columns\)\)/, "and downloads every column as CSV");
   assert.match(readFileSync(join(WEB, "App.tsx"), "utf8"), /<FullListProvider>/, "one dialog for the app, not one per row");
 });
+
+test("the shell asks for the scan status on a timer, never again after every answer", () => {
+  // Kumo's toast manager is a new object on every render. As a dependency of the status check it made the check new on
+  // every render too, so its effect ran again after each answer: about seventy requests a second, with every page that
+  // read the shell drawn again each time. That, more than any one table, is what made the whole app lag.
+  const unstable: string[] = [];
+  for (const file of sources(WEB))
+    readFileSync(file, "utf8")
+      .split("\n")
+      .forEach((line, n) => {
+        // `toasts` (not `toasts.add`, `toasts.current`) inside a dependency list.
+        if (/\[[^\]]*\btoasts\b(?!\.)[^\]]*\]/.test(line)) unstable.push(`${file}:${n + 1}`);
+      });
+  assert.deepEqual(unstable, [], "read Kumo's toast manager through a ref (toasts.current.add) in anything a hook depends on");
+
+  const app = readFileSync(join(WEB, "App.tsx"), "utf8");
+  assert.match(app, /publishScanStatus\(\(prev\) => keepSame\(prev, s\)\)/, "an answer that changed nothing tells nobody");
+  assert.match(app, /const shell = useMemo<Shell>\(/, "the shell is one object until something in it changes");
+  assert.match(app, /const Frame = memo\(/, "and the sidebar, top bar and page aren't drawn again for the shell's own state");
+
+  // The status isn't part of the shell every page reads: a scan moving on draws only what shows it.
+  const shell = readFileSync(join(WEB, "shell.tsx"), "utf8");
+  const iface = shell.slice(shell.indexOf("export interface Shell {"), shell.indexOf("export const ShellContext"));
+  assert.doesNotMatch(iface, /\bstatus\b/, "useShell() doesn't carry the scan status");
+  assert.match(shell, /export function useScanStatusPart</, "a page reads the one part of the status it needs");
+  const readsAll = sources(join(WEB, "pages")).filter((file) => /useScanStatus\(\)/.test(readFileSync(file, "utf8")));
+  assert.deepEqual(readsAll, [], "pages read a part of the scan status (useScanStatusPart), so its progress doesn't draw them again");
+});
+
+test("a list that grows with an account is drawn a page at a time", () => {
+  // Filtering thousands of rows is quick; drawing them is what lags. Every row of these lists used to be drawn at once.
+  for (const page of ["Findings", "Zones", "Projects", "Regions", "Resources", "Repositories", "Surface", "Checks", "Scans"])
+    assert.match(readFileSync(join(WEB, "pages", `${page}.tsx`), "utf8"), /usePaged\(/, `${page} draws one page of its rows`);
+
+  const findings = readFileSync(join(WEB, "pages/Findings.tsx"), "utf8");
+  // A check that fails in thousands of places is one group: opening it must not draw thousands of rows.
+  assert.match(findings, /usePaged\(group\.items, group\.id, IN_GROUP\)/, "the findings under a group that is opened are paged");
+  assert.match(findings, /usePaged\(groups, /, "and so are the groups");
+  for (const part of ["FindingsTable", "FindingRow", "FindingCard", "GroupRow", "GroupBody", "GroupedTable"])
+    assert.match(findings, new RegExp(`const ${part} = memo\\(`), `${part} is memoized`);
+  // The phone layout and the table were both drawn and one hidden with CSS: twice the work for every row.
+  assert.match(findings, /useNarrow\(\)/, "one layout is drawn, chosen by the window's width");
+  assert.doesNotMatch(findings, /sm:hidden/, "not both, with one hidden");
+});
+
+test("searching a list never redraws it on every key", () => {
+  // A plain input bound to the address filtered and drew the list again for each key. SearchBox keeps what is typed to
+  // itself and tells the page once typing pauses.
+  const plain: string[] = [];
+  for (const file of sources(join(WEB, "pages")))
+    for (const tag of tags(readFileSync(file, "utf8"), "Input"))
+      if (/aria-label=\{?[`"]Search/.test(tag) && !file.endsWith("AddAccounts.tsx")) plain.push(`${file}: ${tag.replace(/\s+/g, " ").slice(0, 80)}`);
+  assert.deepEqual(plain, [], "a list's search is a SearchBox (web/src/components/search.tsx)");
+});
+
+test("a hint on every row of a list is a title, not a Tooltip", () => {
+  // A Kumo Tooltip mounts a component, with its listeners, for each row.
+  const ui = readFileSync(join(WEB, "components/ui.tsx"), "utf8");
+  assert.doesNotMatch(ui, /<Tooltip[\s>]/, "the shared badges (confidence, reopened, a stat's hint) carry a title");
+  for (const [page, fn] of [
+    ["Compliance.tsx", "ControlStatusBadge"],
+    ["Repositories.tsx", "Dependencies"],
+  ]) {
+    const text = readFileSync(join(WEB, "pages", page), "utf8");
+    const body = text.slice(text.indexOf(`function ${fn}(`));
+    assert.doesNotMatch(body.slice(0, body.indexOf("\n}\n")), /<Tooltip[\s>]/, `${fn} in ${page}`);
+  }
+});
+
+test("the search across the app is one palette that never holds up typing", () => {
+  const app = readFileSync(join(WEB, "App.tsx"), "utf8");
+  assert.match(app, /<GlobalSearch \/>/, "mounted once, in the shell");
+  assert.match(app, /<SearchButton \/>/, "with a way in from the top bar");
+  const palette = readFileSync(join(WEB, "components/global-search.tsx"), "utf8");
+  assert.match(palette, /<CommandPalette\.Root</, "Kumo's command palette, not a hand-made one");
+  assert.match(palette, /return open \? <Palette close=/, "nothing of it is mounted until it is opened");
+  assert.match(palette, /setTimeout\(\(\) => setTerm\(next\), SEARCH_PAUSE_MS\)/, "the server is asked once typing pauses");
+  assert.match(palette, /useDeferredValue\(text\)/, "pages and accounts are matched at low priority");
+  for (const part of ["quick", "deep"])
+    assert.ok(palette.includes(`{ keep: \`search|${part}|\${scope}\` }`), `the ${part} results stay on screen until the next arrive`);
+  assert.match(palette, /Looking in dependencies and images/, "what is still being read says so, with a spinner");
+  assert.match(palette, /routeShown\(r, inView, can\)/, "it offers the pages the sidebar offers, no others");
+});

@@ -22,3 +22,11 @@ export function shownFor<T>(last: Fetched<T>, path: string | null, keep: string 
   const stale = path != null && keep != null && last.keep === keep && last.data != null;
   return { data: stale ? last.data : null, error: null, stale };
 }
+
+/**
+ * `next`, or `prev` itself when nothing in it changed. What the app asks for again and again (the scan status, the
+ * session) usually comes back the same; keeping the object it already has means nothing that reads it is drawn again.
+ */
+export function keepSame<T>(prev: T, next: T): T {
+  return prev !== next && JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+}

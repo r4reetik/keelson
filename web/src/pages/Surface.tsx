@@ -6,8 +6,8 @@
 // certificates. The internet's counterpart of Zones and Regions. Rows can be
 // picked to copy their names, addresses or open ports, or download them.
 
-import { useState } from "react";
-import { Badge, Button, Dialog, Input, Select, Switch, Table, Tabs, Link } from "@cloudflare/kumo";
+import { useMemo, useState } from "react";
+import { Badge, Button, Dialog, Select, Switch, Table, Tabs, Link } from "@cloudflare/kumo";
 import { BroadcastIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
 import {
@@ -20,11 +20,15 @@ import {
   plural,
   PROVIDER_INFO,
   SCORED_SEVERITIES,
+  SEARCH_TEXT,
+  searchRows,
   setParams,
   totalScored,
   useLocation,
   type AdmitsView,
+  type Coverage,
   type SeverityCounts,
+  type SurfaceView,
   type SurfaceHostRoute,
   type SurfaceListener,
   type SurfaceLoadBalancerRow,
@@ -34,6 +38,8 @@ import { Card, DialogHeader, ListCard, NoRows, Page, PageState, SeverityBadge, u
 import { MoreNames } from "../components/full-list.tsx";
 import { AdmitsLabels, LabelBadge } from "../components/admits.tsx";
 import { CopyMenu, DownloadCsvButton, SelectPage, SelectRow, SelectionBar, downloadCsv, useSelection, type CopyItem } from "../components/selection.tsx";
+import { SearchBox } from "../components/search.tsx";
+import { usePaged } from "../components/paging.tsx";
 
 const TITLE = "Attack surface";
 const DESCRIPTION =
@@ -226,11 +232,8 @@ const findingsHref = (resource: string, accountId?: string) =>
   `/findings?q=${encodeURIComponent(resource)}${accountId ? `&account=${accountId}` : ""}&status=all`;
 
 export function SurfacePage() {
-  const { multi, view: shellView, can } = useShell();
-  const { params } = useLocation();
+  const { view: shellView, can } = useShell();
   const { data, error, loading, reload } = useScopedApi<SurfaceResponse>("/api/surface");
-  const [open, setOpen] = useState<{ host?: string; lb?: string; accountId?: string } | null>(null);
-  const selection = useSelection(["view", "q", "issues", "admits"].map((k) => params.get(k)));
   // Before Sonar watches any entity in view, this page is where it's offered.
   const watched = shellView.accounts.some((a) => PROVIDER_INFO[a.provider].perEntity);
   if (!watched) {
@@ -270,34 +273,66 @@ export function SurfacePage() {
       />
     );
   }
-  const s = data.surface;
+  return <SurfaceLists surface={data.surface} coverage={data.coverage} />;
+}
+
+const byFindings = <T extends { findings: SeverityCounts }>(a: T, b: T) => totalScored(b.findings) - totalScored(a.findings);
+
+/**
+ * The four lists. Each holds every row that matches, for its count, its selection and its CSV, and draws fifty: an
+ * entity has thousands of hostnames, and every one used to be drawn, with a tick box, for each key typed in the search.
+ */
+function SurfaceLists({ surface: s, coverage }: { surface: SurfaceView; coverage: Coverage[] }) {
+  const { multi } = useShell();
+  const { params } = useLocation();
+  const [open, setOpen] = useState<{ host?: string; lb?: string; accountId?: string } | null>(null);
+  const selection = useSelection(["view", "q", "issues", "admits"].map((k) => params.get(k)));
   const view: View = (VIEWS as readonly string[]).includes(params.get("view") || "") ? (params.get("view") as View) : "hosts";
-  const q = (params.get("q") || "").toLowerCase();
+  const q = params.get("q") || "";
   const issuesOnly = params.get("issues") === "1";
-  const keep = (text: string, counts: SeverityCounts) => (!q || text.toLowerCase().includes(q)) && (!issuesOnly || totalScored(counts) > 0);
   // Who load balancers and addresses let in, by the known addresses: a filter for those two views.
   const letsIn = params.get("admits");
-  const lets = (admits: AdmitsView | null | undefined) => !letsIn || hasLabel(admits, letsIn);
-  const byFindings = <T extends { findings: SeverityCounts }>(a: T, b: T) => totalScored(b.findings) - totalScored(a.findings);
+  const allBalancers = useMemo(() => s.loadBalancers ?? [], [s]);
 
-  const hosts = s.hosts
-    .filter((h) => keep(`${h.name} ${h.points} ${h.servedBy} ${h.account || ""}`, h.findings))
-    .sort((a, b) => byFindings(a, b) || a.name.localeCompare(b.name));
-  const addresses = s.addresses
-    .filter(
-      (a) =>
-        keep(`${a.ip} ${a.hosts.join(" ")} ${a.shodan?.products.join(" ") ?? ""} ${(a.known ?? []).join(" ")} ${a.account || ""}`, a.findings) &&
-        lets(a.admits),
-    )
-    .sort(
-      (a, b) => byFindings(a, b) || (b.shodan?.ports.length ?? 0) - (a.shodan?.ports.length ?? 0) || a.ip.localeCompare(b.ip, undefined, { numeric: true }),
-    );
-  const domains = s.domains.filter((d) => keep(`${d.name} ${d.account || ""}`, d.findings)).sort((a, b) => byFindings(a, b) || a.name.localeCompare(b.name));
-  const allBalancers = s.loadBalancers ?? [];
-  const balancers = allBalancers
-    .filter((b) => keep(`${b.name} ${b.region} ${b.hosts.join(" ")} ${b.awsAccount} ${b.account ?? ""}`, b.findings) && lets(b.admits))
-    .sort((a, b) => byFindings(a, b) || b.hosts.length - a.hosts.length || a.name.localeCompare(b.name));
-  const admitted = labelsIn([...(view === "addresses" ? s.addresses : view === "balancers" ? allBalancers : []).map((r) => r.admits)]);
+  const hosts = useMemo(
+    () =>
+      searchRows(s.hosts, q, SEARCH_TEXT.host)
+        .filter((h) => !issuesOnly || totalScored(h.findings) > 0)
+        .sort((a, b) => byFindings(a, b) || a.name.localeCompare(b.name)),
+    [s, q, issuesOnly],
+  );
+  const addresses = useMemo(
+    () =>
+      searchRows(s.addresses, q, SEARCH_TEXT.address)
+        .filter((a) => (!issuesOnly || totalScored(a.findings) > 0) && (!letsIn || hasLabel(a.admits, letsIn)))
+        .sort(
+          (a, b) => byFindings(a, b) || (b.shodan?.ports.length ?? 0) - (a.shodan?.ports.length ?? 0) || a.ip.localeCompare(b.ip, undefined, { numeric: true }),
+        ),
+    [s, q, issuesOnly, letsIn],
+  );
+  const domains = useMemo(
+    () =>
+      searchRows(s.domains, q, SEARCH_TEXT.domain)
+        .filter((d) => !issuesOnly || totalScored(d.findings) > 0)
+        .sort((a, b) => byFindings(a, b) || a.name.localeCompare(b.name)),
+    [s, q, issuesOnly],
+  );
+  const balancers = useMemo(
+    () =>
+      searchRows(allBalancers, q, SEARCH_TEXT.loadBalancer)
+        .filter((b) => (!issuesOnly || totalScored(b.findings) > 0) && (!letsIn || hasLabel(b.admits, letsIn)))
+        .sort((a, b) => byFindings(a, b) || b.hosts.length - a.hosts.length || a.name.localeCompare(b.name)),
+    [allBalancers, q, issuesOnly, letsIn],
+  );
+  const filterKey = [q, issuesOnly, letsIn];
+  const hostPage = usePaged(hosts, filterKey);
+  const addressPage = usePaged(addresses, filterKey);
+  const domainPage = usePaged(domains, filterKey);
+  const balancerPage = usePaged(balancers, filterKey);
+  const admitted = useMemo(
+    () => labelsIn((view === "addresses" ? s.addresses : view === "balancers" ? allBalancers : []).map((r: { admits?: AdmitsView | null }) => r.admits)),
+    [s, allBalancers, view],
+  );
   const shown = {
     hosts: [hosts.length, s.hosts.length],
     balancers: [balancers.length, allBalancers.length],
@@ -314,19 +349,28 @@ export function SurfacePage() {
   const openHost = open?.host ? s.hosts.find((h) => h.name === open.host && h.accountId === open.accountId) : undefined;
   const openLb = open?.lb ? lbNamed(open.lb, open.accountId) : openHost?.route ? lbNamed(openHost.route.loadBalancer, openHost.accountId) : null;
   // The column shows once a scan recorded ranges for any row: older scans have none.
-  const lbAdmits = allBalancers.some((b) => b.admits);
-  const ipAdmits = s.addresses.some((a) => a.admits);
+  const lbAdmits = useMemo(() => allBalancers.some((b) => b.admits), [allBalancers]);
+  const ipAdmits = useMemo(() => s.addresses.some((a) => a.admits), [s]);
   const account = (a?: string) => multi && a && <div className="max-w-80 truncate text-sm text-kumo-subtle">{a}</div>;
 
   // Picking rows: each view names its rows by account and name (or address), since entities can share a hostname.
   const hostKey = (h: { accountId?: string; name: string }) => `${h.accountId}/${h.name}`;
   const lbKey = (b: SurfaceLoadBalancerRow) => `${b.accountId}/${b.region}/${b.name}`;
   const ipKey = (a: { accountId?: string; ip: string }) => `${a.accountId}/${a.ip}`;
-  const shownKeys = { hosts: hosts.map(hostKey), balancers: balancers.map(lbKey), addresses: addresses.map(ipKey), domains: domains.map(hostKey) }[view];
-  const pickedHosts = hosts.filter((h) => selection.has(hostKey(h)));
-  const pickedLbs = balancers.filter((b) => selection.has(lbKey(b)));
-  const pickedIps = addresses.filter((a) => selection.has(ipKey(a)));
-  const pickedDomains = domains.filter((d) => selection.has(hostKey(d)));
+  // The rows on the page shown: what the header's box ticks. "Select all that match" then takes the other pages too.
+  const shownKeys = {
+    hosts: () => hostPage.shown.map(hostKey),
+    balancers: () => balancerPage.shown.map(lbKey),
+    addresses: () => addressPage.shown.map(ipKey),
+    domains: () => domainPage.shown.map(hostKey),
+  }[view]();
+  const pager = { hosts: hostPage, balancers: balancerPage, addresses: addressPage, domains: domainPage }[view].pager;
+  // What is picked is only worked out for the tab shown, and only when something is.
+  const any = selection.all || selection.keys.size > 0;
+  const pickedHosts = any && view === "hosts" ? hosts.filter((h) => selection.has(hostKey(h))) : [];
+  const pickedLbs = any && view === "balancers" ? balancers.filter((b) => selection.has(lbKey(b))) : [];
+  const pickedIps = any && view === "addresses" ? addresses.filter((a) => selection.has(ipKey(a))) : [];
+  const pickedDomains = any && view === "domains" ? domains.filter((d) => selection.has(hostKey(d))) : [];
   const copyItems: CopyItem[] = {
     hosts: [
       { label: "Hostnames", run: () => ({ lines: pickedHosts.map((h) => h.name), what: ["hostname", "hostnames"] as [string, string] }) },
@@ -432,13 +476,7 @@ export function SurfacePage() {
             </SelectionBar>
           ) : (
             <>
-              <Input
-                className="w-full min-w-48 sm:w-72"
-                aria-label={`Search ${word[1]}`}
-                placeholder={`Search ${word[1]}`}
-                value={params.get("q") || ""}
-                onChange={(e) => setParams({ q: e.target.value || null })}
-              />
+              <SearchBox className="sm:w-72" placeholder={`Search ${word[1]}`} value={q} onChange={(term) => setParams({ q: term || null })} />
               {(view === "balancers" || view === "addresses") && (admitted.length > 0 || letsIn) && (
                 <Select
                   aria-label="Lets in"
@@ -459,11 +497,14 @@ export function SurfacePage() {
           )
         }
         footer={
-          <span>
-            {shown[0] === shown[1] ? plural(shown[1], word[0], word[1]) : `${num(shown[0])} of ${plural(shown[1], word[0], word[1])}`} · most findings first
-            {view === "hosts" && s.unresolved > 0 && ` · ${plural(s.unresolved, "name")} found elsewhere don't resolve`}
-            {view === "hosts" && s.amass && ` · Amass added ${plural(s.amass.added, "hostname")} in ${plural(s.amass.minutes, "minute")}`}
-          </span>
+          <>
+            <span>
+              {shown[0] === shown[1] ? plural(shown[1], word[0], word[1]) : `${num(shown[0])} of ${plural(shown[1], word[0], word[1])}`} · most findings first
+              {view === "hosts" && s.unresolved > 0 && ` · ${plural(s.unresolved, "name")} found elsewhere don't resolve`}
+              {view === "hosts" && s.amass && ` · Amass added ${plural(s.amass.added, "hostname")} in ${plural(s.amass.minutes, "minute")}`}
+            </span>
+            {pager}
+          </>
         }
       >
         {view === "hosts" &&
@@ -474,7 +515,7 @@ export function SurfacePage() {
               <Table.Header variant="compact">
                 <Table.Row>
                   <Table.Head className="w-10">
-                    <SelectPage selection={selection} keys={shownKeys} label="Select every hostname shown" />
+                    <SelectPage selection={selection} keys={shownKeys} label="Select every hostname on this page" />
                   </Table.Head>
                   <Table.Head sticky="left">Hostname</Table.Head>
                   <Table.Head className="whitespace-nowrap">Served by</Table.Head>
@@ -485,7 +526,7 @@ export function SurfacePage() {
                 </Table.Row>
               </Table.Header>
               <Table.Body>
-                {hosts.map((h) => (
+                {hostPage.shown.map((h) => (
                   <Table.Row key={`${h.accountId}/${h.name}`}>
                     <Table.Cell>
                       <SelectRow selection={selection} id={hostKey(h)} label={`Select ${h.name}`} />
@@ -535,7 +576,7 @@ export function SurfacePage() {
               <Table.Header variant="compact">
                 <Table.Row>
                   <Table.Head className="w-10">
-                    <SelectPage selection={selection} keys={shownKeys} label="Select every load balancer shown" />
+                    <SelectPage selection={selection} keys={shownKeys} label="Select every load balancer on this page" />
                   </Table.Head>
                   <Table.Head sticky="left">Load balancer</Table.Head>
                   <Table.Head className="whitespace-nowrap">Scheme</Table.Head>
@@ -547,7 +588,7 @@ export function SurfacePage() {
                 </Table.Row>
               </Table.Header>
               <Table.Body>
-                {balancers.map((b) => {
+                {balancerPage.shown.map((b) => {
                   const routes = b.listeners.flatMap((l) => l.routes ?? []);
                   const targets = new Map(routes.flatMap((r) => r.targets ?? []).map((t) => [t.label, t]));
                   const direct = [...targets.values()].filter((t) => t.direct).length;
@@ -597,13 +638,13 @@ export function SurfacePage() {
           ))}
         {view === "addresses" &&
           (!addresses.length ? (
-            <NoRows>{s.addresses.length ? "No addresses match." : unreadableText(data.coverage, "shodan", "addresses")}</NoRows>
+            <NoRows>{s.addresses.length ? "No addresses match." : unreadableText(coverage, "shodan", "addresses")}</NoRows>
           ) : (
             <Table layout="auto">
               <Table.Header variant="compact">
                 <Table.Row>
                   <Table.Head className="w-10">
-                    <SelectPage selection={selection} keys={shownKeys} label="Select every address shown" />
+                    <SelectPage selection={selection} keys={shownKeys} label="Select every address on this page" />
                   </Table.Head>
                   <Table.Head sticky="left">Address</Table.Head>
                   <Table.Head className="whitespace-nowrap">Held by</Table.Head>
@@ -616,7 +657,7 @@ export function SurfacePage() {
                 </Table.Row>
               </Table.Header>
               <Table.Body>
-                {addresses.map((a) => (
+                {addressPage.shown.map((a) => (
                   <Table.Row key={`${a.accountId}/${a.ip}`}>
                     <Table.Cell>
                       <SelectRow selection={selection} id={ipKey(a)} label={`Select ${a.ip}`} />
@@ -700,7 +741,7 @@ export function SurfacePage() {
               <Table.Header variant="compact">
                 <Table.Row>
                   <Table.Head className="w-10">
-                    <SelectPage selection={selection} keys={shownKeys} label="Select every domain shown" />
+                    <SelectPage selection={selection} keys={shownKeys} label="Select every domain on this page" />
                   </Table.Head>
                   <Table.Head sticky="left">Domain</Table.Head>
                   <Table.Head className="whitespace-nowrap">DNS</Table.Head>
@@ -710,7 +751,7 @@ export function SurfacePage() {
                 </Table.Row>
               </Table.Header>
               <Table.Body>
-                {domains.map((d) => (
+                {domainPage.shown.map((d) => (
                   <Table.Row key={`${d.accountId}/${d.name}`}>
                     <Table.Cell>
                       <SelectRow selection={selection} id={hostKey(d)} label={`Select ${d.name}`} />

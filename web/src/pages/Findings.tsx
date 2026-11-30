@@ -2,9 +2,16 @@
 // export), status tabs show counts, rows group by check, zone or account, and
 // the flat list sorts by severity, age or due date. Selection survives filter
 // changes, so a search can narrow what to triage without losing the rest.
+//
+// The page holds every finding of the view, and draws fifty at a time: the flat
+// list, the groups, and the findings under one group each have their own pages. A
+// check that fails in two thousand places used to draw two thousand rows when its
+// group was opened, twice over (the phone layout and the table), which is what
+// made opening it lag. The tables are memoized, so opening a finding, ticking a
+// row or a scan moving on draws only what changed.
 
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Button, Checkbox, DropdownMenu, Input, Pagination, Select, Table, Tabs, Empty, useKumoToastManager, Link } from "@cloudflare/kumo";
+import { Fragment, memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Button, Checkbox, DropdownMenu, Select, Table, Tabs, Empty, useKumoToastManager, Link } from "@cloudflare/kumo";
 import {
   CaretDownIcon,
   CaretRightIcon,
@@ -17,7 +24,6 @@ import {
 } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
 import {
-  clampPage,
   dateOnly,
   downloadFile,
   filterFindings,
@@ -28,7 +34,9 @@ import {
   plural,
   PROVIDER_INFO,
   setParams,
+  statusCounts,
   useLocation,
+  useNarrow,
   withScope,
   FILTER_PARAMS,
   SEVERITY_LABEL,
@@ -38,19 +46,22 @@ import {
   type Finding,
   type FindingFilters,
   type FindingsResponse,
+  type ProviderId,
   type Severity,
-  type StatusView,
   type Triage,
   zoneWord,
 } from "../lib.ts";
 import { AccountName, ConfidenceBadge, ListCard, Page, PageState, PlatformMark, ReopenedBadge, SeverityBadge, StatusBadge, Tag } from "../components/ui.tsx";
 import { BulkTriageDialog, FindingDialog, permalink } from "../components/triage.tsx";
 import { CopyMenu } from "../components/selection.tsx";
+import { SearchBox } from "../components/search.tsx";
+import { usePaged } from "../components/paging.tsx";
 import { isSettled, effectiveStatus } from "../../../src/shared/triage.ts";
 import { groupBy } from "../../../src/shared/collections.ts";
 
-const PER_PAGE = 50;
 const ALL = "all";
+/** Findings drawn at once under a group that is opened: fewer than a list's page, since it opens inside one. */
+const IN_GROUP = 25;
 const TITLE = "Findings";
 const DESCRIPTION =
   "Every open problem from Keelson's checks, and from the insights a platform reports itself. A finding is one resource failing one check. Assign owners, set due dates, or accept a risk until a date.";
@@ -85,9 +96,9 @@ const sorters: Record<SortKey, (a: Finding, b: Finding) => number> = {
 };
 
 export function FindingsPage() {
-  const { multi, view, can } = useShell();
-  const zoneLabel = zoneWord(view.accounts.map((a) => a.provider));
-  const mixed = new Set(view.accounts.map((a) => a.provider)).size > 1;
+  const { multi, mixed, view, can } = useShell();
+  const providers = useMemo(() => view.accounts.map((a) => a.provider), [view]);
+  const zoneLabel = zoneWord(providers);
   const { data, error, loading, reload, setData } = useScopedApi<FindingsResponse>("/api/findings");
   const { params } = useLocation();
   const toasts = useKumoToastManager();
@@ -97,7 +108,6 @@ export function FindingsPage() {
   // A selection belongs to the view it was made in.
   // biome-ignore lint/correctness/useExhaustiveDependencies: clears on every change of view
   useEffect(() => setSelected(new Set()), [view.key]);
-  const [pageState, setPage] = useState(1);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   const query = params.toString();
@@ -114,24 +124,61 @@ export function FindingsPage() {
   const newSet = useMemo(() => new Set(data?.newFingerprints ?? []), [data]);
   const isNew = useCallback((fp: string) => newSet.has(fp), [newSet]);
   // Counts per status tab, with every other filter applied.
-  const tabCounts = useMemo(
-    () => Object.fromEntries(STATUS_VIEWS.map((s) => [s, filterFindings(findings, { ...filters, status: s }, isNew).length])) as Record<StatusView, number>,
-    [findings, filters, isNew],
-  );
+  const tabCounts = useMemo(() => statusCounts(findings, filters, isNew), [findings, filters, isNew]);
   const rows = useMemo(() => {
     const out = filterFindings(findings, filters, isNew).sort(sorters[sort]);
     return desc ? out.reverse() : out;
   }, [findings, filters, sort, desc, isNew]);
+  // What the filter menus offer, from every finding in view: worked out when the findings change, not on every draw.
+  const facets = useMemo(
+    () => ({
+      categories: [...new Set(findings.map((x) => x.category))].sort(),
+      zones: [...new Set(findings.map((x) => x.zone || "account"))].sort(),
+      // With several platforms in view an account's name alone doesn't say what it is.
+      accounts: [...new Map(findings.map((x) => [x.accountId, mixed ? `${x.account} · ${PROVIDER_INFO[x.provider].label}` : x.account])).entries()].sort(
+        (a, b) => a[1].localeCompare(b[1]),
+      ),
+      anySpans: findings.some((x) => x.spans.length > 0),
+      // Who the findings' rules let in, by the known addresses' tags and the built-in labels.
+      admitted: labelsIn(findings.map((x) => x.admits)),
+      anyInsights: findings.some((x) => x.source === "security_center"),
+    }),
+    [findings, mixed],
+  );
+  const shownSet = useMemo(() => new Set(rows.map((r) => r.fingerprint)), [rows]);
+  const selectedFindings = useMemo(() => findings.filter((f) => selected.has(f.fingerprint)), [findings, selected]);
+  // The flat list's page goes back to the first whenever the address (the filters, the sort) changes.
+  const flatPage = usePaged(rows, query);
 
   // A link to one finding (?finding=) opens its dialog.
   const deepLink = params.get("finding");
   useEffect(() => {
     if (deepLink) setOpen(deepLink);
   }, [deepLink]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: any change to the URL's filters goes back to page 1
-  useEffect(() => {
-    setPage(1);
-  }, [query]);
+
+  // The same functions for as long as the page lives, so the memoized tables aren't drawn again for a new one.
+  const toggle = useCallback(
+    (fps: string[], on: boolean) =>
+      setSelected((s) => {
+        const n = new Set(s);
+        for (const fp of fps) {
+          if (on) n.add(fp);
+          else n.delete(fp);
+        }
+        return n;
+      }),
+    [],
+  );
+  const onOpen = useCallback((f: Finding) => setOpen(f.fingerprint), []);
+  const onFlip = useCallback(
+    (id: string) =>
+      setExpanded((s) => {
+        const n = new Set(s);
+        if (!n.delete(id)) n.add(id);
+        return n;
+      }),
+    [],
+  );
 
   if (error || !data?.scan)
     return <PageState title={TITLE} description={DESCRIPTION} error={error} loading={!data && loading} empty={!!data && !data.scan} retry={reload} />;
@@ -169,28 +216,8 @@ export function FindingsPage() {
         },
     );
   };
-  const toggle = (fps: string[], on: boolean) =>
-    setSelected((s) => {
-      const n = new Set(s);
-      for (const fp of fps) {
-        if (on) n.add(fp);
-        else n.delete(fp);
-      }
-      return n;
-    });
-  const hiddenSelected = [...selected].filter((fp) => !rows.some((r) => r.fingerprint === fp)).length;
-  const selectedFindings = findings.filter((f) => selected.has(f.fingerprint));
-
-  const categories = [...new Set(findings.map((x) => x.category))].sort();
-  const zones = [...new Set(findings.map((x) => x.zone || "account"))].sort();
-  // With several platforms in view an account's name alone doesn't say what it is.
-  const accounts = [...new Map(findings.map((x) => [x.accountId, mixed ? `${x.account} · ${PROVIDER_INFO[x.provider].label}` : x.account])).entries()].sort(
-    (a, b) => a[1].localeCompare(b[1]),
-  );
-  const anySpans = findings.some((x) => x.spans.length > 0);
-  // Who the findings' rules let in, by the known addresses' tags and the built-in labels.
-  const admitted = labelsIn(findings.map((x) => x.admits));
-  const anyInsights = findings.some((x) => x.source === "security_center");
+  const hiddenSelected = [...selected].filter((fp) => !shownSet.has(fp)).length;
+  const { categories, zones, accounts, anySpans, admitted, anyInsights } = facets;
   const setFilter = (key: keyof FindingFilters, v: string | null) =>
     setParams({ [FILTER_PARAMS[key]]: v === ALL ? null : v, ...(key === "status" ? { new: null } : {}) });
 
@@ -301,12 +328,12 @@ export function FindingsPage() {
     ) : (
       <div className="flex w-full flex-col gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <Input
-            className="w-full min-w-48 sm:w-auto sm:flex-1"
-            aria-label="Search findings"
+          <SearchBox
+            className="sm:w-auto sm:flex-1"
+            label="Search findings"
             placeholder="Search findings, hosts, owners, notes"
             value={filters.q || ""}
-            onChange={(e) => setFilter("q", e.target.value || null)}
+            onChange={(term) => setFilter("q", term || null)}
           />
           <Select
             aria-label="Severity"
@@ -414,15 +441,13 @@ export function FindingsPage() {
       </div>
     );
 
-  const pages = Math.ceil(rows.length / PER_PAGE);
-  const page = clampPage(pageState, rows.length, PER_PAGE);
   const flat = groupBy === "none";
   const footer = (
     <>
       <span>
         {num(rows.length)} of {num(findings.length)} findings
       </span>
-      {flat && pages > 1 && <Pagination page={page} setPage={setPage} perPage={PER_PAGE} totalCount={rows.length} />}
+      {flat && flatPage.pager}
     </>
   );
 
@@ -434,7 +459,7 @@ export function FindingsPage() {
     setOpen(null);
     if (deepLink) setParams({ finding: null });
   };
-  const tableProps = { selected, toggle, onOpen: (f: Finding) => setOpen(f.fingerprint), multi, sort, desc };
+  const tableProps = { selected, toggle, onOpen, multi, mixed, providers, sort, desc };
 
   return (
     <Page title={TITLE} description={DESCRIPTION} actions={actions}>
@@ -454,9 +479,9 @@ export function FindingsPage() {
             description={findings.length ? "Try another tab, or clear a filter." : "Every check passed in the latest scan."}
           />
         ) : flat ? (
-          <FindingsTable rows={rows.slice((page - 1) * PER_PAGE, page * PER_PAGE)} {...tableProps} />
+          <FindingsTable rows={flatPage.shown} {...tableProps} />
         ) : (
-          <GroupedTable rows={rows} groupBy={groupBy} expanded={expanded} setExpanded={setExpanded} {...tableProps} />
+          <GroupedTable rows={rows} groupBy={groupBy} expanded={expanded} onFlip={onFlip} resetOn={query} {...tableProps} />
         )}
       </ListCard>
 
@@ -510,6 +535,10 @@ interface TableProps {
   onOpen: (f: Finding) => void;
   /** Several accounts are in view: show which one each finding belongs to. */
   multi: boolean;
+  /** Accounts on several platforms are in view: an account's name carries its platform. */
+  mixed: boolean;
+  /** The platforms in view, which name the location column. */
+  providers: ProviderId[];
   sort: SortKey;
   desc: boolean;
 }
@@ -549,120 +578,140 @@ function SortHead({ k, label, sort, desc, className }: { k: SortKey; label: stri
   );
 }
 
-function FindingsTable({ rows, selected, toggle, onOpen, nested, multi, sort, desc }: TableProps & { nested?: boolean }) {
-  const { view } = useShell();
-  const providers = view.accounts.map((a) => a.provider);
-  const mixed = new Set(providers).size > 1;
+interface RowProps {
+  x: Finding;
+  checked: boolean;
+  toggle: TableProps["toggle"];
+  onOpen: TableProps["onOpen"];
+  multi: boolean;
+  mixed: boolean;
+}
+
+/** One finding as a table row. Memoized: ticking a row or opening a finding draws that row, not the page of them. */
+const FindingRow = memo(function FindingRow({ x, checked, toggle, onOpen, multi, mixed }: RowProps) {
+  return (
+    <Table.Row variant={checked ? "selected" : "default"} className="cursor-pointer" onClick={() => onOpen(x)}>
+      <Table.CheckCell
+        checked={checked}
+        onCheckedChange={(v: boolean) => toggle([x.fingerprint], v)}
+        onClick={(e: React.MouseEvent) => e.stopPropagation()}
+        aria-label={`Select ${x.title}`}
+      />
+      <Table.Cell>
+        <SeverityBadge severity={x.severity} />
+      </Table.Cell>
+      <Table.Cell className="max-w-md">
+        <div className="flex min-w-0 items-center gap-2">
+          <PlatformMark provider={x.provider} spans={x.spans} />
+          <TitleLink f={x} onOpen={onOpen} />
+          <ConfidenceBadge confidence={x.confidence} />
+          {x.reopened && <ReopenedBadge />}
+        </div>
+        <div className="truncate text-sm text-kumo-subtle">{x.resource}</div>
+      </Table.Cell>
+      {multi && (
+        <Table.Cell className="max-w-40 truncate whitespace-nowrap text-kumo-subtle">
+          <AccountName name={x.account} provider={x.provider} showProvider={mixed} />
+        </Table.Cell>
+      )}
+      <Table.Cell className="max-w-48 truncate whitespace-nowrap text-kumo-subtle">{x.zone || "Account-wide"}</Table.Cell>
+      <Table.Cell className="whitespace-nowrap tabular-nums text-kumo-subtle">{openFor(x.firstSeen)}</Table.Cell>
+      <Table.Cell className={`whitespace-nowrap tabular-nums ${x.overdue ? "text-kumo-danger" : "text-kumo-subtle"}`}>
+        {x.due && !x.settled ? dateOnly(x.due) : "—"}
+      </Table.Cell>
+      <Table.Cell className="max-w-40 truncate text-kumo-subtle">{x.triage?.owner || "—"}</Table.Cell>
+      <Table.Cell>
+        <StatusBadge status={x.status} overdue={x.overdue} />
+      </Table.Cell>
+    </Table.Row>
+  );
+});
+
+/** One finding as a stacked card, for phones: the table needs more width than they have. */
+const FindingCard = memo(function FindingCard({ x, checked, toggle, onOpen, multi }: RowProps) {
+  return (
+    <li className="flex gap-3 px-4 py-3">
+      <Checkbox className="mt-1" aria-label={`Select ${x.title}`} checked={checked} onCheckedChange={(v: boolean) => toggle([x.fingerprint], v)} />
+      <div className="min-w-0 flex-1">
+        <div className="mb-1 flex flex-wrap items-center gap-1.5">
+          <SeverityBadge severity={x.severity} />
+          <StatusBadge status={x.status} overdue={x.overdue} />
+          <ConfidenceBadge confidence={x.confidence} />
+        </div>
+        <TitleLink f={x} onOpen={onOpen} wrap />
+        <div className="truncate text-sm text-kumo-subtle">
+          {x.resource}
+          {multi ? ` · ${x.account}` : ""}
+        </div>
+        <div className="text-xs text-kumo-subtle">
+          Open {openFor(x.firstSeen).toLowerCase()}
+          {x.triage?.owner ? ` · ${x.triage.owner}` : ""}
+        </div>
+      </div>
+    </li>
+  );
+});
+
+/**
+ * A page of findings: stacked cards on a phone, a table from `sm` up. Only the one that shows is drawn, and it is
+ * memoized, so the page holding new state (a finding opened, the search box typed in) doesn't draw the rows again.
+ */
+const FindingsTable = memo(function FindingsTable({
+  rows,
+  selected,
+  toggle,
+  onOpen,
+  nested,
+  multi,
+  mixed,
+  providers,
+  sort,
+  desc,
+}: TableProps & { nested?: boolean }) {
+  const narrow = useNarrow();
+  if (narrow)
+    return (
+      <ul className="divide-y divide-kumo-hairline">
+        {rows.map((x) => (
+          <FindingCard key={x.fingerprint} x={x} checked={selected.has(x.fingerprint)} toggle={toggle} onOpen={onOpen} multi={multi} mixed={mixed} />
+        ))}
+      </ul>
+    );
   const all = rows.every((r) => selected.has(r.fingerprint));
   const some = rows.some((r) => selected.has(r.fingerprint));
   return (
-    <>
-      {/* Phones get stacked cards; the table needs more width than they have. */}
-      <ul className="divide-y divide-kumo-hairline sm:hidden">
+    <Table layout="auto">
+      <Table.Header variant="compact">
+        <Table.Row>
+          <Table.CheckHead
+            checked={all}
+            indeterminate={some && !all}
+            onCheckedChange={() =>
+              toggle(
+                rows.map((r) => r.fingerprint),
+                !all,
+              )
+            }
+            aria-label={nested ? "Select the findings shown" : "Select all"}
+          />
+          {nested ? <Table.Head className="w-28">Severity</Table.Head> : <SortHead k="severity" label="Severity" sort={sort} desc={desc} className="w-28" />}
+          <Table.Head>Finding</Table.Head>
+          {multi && <Table.Head>Account</Table.Head>}
+          <Table.Head>{zoneWord(providers)}</Table.Head>
+          {nested ? <Table.Head className="whitespace-nowrap">Open for</Table.Head> : <SortHead k="age" label="Open for" sort={sort} desc={desc} />}
+          {nested ? <Table.Head>Due</Table.Head> : <SortHead k="due" label="Due" sort={sort} desc={desc} />}
+          <Table.Head>Owner</Table.Head>
+          <Table.Head>Status</Table.Head>
+        </Table.Row>
+      </Table.Header>
+      <Table.Body>
         {rows.map((x) => (
-          <li key={x.fingerprint} className="flex gap-3 px-4 py-3">
-            <Checkbox
-              className="mt-1"
-              aria-label={`Select ${x.title}`}
-              checked={selected.has(x.fingerprint)}
-              onCheckedChange={(v: boolean) => toggle([x.fingerprint], v)}
-            />
-            <div className="min-w-0 flex-1">
-              <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                <SeverityBadge severity={x.severity} />
-                <StatusBadge status={x.status} overdue={x.overdue} />
-                <ConfidenceBadge confidence={x.confidence} />
-              </div>
-              <TitleLink f={x} onOpen={onOpen} wrap />
-              <div className="truncate text-sm text-kumo-subtle">
-                {x.resource}
-                {multi ? ` · ${x.account}` : ""}
-              </div>
-              <div className="text-xs text-kumo-subtle">
-                Open {openFor(x.firstSeen).toLowerCase()}
-                {x.triage?.owner ? ` · ${x.triage.owner}` : ""}
-              </div>
-            </div>
-          </li>
+          <FindingRow key={x.fingerprint} x={x} checked={selected.has(x.fingerprint)} toggle={toggle} onOpen={onOpen} multi={multi} mixed={mixed} />
         ))}
-      </ul>
-      <div className="hidden sm:block">
-        <Table layout="auto">
-          <Table.Header variant="compact">
-            <Table.Row>
-              <Table.CheckHead
-                checked={all}
-                indeterminate={some && !all}
-                onCheckedChange={() =>
-                  toggle(
-                    rows.map((r) => r.fingerprint),
-                    !all,
-                  )
-                }
-                aria-label="Select all"
-              />
-              {nested ? (
-                <Table.Head className="w-28">Severity</Table.Head>
-              ) : (
-                <SortHead k="severity" label="Severity" sort={sort} desc={desc} className="w-28" />
-              )}
-              <Table.Head>Finding</Table.Head>
-              {multi && <Table.Head>Account</Table.Head>}
-              <Table.Head>{zoneWord(providers)}</Table.Head>
-              {nested ? <Table.Head className="whitespace-nowrap">Open for</Table.Head> : <SortHead k="age" label="Open for" sort={sort} desc={desc} />}
-              {nested ? <Table.Head>Due</Table.Head> : <SortHead k="due" label="Due" sort={sort} desc={desc} />}
-              <Table.Head>Owner</Table.Head>
-              <Table.Head>Status</Table.Head>
-            </Table.Row>
-          </Table.Header>
-          <Table.Body>
-            {rows.map((x) => (
-              <Table.Row
-                key={x.fingerprint}
-                variant={selected.has(x.fingerprint) ? "selected" : "default"}
-                className="cursor-pointer"
-                onClick={() => onOpen(x)}
-              >
-                <Table.CheckCell
-                  checked={selected.has(x.fingerprint)}
-                  onCheckedChange={(v: boolean) => toggle([x.fingerprint], v)}
-                  onClick={(e: React.MouseEvent) => e.stopPropagation()}
-                  aria-label={`Select ${x.title}`}
-                />
-                <Table.Cell>
-                  <SeverityBadge severity={x.severity} />
-                </Table.Cell>
-                <Table.Cell className="max-w-md">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <PlatformMark provider={x.provider} spans={x.spans} />
-                    <TitleLink f={x} onOpen={onOpen} />
-                    <ConfidenceBadge confidence={x.confidence} />
-                    {x.reopened && <ReopenedBadge />}
-                  </div>
-                  <div className="truncate text-sm text-kumo-subtle">{x.resource}</div>
-                </Table.Cell>
-                {multi && (
-                  <Table.Cell className="max-w-40 truncate whitespace-nowrap text-kumo-subtle">
-                    <AccountName name={x.account} provider={x.provider} showProvider={mixed} />
-                  </Table.Cell>
-                )}
-                <Table.Cell className="max-w-48 truncate whitespace-nowrap text-kumo-subtle">{x.zone || "Account-wide"}</Table.Cell>
-                <Table.Cell className="whitespace-nowrap tabular-nums text-kumo-subtle">{openFor(x.firstSeen)}</Table.Cell>
-                <Table.Cell className={`whitespace-nowrap tabular-nums ${x.overdue ? "text-kumo-danger" : "text-kumo-subtle"}`}>
-                  {x.due && !x.settled ? dateOnly(x.due) : "—"}
-                </Table.Cell>
-                <Table.Cell className="max-w-40 truncate text-kumo-subtle">{x.triage?.owner || "—"}</Table.Cell>
-                <Table.Cell>
-                  <StatusBadge status={x.status} overdue={x.overdue} />
-                </Table.Cell>
-              </Table.Row>
-            ))}
-          </Table.Body>
-        </Table>
-      </div>
-    </>
+      </Table.Body>
+    </Table>
   );
-}
+});
 
 interface Group {
   id: string;
@@ -673,6 +722,10 @@ interface Group {
   tag?: ReactNode;
   why?: string | null;
   fix?: string | null;
+  /** Counted once when the groups are made, not on every draw: a group can hold thousands of findings. */
+  owned: number;
+  overdue: number;
+  reopened: boolean;
 }
 
 function groupRows(rows: Finding[], by: Exclude<GroupBy, "none">, multi: boolean): Group[] {
@@ -688,12 +741,18 @@ function groupRows(rows: Finding[], by: Exclude<GroupBy, "none">, multi: boolean
           .slice(0, 3)
           .map((i) => (by === "check" ? i.resource : i.title))
           .join(", ") + (items.length > 3 ? `, +${items.length - 3} more` : "");
+      const counted = {
+        owned: items.filter((i) => i.triage?.owner).length,
+        overdue: items.filter((i) => i.overdue).length,
+        reopened: items.some((i) => i.reopened),
+      };
       if (by === "check") {
         const accounts = new Set(items.map((i) => i.accountId)).size;
         return {
           id,
           items,
           severity,
+          ...counted,
           why: first.why,
           fix: first.fix,
           title: first.title,
@@ -707,138 +766,186 @@ function groupRows(rows: Finding[], by: Exclude<GroupBy, "none">, multi: boolean
         };
       }
       const tag = <PlatformMark key="platform" provider={first.provider} />;
-      if (by === "zone") return { id, items, severity, tag, title: first.zone || "Account-wide", subtitle: `${multi ? `${first.account} · ` : ""}${sample}` };
+      if (by === "zone")
+        return { id, items, severity, ...counted, tag, title: first.zone || "Account-wide", subtitle: `${multi ? `${first.account} · ` : ""}${sample}` };
       if (by === "platform") {
         const accounts = new Set(items.map((i) => i.accountId)).size;
         return {
           id,
           items,
           severity,
+          ...counted,
           tag,
           title: PROVIDER_INFO[first.provider].label,
           subtitle: `${plural(accounts, PROVIDER_INFO[first.provider].account, PROVIDER_INFO[first.provider].accounts)} · ${sample}`,
         };
       }
-      return { id, items, severity, tag, title: first.account, subtitle: `${first.entity ? `${first.entity} · ` : ""}${sample}` };
+      return { id, items, severity, ...counted, tag, title: first.account, subtitle: `${first.entity ? `${first.entity} · ` : ""}${sample}` };
     })
     .sort((a, b) => SEVERITY_WEIGHT[b.severity] - SEVERITY_WEIGHT[a.severity] || b.items.length - a.items.length);
 }
 
-function GroupedTable({
+/**
+ * What a group opens to: why it matters, how to fix it, and its findings a page at a time. A group can hold every
+ * instance of one check across the view, so it never draws them all.
+ */
+const GroupBody = memo(function GroupBody({ group, ...rest }: Omit<TableProps, "rows"> & { group: Group }) {
+  const { shown, page, pager } = usePaged(group.items, group.id, IN_GROUP);
+  const from = (page - 1) * IN_GROUP + 1;
+  return (
+    <>
+      {(group.why || group.fix) && (
+        <div className="mb-3 flex flex-col gap-1 text-sm">
+          {group.why && (
+            <p>
+              <span className="font-medium text-kumo-default">Why it matters: </span>
+              <span className="text-kumo-default">{group.why}</span>
+            </p>
+          )}
+          {group.fix && (
+            <p>
+              <span className="font-medium text-kumo-default">How to fix: </span>
+              <span className="text-kumo-default">{group.fix}</span>
+            </p>
+          )}
+        </div>
+      )}
+      <div className="overflow-hidden rounded-lg bg-kumo-base ring ring-kumo-hairline">
+        <FindingsTable nested rows={shown} {...rest} />
+        {pager && (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-hairline px-3 py-2.5 text-sm text-kumo-subtle">
+            <span>
+              {num(from)} to {num(from + shown.length - 1)} of {plural(group.items.length, "finding")}. The group's box selects them all.
+            </span>
+            {pager}
+          </div>
+        )}
+      </div>
+    </>
+  );
+});
+
+/** A group's own line. Memoized: opening one group, or ticking a finding in it, draws that line and not the other forty-nine. */
+const GroupRow = memo(function GroupRow({
+  group: g,
+  open,
+  all,
+  some,
+  toggle,
+  onFlip,
+}: {
+  group: Group;
+  open: boolean;
+  /** Every finding of the group is ticked, or some are. */
+  all: boolean;
+  some: boolean;
+  toggle: TableProps["toggle"];
+  onFlip: (id: string) => void;
+}) {
+  return (
+    <Table.Row className="cursor-pointer" onClick={() => onFlip(g.id)}>
+      <Table.Cell onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+        <Button
+          variant="ghost"
+          size="sm"
+          shape="square"
+          aria-expanded={open}
+          aria-label={`${open ? "Collapse" : "Expand"} ${typeof g.title === "string" ? g.title : "group"}`}
+          onClick={() => onFlip(g.id)}
+          icon={open ? <CaretDownIcon /> : <CaretRightIcon />}
+        />
+      </Table.Cell>
+      <Table.Cell onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+        <Checkbox
+          aria-label="Select this group"
+          checked={all}
+          indeterminate={some}
+          onCheckedChange={() =>
+            toggle(
+              g.items.map((i) => i.fingerprint),
+              !all,
+            )
+          }
+        />
+      </Table.Cell>
+      <Table.Cell>
+        <SeverityBadge severity={g.severity} />
+      </Table.Cell>
+      <Table.Cell className="max-w-xl">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="truncate text-kumo-default">{g.title}</span>
+          {g.tag}
+          {g.reopened && <ReopenedBadge />}
+        </div>
+        <div className="truncate text-sm text-kumo-subtle">{g.subtitle}</div>
+      </Table.Cell>
+      <Table.Cell className="text-right tabular-nums">{num(g.items.length)}</Table.Cell>
+      <Table.Cell className="hidden whitespace-nowrap tabular-nums text-kumo-subtle md:table-cell">
+        {g.owned}/{g.items.length}
+        {g.overdue ? <span className="ml-2 text-kumo-danger">{g.overdue} overdue</span> : null}
+      </Table.Cell>
+    </Table.Row>
+  );
+});
+
+const GroupedTable = memo(function GroupedTable({
   rows,
   groupBy,
   expanded,
-  setExpanded,
+  onFlip,
+  resetOn,
   ...rest
-}: TableProps & { groupBy: Exclude<GroupBy, "none">; expanded: Set<string>; setExpanded: (s: Set<string>) => void }) {
-  const { selected, toggle, multi } = rest;
-  const { view } = useShell();
+}: TableProps & { groupBy: Exclude<GroupBy, "none">; expanded: Set<string>; onFlip: (id: string) => void; resetOn: string }) {
+  const { selected, toggle, multi, providers } = rest;
   const groups = useMemo(() => groupRows(rows, groupBy, multi), [rows, groupBy, multi]);
+  // Grouped by location, a large view has thousands of groups: they are paged like any other list.
+  const { shown, pager } = usePaged(groups, [groupBy, resetOn]);
   return (
-    <Table layout="auto">
-      <Table.Header variant="compact">
-        <Table.Row>
-          <Table.Head className="w-10">
-            <span className="sr-only">Expand</span>
-          </Table.Head>
-          <Table.Head className="w-10">
-            <span className="sr-only">Select</span>
-          </Table.Head>
-          <Table.Head className="w-28">Severity</Table.Head>
-          <Table.Head>
-            {groupBy === "check"
-              ? "Check"
-              : groupBy === "zone"
-                ? zoneWord(view.accounts.map((a) => a.provider))
-                : groupBy === "platform"
-                  ? "Platform"
-                  : "Account"}
-          </Table.Head>
-          <Table.Head className="text-right">Findings</Table.Head>
-          <Table.Head className="hidden md:table-cell">Owned</Table.Head>
-        </Table.Row>
-      </Table.Header>
-      <Table.Body>
-        {groups.map((g) => {
-          const isOpen = expanded.has(g.id);
-          const fps = g.items.map((i) => i.fingerprint);
-          const all = fps.every((fp) => selected.has(fp));
-          const flip = () => {
-            const n = new Set(expanded);
-            if (isOpen) n.delete(g.id);
-            else n.add(g.id);
-            setExpanded(n);
-          };
-          const owned = g.items.filter((i) => i.triage?.owner).length,
-            overdue = g.items.filter((i) => i.overdue).length;
-          return (
-            <Fragment key={g.id}>
-              <Table.Row className="cursor-pointer" onClick={flip}>
-                <Table.Cell onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    shape="square"
-                    aria-expanded={isOpen}
-                    aria-label={`${isOpen ? "Collapse" : "Expand"} ${typeof g.title === "string" ? g.title : "group"}`}
-                    onClick={flip}
-                    icon={isOpen ? <CaretDownIcon /> : <CaretRightIcon />}
-                  />
-                </Table.Cell>
-                <Table.Cell onClick={(e: React.MouseEvent) => e.stopPropagation()}>
-                  <Checkbox
-                    aria-label="Select this group"
-                    checked={all}
-                    indeterminate={!all && fps.some((fp) => selected.has(fp))}
-                    onCheckedChange={() => toggle(fps, !all)}
-                  />
-                </Table.Cell>
-                <Table.Cell>
-                  <SeverityBadge severity={g.severity} />
-                </Table.Cell>
-                <Table.Cell className="max-w-xl">
-                  <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-kumo-default">{g.title}</span>
-                    {g.tag}
-                    {g.items.some((i) => i.reopened) && <ReopenedBadge />}
-                  </div>
-                  <div className="truncate text-sm text-kumo-subtle">{g.subtitle}</div>
-                </Table.Cell>
-                <Table.Cell className="text-right tabular-nums">{num(g.items.length)}</Table.Cell>
-                <Table.Cell className="hidden whitespace-nowrap tabular-nums text-kumo-subtle md:table-cell">
-                  {owned}/{g.items.length}
-                  {overdue ? <span className="ml-2 text-kumo-danger">{overdue} overdue</span> : null}
-                </Table.Cell>
-              </Table.Row>
-              {isOpen && (
-                <Table.Row>
-                  <Table.Cell colSpan={6} className="bg-kumo-recessed p-4">
-                    {(g.why || g.fix) && (
-                      <div className="mb-3 flex flex-col gap-1 text-sm">
-                        {g.why && (
-                          <p>
-                            <span className="font-medium text-kumo-default">Why it matters: </span>
-                            <span className="text-kumo-default">{g.why}</span>
-                          </p>
-                        )}
-                        {g.fix && (
-                          <p>
-                            <span className="font-medium text-kumo-default">How to fix: </span>
-                            <span className="text-kumo-default">{g.fix}</span>
-                          </p>
-                        )}
-                      </div>
-                    )}
-                    <div className="overflow-hidden rounded-lg bg-kumo-base ring ring-kumo-hairline">
-                      <FindingsTable nested rows={g.items} {...rest} />
-                    </div>
-                  </Table.Cell>
-                </Table.Row>
-              )}
-            </Fragment>
-          );
-        })}
-      </Table.Body>
-    </Table>
+    <>
+      <Table layout="auto">
+        <Table.Header variant="compact">
+          <Table.Row>
+            <Table.Head className="w-10">
+              <span className="sr-only">Expand</span>
+            </Table.Head>
+            <Table.Head className="w-10">
+              <span className="sr-only">Select</span>
+            </Table.Head>
+            <Table.Head className="w-28">Severity</Table.Head>
+            <Table.Head>
+              {groupBy === "check" ? "Check" : groupBy === "zone" ? zoneWord(providers) : groupBy === "platform" ? "Platform" : "Account"}
+            </Table.Head>
+            <Table.Head className="text-right">Findings</Table.Head>
+            <Table.Head className="hidden md:table-cell">Owned</Table.Head>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
+          {shown.map((g) => {
+            const isOpen = expanded.has(g.id);
+            // Whether the whole group is ticked: stops at the first finding that isn't, and isn't asked at all with nothing ticked.
+            const all = selected.size >= g.items.length && g.items.every((i) => selected.has(i.fingerprint));
+            const some = !all && selected.size > 0 && g.items.some((i) => selected.has(i.fingerprint));
+            return (
+              <Fragment key={g.id}>
+                <GroupRow group={g} open={isOpen} all={all} some={some} toggle={toggle} onFlip={onFlip} />
+                {isOpen && (
+                  <Table.Row>
+                    <Table.Cell colSpan={6} className="bg-kumo-recessed p-4">
+                      <GroupBody group={g} {...rest} />
+                    </Table.Cell>
+                  </Table.Row>
+                )}
+              </Fragment>
+            );
+          })}
+        </Table.Body>
+      </Table>
+      {pager && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-hairline px-3 py-2.5 text-sm text-kumo-subtle">
+          <span>{plural(groups.length, "group")}</span>
+          {pager}
+        </div>
+      )}
+    </>
   );
-}
+});

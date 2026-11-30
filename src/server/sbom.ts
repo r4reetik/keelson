@@ -10,6 +10,7 @@ import type { Repo } from "../store/repo.ts";
 import { displayName } from "../store/repo.ts";
 import type { AccountScan } from "./scope.ts";
 import { languageOf } from "../shared/dependencies.ts";
+import { haystack, holdsWords, searchWords } from "../shared/search.ts";
 import type {
   AffectedRepo,
   AffectedResponse,
@@ -74,6 +75,83 @@ function accountIndex(repo: Repo, { account, scan }: AccountScan): AccountIndex 
   const index = { uses, repos: repos.sort(), tools, dbBuilt };
   indexes.set(account.id, { scanId: scan.id, index });
   return index;
+}
+
+/** A package by name, whatever its version: one line of the search across the app. */
+export interface PackageName {
+  name: string;
+  ecosystem: string;
+  versions: string[];
+  /** Repositories that use it, as "account/repository". */
+  repos: Set<string>;
+  worst: DepVuln["severity"] | null;
+  /** What a search reads of it, in lowercase: the text the Dependencies page finds its versions by. */
+  text: string;
+}
+
+/** A known vulnerability across the packages it affects: one line of the search across the app. */
+export interface VulnName {
+  id: string;
+  severity: DepVuln["severity"];
+  summary: string;
+  packages: Set<string>;
+  repos: Set<string>;
+  text: string;
+}
+
+interface Names {
+  packages: PackageName[];
+  vulns: VulnName[];
+}
+
+/** Each account's packages by name and vulnerabilities by ID, made from its index once per scan. */
+const names = new Map<string, { scanId: number; names: Names }>();
+
+/**
+ * What the search across the app looks through: every package in the account by name, and every known vulnerability
+ * by ID, far fewer than the uses they come from (a package is in hundreds of repositories at a handful of versions).
+ * Null when the account has no SBOM.
+ */
+export function dependencyNames(repo: Repo, scan: Pick<AccountScan, "account"> & { scan: { id: number } }): Names | null {
+  const hit = names.get(scan.account.id);
+  if (hit?.scanId === scan.scan.id) return hit.names;
+  const index = accountIndex(repo, scan as AccountScan);
+  if (!index) return null;
+  const packages = new Map<string, PackageName & { versionSet: Set<string>; purls: Set<string> }>();
+  const vulns = new Map<string, VulnName & { aliases: Set<string> }>();
+  for (const u of index.uses) {
+    const p = u.pkg;
+    const key = `${p.ecosystem}|${p.name}`;
+    const where = `${u.accountId}/${u.repo}`;
+    let row = packages.get(key);
+    if (!row)
+      packages.set(
+        key,
+        (row = { name: p.name, ecosystem: p.ecosystem, versions: [], repos: new Set(), worst: null, text: "", versionSet: new Set(), purls: new Set() }),
+      );
+    row.versionSet.add(p.version);
+    if (p.purl) row.purls.add(p.purl);
+    row.repos.add(where);
+    for (const v of p.vulns) {
+      if (!row.worst || RANK[v.severity] > RANK[row.worst]) row.worst = v.severity;
+      let known = vulns.get(v.id);
+      if (!known)
+        vulns.set(v.id, (known = { id: v.id, severity: v.severity, summary: v.summary, packages: new Set(), repos: new Set(), text: "", aliases: new Set() }));
+      for (const a of v.aliases) known.aliases.add(a);
+      known.packages.add(p.name);
+      known.repos.add(where);
+    }
+  }
+  const made: Names = {
+    packages: [...packages.values()].map(({ versionSet, purls, ...r }) => ({
+      ...r,
+      versions: [...versionSet].sort(compareVersions),
+      text: haystack([r.name, ...versionSet, ...purls, r.ecosystem, languageOf(r.ecosystem)]),
+    })),
+    vulns: [...vulns.values()].map(({ aliases, ...v }) => ({ ...v, text: haystack([v.id, ...aliases, v.summary, ...v.packages]) })),
+  };
+  names.set(scan.account.id, { scanId: scan.scan.id, names: made });
+  return made;
 }
 
 /** The dependency findings of each package in each repository, with their triage now. */
@@ -201,12 +279,12 @@ function statusMatches(r: PackageRow, s: PackageStatus): boolean {
 
 /** The rows that match, each keeping only the repositories the repository and triage filters allow. */
 function filterRows(rows: PackageRow[], f: SbomFilters): PackageRow[] {
-  const q = f.q?.trim().toLowerCase();
+  const words = searchWords(f.q);
   const min = f.severity ? (RANK[f.severity] ?? 0) : 0;
   const out: PackageRow[] = [];
   for (const r of rows) {
-    // A search for a language or package manager ("python", "maven") finds its packages too.
-    if (q && !`${r.name} ${r.version} ${r.purl ?? ""} ${r.ecosystem} ${languageOf(r.ecosystem)}`.toLowerCase().includes(q)) continue;
+    // Every word typed, in any of them. A search for a language or package manager ("python", "maven") finds its packages too.
+    if (words.length && !holdsWords(haystack([r.name, r.version, r.purl, r.ecosystem, languageOf(r.ecosystem)]), words)) continue;
     if (f.ecosystem && r.ecosystem !== f.ecosystem) continue;
     if (f.language && languageOf(r.ecosystem) !== f.language) continue;
     if (f.status && !statusMatches(r, f.status)) continue;
@@ -310,10 +388,10 @@ function vulnRows(rows: PackageRow[]): VulnRow[] {
 
 /** The vulnerability tab's own filters: search, severity and status, applied to each vulnerability's row. */
 function vulnMatches(f: SbomFilters) {
-  const q = f.q?.trim().toLowerCase();
+  const words = searchWords(f.q);
   const min = f.severity ? (RANK[f.severity] ?? 0) : 0;
   return (v: VulnRow) =>
-    (!q || `${v.id} ${v.aliases.join(" ")} ${v.summary} ${v.packages.map((p) => p.name).join(" ")}`.toLowerCase().includes(q)) &&
+    (!words.length || holdsWords(haystack([v.id, ...v.aliases, v.summary, ...v.packages.map((p) => p.name)]), words)) &&
     (!min || RANK[v.severity] >= min) &&
     (f.status !== "exploited" || v.kev) &&
     (f.status !== "malicious" || [v.id, ...v.aliases].some((id) => id.startsWith("MAL-"))) &&

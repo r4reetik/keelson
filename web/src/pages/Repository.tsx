@@ -4,7 +4,8 @@
 // license, and the SBOM itself to download as CycloneDX, SPDX or Syft JSON.
 
 import { useMemo, useState } from "react";
-import { Badge, Button, Dialog, DropdownMenu, Input, Link, Select, Switch, Table, Tooltip } from "@cloudflare/kumo";
+import { Badge, Button, Dialog, DropdownMenu, Link, Select, Switch, Table, Tooltip } from "@cloudflare/kumo";
+import { SearchBox } from "../components/search.tsx";
 import { ArrowLeftIcon, ArrowSquareOutIcon, DownloadSimpleIcon, WarningIcon, XIcon } from "@phosphor-icons/react";
 import {
   HttpError,
@@ -307,13 +308,7 @@ export function RepositoryPage({ params }: { params: Record<string, string> }) {
           title="Packages"
           toolbar={
             <>
-              <Input
-                className="w-full min-w-48 sm:w-64"
-                aria-label="Search packages"
-                placeholder="Search packages"
-                value={query.get("q") || ""}
-                onChange={(e) => setParams({ q: e.target.value || null })}
-              />
+              <SearchBox placeholder="Search packages" value={query.get("q") || ""} onChange={(term) => setParams({ q: term || null })} />
               {d.parts.length > 1 && (
                 <Select
                   aria-label="Project"
@@ -474,11 +469,8 @@ export function RepositoryPage({ params }: { params: Record<string, string> }) {
 /** A version; a commit SHA (an action pinned to a commit) is shortened, with the whole SHA on hover. */
 function Version({ v }: { v: string }) {
   if (!/^[0-9a-f]{40}$/i.test(v)) return <>{v}</>;
-  return (
-    <Tooltip content={v}>
-      <span>{v.slice(0, 12)}…</span>
-    </Tooltip>
-  );
+  // A title, not a Tooltip: this is in every row of the package list.
+  return <span title={v}>{v.slice(0, 12)}…</span>;
 }
 
 const LICENSE_ORDER = ["strong", "weak", "other", "none", "permissive"];

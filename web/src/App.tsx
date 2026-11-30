@@ -3,7 +3,7 @@
 // menu, and the router. Pages are listed in routes.tsx. With no account connected
 // yet the shell still opens: pages that need one show how to add it (GetStarted).
 
-import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, Suspense, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Breadcrumbs,
   Button,
@@ -65,11 +65,13 @@ import {
   type ScanStatus,
   type Session,
 } from "./lib.ts";
-import { ShellContext, useShell, type Shell } from "./shell.tsx";
-import { NAV_GROUPS, ROUTES, ReportPage, matchRoute } from "./routes.tsx";
+import { ShellContext, publishScanStatus, useScanStatus, useScanStatusPart, useShell, type Shell } from "./shell.tsx";
+import { keepSame } from "../../src/shared/fetched.ts";
+import { NAV_GROUPS, ROUTES, ReportPage, matchRoute, routeShown } from "./routes.tsx";
 import { AppLink, Loading, NoRows, Page, ProviderIcon } from "./components/ui.tsx";
 import { Wordmark } from "./components/brand.tsx";
 import { FullListProvider } from "./components/full-list.tsx";
+import { GlobalSearch, SearchButton } from "./components/global-search.tsx";
 import { GetStarted, NoAccountsYet } from "./pages/Setup.tsx";
 import { ChangePasswordDialog, ChangePasswordPage, LoginPage, SignupPage } from "./pages/Login.tsx";
 
@@ -92,7 +94,9 @@ function Root() {
   const [failed, setFailed] = useState<string | null>(null);
   const refreshSession = useCallback(async () => {
     try {
-      setSession(await api<Session>("/api/session"));
+      const next = await api<Session>("/api/session");
+      // A refresh that changed nothing keeps the same object, so nothing that reads the session is drawn again.
+      setSession((prev) => keepSame(prev, next));
       setFailed(null);
     } catch (e) {
       setFailed((e as Error).message);
@@ -163,9 +167,13 @@ const POLL_FAILURES_SHOWN = 3;
 
 function AppShell({ session, refreshSession, standalone }: { session: Session; refreshSession: () => Promise<void>; standalone: boolean }) {
   useScrollToHash();
-  const [status, setStatus] = useState<ScanStatus | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
-  const toasts = useKumoToastManager();
+  // Kumo's toast manager is a new object on every render. Read through a ref it never makes `poll` new: as a
+  // dependency it did, so the effect below asked for the status again after every answer, dozens of times a second,
+  // and every page was drawn again each time.
+  const toastManager = useKumoToastManager();
+  const toasts = useRef(toastManager);
+  toasts.current = toastManager;
   const wasRunning = useRef(false);
   const lastScan = useRef<number | null>(null);
   const lastFinished = useRef<{ scope: string; at: string | null } | null>(null);
@@ -185,15 +193,16 @@ function AppShell({ session, refreshSession, standalone }: { session: Session; r
   // No account in view means nothing to scan, and the scoped API needs one.
   const empty = view.accounts.length === 0;
   const poll = useCallback(async () => {
-    if (empty) return setStatus(null);
+    if (empty) return publishScanStatus(null);
     try {
       const s = await api<ScanStatus>(withScope("/api/scan/status", scope));
-      setStatus(s);
+      // The same answer as last time keeps the same object: nothing that shows the status is drawn again.
+      publishScanStatus((prev) => keepSame(prev, s));
       if (wasRunning.current && !s.running) {
         setDataVersion((v) => v + 1);
         if (s.lastFailed && Date.parse(s.lastFailed.finishedAt) > Date.now() - 10 * 60_000) {
-          toasts.add({ title: `Scan of ${s.lastFailed.account} failed`, description: s.lastFailed.error, variant: "error" });
-        } else toasts.add({ title: "Scan complete", description: "Findings and scores are up to date.", variant: "success" });
+          toasts.current.add({ title: `Scan of ${s.lastFailed.account} failed`, description: s.lastFailed.error, variant: "error" });
+        } else toasts.current.add({ title: "Scan complete", description: "Findings and scores are up to date.", variant: "success" });
         void refreshSession();
       } else if (s.running && lastScan.current != null && s.scanId != null && s.scanId !== lastScan.current) {
         // One account of a queue finished and the next began: its results are in, though the queue goes on (an account
@@ -208,19 +217,20 @@ function AppShell({ session, refreshSession, standalone }: { session: Session; r
       lastFinished.current = { scope, at: s.lastScanAt };
       lastScan.current = s.running ? s.scanId : null;
       wasRunning.current = s.running;
-      if (failedPolls.current >= POLL_FAILURES_SHOWN) toasts.add({ title: "Connected to Keelson again", variant: "success" });
+      if (failedPolls.current >= POLL_FAILURES_SHOWN) toasts.current.add({ title: "Connected to Keelson again", variant: "success" });
       failedPolls.current = 0;
     } catch (e) {
       // A server that stopped mid-scan would otherwise leave "Scanning…" on screen forever.
       if (++failedPolls.current === POLL_FAILURES_SHOWN) {
-        setStatus((s) => s && { ...s, running: false });
-        toasts.add({ title: "Can't reach Keelson", description: `${(e as Error).message}. Checking again in a moment.`, variant: "error" });
+        publishScanStatus((s) => s && { ...s, running: false });
+        toasts.current.add({ title: "Can't reach Keelson", description: `${(e as Error).message}. Checking again in a moment.`, variant: "error" });
       }
     }
-  }, [toasts, scope, refreshSession, empty]);
+  }, [scope, refreshSession, empty]);
 
   // Images read in the background take about half a minute each: their count needn't be asked for as often as a scan's phase.
-  const every = status?.running ? 2000 : status?.background ? 10_000 : 30_000;
+  // Only the pace is read here, so the shell itself isn't drawn again each time a scan moves on.
+  const every = useScanStatusPart((s) => (s?.running ? 2000 : s?.background ? 10_000 : 30_000));
   useEffect(() => {
     void poll();
     const t = setInterval(poll, every);
@@ -235,29 +245,33 @@ function AppShell({ session, refreshSession, standalone }: { session: Session; r
         wasRunning.current = true;
         await poll();
       } catch (e) {
-        toasts.add({ title: "Couldn't start a scan", description: (e as Error).message, variant: "error" });
+        toasts.current.add({ title: "Couldn't start a scan", description: (e as Error).message, variant: "error" });
       }
     },
-    [poll, toasts, scope],
+    [poll, scope],
   );
 
   const user = session.user ?? { role: "viewer" as const, entities: null };
   const limited = !!user.entities;
   const can = useCallback((p: Permission) => allowed({ role: user.role, entities: limited ? [] : null }, p), [user.role, limited]);
-  const shell: Shell = {
-    session,
-    refreshSession,
-    status,
-    dataVersion,
-    startScan,
-    view,
-    setScope,
-    scoped,
-    multi: view.accounts.length > 1,
-    can,
-    limited,
-    empty,
-  };
+  // One object until something in it changes. The scan status isn't in it (shell.tsx), so a status check draws only what shows the status.
+  const shell = useMemo<Shell>(
+    () => ({
+      session,
+      refreshSession,
+      dataVersion,
+      startScan,
+      view,
+      setScope,
+      scoped,
+      multi: view.accounts.length > 1,
+      mixed: new Set(view.accounts.map((a) => a.provider)).size > 1,
+      can,
+      limited,
+      empty,
+    }),
+    [session, refreshSession, dataVersion, startScan, view, setScope, scoped, can, limited, empty],
+  );
   if (standalone)
     return (
       <ShellContext.Provider value={shell}>
@@ -269,20 +283,31 @@ function AppShell({ session, refreshSession, standalone }: { session: Session; r
 
   return (
     <ShellContext.Provider value={shell}>
-      <Sidebar.Provider defaultOpen collapsible="icon" className="h-svh overflow-hidden">
-        <Nav />
-        <div id="scroll-root" className="flex h-svh min-w-0 flex-1 flex-col overflow-y-auto">
-          <TopBar />
-          <main className="flex-1 bg-kumo-canvas">
-            <Suspense fallback={<Loading />}>
-              <Router />
-            </Suspense>
-          </main>
-        </div>
-      </Sidebar.Provider>
+      <Frame />
     </ShellContext.Provider>
   );
 }
+
+/**
+ * The sidebar, the top bar and the page. Memoized, with nothing passed in: each part reads the shell or the scan
+ * status itself, so the shell holding new state (a status check, a toast) draws only the parts that show it.
+ */
+const Frame = memo(function Frame() {
+  return (
+    <Sidebar.Provider defaultOpen collapsible="icon" className="h-svh overflow-hidden">
+      <Nav />
+      <div id="scroll-root" className="flex h-svh min-w-0 flex-1 flex-col overflow-y-auto">
+        <TopBar />
+        <main className="flex-1 bg-kumo-canvas">
+          <Suspense fallback={<Loading />}>
+            <Router />
+          </Suspense>
+        </main>
+      </div>
+      <GlobalSearch />
+    </Sidebar.Provider>
+  );
+});
 
 function Router() {
   const { path } = useLocation();
@@ -326,7 +351,7 @@ function Nav() {
   const current = matchRoute(path)?.route;
   // Pages for one provider only show when the view has an account on it, so none show before an account is connected.
   const inView = new Set(view.accounts.map((a) => a.provider));
-  const shown = (r: (typeof ROUTES)[number]) => !r.hidden && (!r.permission || can(r.permission)) && (!r.providers || r.providers.some((p) => inView.has(p)));
+  const shown = (r: (typeof ROUTES)[number]) => routeShown(r, inView, can);
   return (
     <Sidebar>
       <Sidebar.Header className="flex h-14 items-center border-b border-kumo-hairline">
@@ -388,7 +413,8 @@ function Nav() {
 }
 
 function TopBar() {
-  const { session, status, empty } = useShell();
+  const { session, empty } = useShell();
+  const status = useScanStatus();
   const { path } = useLocation();
   const [mode, setMode] = useMode();
   const route = matchRoute(path)?.route;
@@ -441,10 +467,12 @@ function TopBar() {
         </Breadcrumbs>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {!empty && (
-            <span className="mr-1 hidden truncate text-sm text-kumo-subtle lg:inline" aria-live="polite">
+            // Never wider than its share of the bar: a long scan phase mustn't squeeze the view pickers.
+            <span className="mr-1 hidden max-w-52 truncate text-sm text-kumo-subtle lg:inline xl:max-w-xs 2xl:max-w-md" aria-live="polite" title={progress}>
               {progress}
             </span>
           )}
+          <SearchButton />
           <Tooltip
             content={mode === "dark" ? "Light mode" : "Dark mode"}
             render={
@@ -478,7 +506,8 @@ function TopBar() {
  * account in every entity (including entities kept out of "All accounts").
  */
 function ScanButton() {
-  const { session, status, startScan, view, can } = useShell();
+  const { session, startScan, view, can } = useShell();
+  const status = useScanStatus();
   const accounts = session.accounts || [];
   if (!can("scan") || !accounts.length) return null;
   const busy = !!status?.running && !!status?.inScope;

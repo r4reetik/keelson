@@ -1,13 +1,34 @@
-import { useMemo, useState } from "react";
-import { Input, Link, Select, Switch, Table, useKumoToastManager } from "@cloudflare/kumo";
+// Every check Keelson runs, with how it did in the latest scan, and the switches that turn one off or change its
+// severity. There are hundreds, each row with a severity menu and a switch, so the list is drawn fifty at a time: all
+// of them at once made every key typed in the search box wait for hundreds of menus to be drawn again.
+
+import { useMemo } from "react";
+import { Link, Select, Switch, Table, useKumoToastManager } from "@cloudflare/kumo";
 import { BookOpenIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
-import { api, num, pct, plural, SEVERITY_LABEL, siteName, type CheckRow, type ChecksResponse, type Severity } from "../lib.ts";
+import {
+  api,
+  num,
+  pct,
+  plural,
+  SEARCH_TEXT,
+  searchRows,
+  setParams,
+  SEVERITY_LABEL,
+  siteName,
+  useLocation,
+  type CheckRow,
+  type ChecksResponse,
+  type Severity,
+} from "../lib.ts";
 import { ListCard, NoRows, Page, PageState, PlatformMark, Tag } from "../components/ui.tsx";
+import { SearchBox } from "../components/search.tsx";
+import { usePaged } from "../components/paging.tsx";
 type Check = CheckRow;
 
 const ALL = "all";
 const DEFAULT = "default";
+const NONE: Check[] = [];
 const TITLE = "Checks";
 const DESCRIPTION =
   "Every check Keelson runs. Turning a check off or changing its severity applies to every account, from the next scan. The counts show the accounts in view.";
@@ -17,13 +38,12 @@ export function ChecksPage() {
   const editable = can("checks");
   const { data, error, loading, reload, setData } = useScopedApi<ChecksResponse>("/api/checks");
   const toasts = useKumoToastManager();
-  const [cat, setCat] = useState(ALL);
-  const [q, setQ] = useState("");
-  const checks = useMemo(
-    () =>
-      (data?.checks || []).filter((c) => (cat === ALL || c.category === cat) && (!q || `${c.id} ${c.title} ${c.why}`.toLowerCase().includes(q.toLowerCase()))),
-    [data, cat, q],
-  );
+  // The search and the category are in the address, so a link (from the search across the app, or a colleague) lands on them.
+  const { params } = useLocation();
+  const cat = params.get("category") ?? ALL;
+  const q = params.get("q") || "";
+  const checks = useMemo(() => searchRows(data?.checks ?? NONE, q, SEARCH_TEXT.check).filter((c) => cat === ALL || c.category === cat), [data, cat, q]);
+  const { shown, pager } = usePaged(checks, [cat, q]);
 
   if (error || !data) return <PageState title={TITLE} description={DESCRIPTION} error={error} loading={loading} empty={false} retry={reload} />;
 
@@ -56,18 +76,12 @@ export function ChecksPage() {
       <ListCard
         toolbar={
           <>
-            <Input
-              className="w-full min-w-48 sm:w-auto sm:flex-1"
-              aria-label="Search checks"
-              placeholder="Search checks"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-            />
+            <SearchBox className="sm:w-auto sm:flex-1" placeholder="Search checks" value={q} onChange={(term) => setParams({ q: term || null })} />
             <Select
               aria-label="Category"
               className="min-w-36 flex-1 sm:w-48 sm:flex-none"
               value={cat}
-              onValueChange={(v) => setCat(String(v))}
+              onValueChange={(v) => setParams({ category: v === ALL ? null : String(v) })}
               items={{ [ALL]: "All categories", ...Object.fromEntries(categories.map((c) => [c, c])) }}
             />
           </>
@@ -83,6 +97,7 @@ export function ChecksPage() {
                 {num(evaluations)} evaluations in the latest scan{providers.has("cloudflare") ? ", plus every Security Center insight" : ""}
               </span>
             )}
+            {pager}
           </>
         }
       >
@@ -100,7 +115,7 @@ export function ChecksPage() {
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {checks.map((c) => (
+              {shown.map((c) => (
                 <Table.Row key={c.id} className={c.disabled ? "[&_td]:text-kumo-subtle" : undefined}>
                   <Table.Cell className="max-w-xl">
                     <div className="flex min-w-0 items-center gap-2">

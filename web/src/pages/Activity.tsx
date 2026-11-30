@@ -1,9 +1,10 @@
 import { useMemo, useState } from "react";
-import { Badge, Empty, Input, Pagination, Select, Table } from "@cloudflare/kumo";
+import { Badge, Empty, Pagination, Select, Table } from "@cloudflare/kumo";
 import { ClockCounterClockwiseIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
 import { clampPage, dateTime, num, setParams, useLocation, type ActivityResponse } from "../lib.ts";
 import { ListCard, NoRows, Page, PageState, Row, Stat, unreadableText } from "../components/ui.tsx";
+import { SearchBox } from "../components/search.tsx";
 
 const ALL = "all";
 const PER_PAGE = 50;
@@ -105,12 +106,12 @@ export function ActivityPage() {
       <ListCard
         toolbar={
           <>
-            <Input
-              className="w-full min-w-48 sm:w-auto sm:flex-1"
-              aria-label="Search activity"
+            <SearchBox
+              className="sm:w-auto sm:flex-1"
+              label="Search activity"
               placeholder="Search actions and resources"
               value={q}
-              onChange={(e) => reset(() => setQ(e.target.value))}
+              onChange={(term) => reset(() => setQ(term))}
             />
             {multi && (
               <Select

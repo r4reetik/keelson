@@ -4,7 +4,7 @@
 //   open       health, session, first admin, sign in/out, own password
 //   authed     accounts, entities, settings, checks, triage, users, networks, known addresses
 //   configured findings permalinks (needs a connected account)
-//   scoped     dashboard data and exports (?scope=all | e:<id> | a:<id>)
+//   scoped     dashboard data, exports and the search across the app (?scope=all | e:<id> | a:<id>)
 
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -26,6 +26,7 @@ import { addressRoutes } from "./routes/addresses.ts";
 import { dependencyRoutes, sbomRoutes } from "./routes/dependencies.ts";
 import { complianceRoutes } from "./routes/compliance.ts";
 import { imageBuildRoutes, imageRoutes } from "./routes/images.ts";
+import { searchRoutes } from "./routes/search.ts";
 
 export type { AppContext } from "./env.ts";
 
@@ -62,6 +63,7 @@ export function createApp(ctx: AppContext) {
   sbomRoutes(scoped, ctx);
   complianceRoutes(scoped, ctx);
   imageRoutes(scoped, ctx);
+  searchRoutes(scoped, ctx);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
   app.get("*", (c) => serveWeb(c, ctx.webDir));

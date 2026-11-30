@@ -5,7 +5,8 @@
 // repository's code, or by rebuilding an image that is behind its code.
 
 import { useState, type ReactNode } from "react";
-import { Badge, Banner, Button, ClipboardText, DropdownMenu, Input, Link, Select, Table, Tooltip } from "@cloudflare/kumo";
+import { Badge, Banner, Button, ClipboardText, DropdownMenu, Link, Select, Table, Tooltip } from "@cloudflare/kumo";
+import { SearchBox } from "../components/search.tsx";
 import { ArrowLeftIcon, ArrowRightIcon, CaretDownIcon, DownloadSimpleIcon, KeyIcon, WarningIcon } from "@phosphor-icons/react";
 import {
   dateOnly,
@@ -413,12 +414,11 @@ export function ImagePage() {
             }
             toolbar={
               <>
-                <Input
-                  className="w-full min-w-48 sm:w-64"
-                  aria-label="Search vulnerabilities"
+                <SearchBox
+                  label="Search vulnerabilities"
                   placeholder="CVE or package"
                   value={params.get("q") || ""}
-                  onChange={(e) => setParams({ q: e.target.value || null })}
+                  onChange={(term) => setParams({ q: term || null })}
                 />
                 <Select
                   aria-label="Severity"
@@ -468,12 +468,11 @@ export function ImagePage() {
           <ListCard
             title={`Packages ${num(scan.packages.length)}`}
             toolbar={
-              <Input
-                className="w-full min-w-48 sm:w-64"
-                aria-label="Search packages"
+              <SearchBox
+                label="Search packages"
                 placeholder="Package, type or file"
                 value={params.get("pq") || ""}
-                onChange={(e) => setParams({ pq: e.target.value || null })}
+                onChange={(term) => setParams({ pq: term || null })}
               />
             }
             footer={
@@ -619,9 +618,10 @@ function VulnTable({ vulns }: { vulns: ImageVulnDetail[] }) {
               {v.fixedIn ?? <span className="font-sans text-kumo-subtle">{v.status === "will_not_fix" ? "Won't be fixed" : "No fix yet"}</span>}
             </Table.Cell>
             <Table.Cell className="align-top">
-              <Tooltip content={FIX_PLACE_HINT[v.where]}>
+              {/* On every row of the list, so its hint is a title: a Kumo Tooltip would mount a component per row. */}
+              <span className="inline-flex" title={FIX_PLACE_HINT[v.where]}>
                 <Badge variant={PLACE_VARIANT[v.where]}>{FIX_PLACE_LABEL[v.where]}</Badge>
-              </Tooltip>
+              </span>
               {v.inCode && (
                 <div className="mt-1 whitespace-nowrap text-xs text-kumo-subtle">
                   the repository has {v.inCode}

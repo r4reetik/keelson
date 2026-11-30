@@ -6,7 +6,7 @@
 // Framework, status, group and search live in the URL.
 
 import { Fragment, useMemo, useState } from "react";
-import { Badge, Button, Input, Link, Select, Table, Tabs, Tooltip, useKumoToastManager } from "@cloudflare/kumo";
+import { Badge, Button, Link, Select, Table, Tabs, useKumoToastManager } from "@cloudflare/kumo";
 import { ArrowSquareOutIcon, CaretDownIcon, CaretRightIcon, DownloadSimpleIcon, XIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
 import {
@@ -17,6 +17,7 @@ import {
   FRAMEWORK_IDS,
   num,
   plural,
+  searchRows,
   setParams,
   useLocation,
   withScope,
@@ -27,6 +28,7 @@ import {
   type FrameworkId,
 } from "../lib.ts";
 import { ListCard, NoRows, Page, PageState, PlatformMark, Row, SeverityBadge, Stat, Tag } from "../components/ui.tsx";
+import { SearchBox } from "../components/search.tsx";
 
 const TITLE = "Compliance";
 const DESCRIPTION =
@@ -42,14 +44,13 @@ const STATUS_BADGE: Record<ControlStatus, "error" | "warning" | "success" | "neu
 };
 
 export function ControlStatusBadge({ status }: { status: ControlStatus }) {
+  // On every row of the checklist, so its hint is a title: a Kumo Tooltip would mount a component per row.
   return (
-    <Tooltip content={CONTROL_STATUS_HINT[status]}>
-      <span className="inline-flex">
-        <Badge variant={STATUS_BADGE[status]} appearance="dot">
-          {CONTROL_STATUS_LABEL[status]}
-        </Badge>
-      </span>
-    </Tooltip>
+    <span className="inline-flex" title={CONTROL_STATUS_HINT[status]}>
+      <Badge variant={STATUS_BADGE[status]} appearance="dot">
+        {CONTROL_STATUS_LABEL[status]}
+      </Badge>
+    </span>
   );
 }
 
@@ -65,12 +66,8 @@ export function CompliancePage() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   const controls = useMemo(() => {
-    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-    return (data?.controls || []).filter(
-      (c) =>
-        (status === ALL || c.status === status) &&
-        (group === ALL || c.group === group) &&
-        words.every((w) => `${c.id} ${c.title} ${c.refs ?? ""} ${c.checks.map((k) => k.id).join(" ")}`.toLowerCase().includes(w)),
+    return searchRows(data?.controls ?? [], q, (c) => [c.id, c.title, c.refs, ...c.checks.map((k) => k.id)]).filter(
+      (c) => (status === ALL || c.status === status) && (group === ALL || c.group === group),
     );
   }, [data, status, group, q]);
 
@@ -154,12 +151,12 @@ export function CompliancePage() {
       <ListCard
         toolbar={
           <>
-            <Input
-              className="w-full min-w-48 sm:w-auto sm:flex-1"
-              aria-label="Search requirements"
+            <SearchBox
+              className="sm:w-auto sm:flex-1"
+              label="Search requirements"
               placeholder="Search requirements or check IDs"
               value={q}
-              onChange={(e) => setParams({ q: e.target.value || null })}
+              onChange={(term) => setParams({ q: term || null })}
             />
             <Select
               aria-label="Status"

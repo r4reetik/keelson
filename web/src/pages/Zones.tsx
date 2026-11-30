@@ -1,18 +1,48 @@
-import { Input, Switch, Table, Link } from "@cloudflare/kumo";
+// Cloudflare's zones with their baseline settings. The page holds every zone and draws fifty at a time: an account
+// with hundreds of zones, each a row of eighteen settings, was drawn in full for every key typed in the search box.
+
+import { useMemo } from "react";
+import { Switch, Table, Link } from "@cloudflare/kumo";
 import { useScopedApi, useShell } from "../shell.tsx";
-import { compact, num, plural, SCORED_SEVERITIES, setParams, totalScored, useLocation, type ZoneRow, type ZonesResponse } from "../lib.ts";
+import {
+  compact,
+  num,
+  plural,
+  SCORED_SEVERITIES,
+  SEARCH_TEXT,
+  searchRows,
+  setParams,
+  totalScored,
+  useLocation,
+  type ZoneRow,
+  type ZonesResponse,
+} from "../lib.ts";
 import { Flag, ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText } from "../components/ui.tsx";
 import { CopyMenu } from "../components/selection.tsx";
+import { SearchBox } from "../components/search.tsx";
+import { usePaged } from "../components/paging.tsx";
 import { OLD_TLS, WEAK_SECURITY_LEVELS } from "../../../src/core/cf-constants.ts";
 type Zone = ZoneRow;
 
 const TITLE = "Zones";
 const DESCRIPTION = "Baseline security settings for every zone. Edge settings only apply to zones that proxy traffic through Cloudflare.";
+const NONE: Zone[] = [];
 
 export function ZonesPage() {
   const { multi } = useShell();
   const { params } = useLocation();
   const { data, error, loading, reload } = useScopedApi<ZonesResponse>("/api/zones");
+  const q = params.get("q") || "";
+  const issuesOnly = params.get("issues") === "1";
+  const every = data?.zones ?? NONE;
+  const zones = useMemo(
+    () =>
+      searchRows(every, q, SEARCH_TEXT.zone)
+        .filter((z) => !issuesOnly || totalScored(z.findings) > 0)
+        .sort((a, b) => totalScored(b.findings) - totalScored(a.findings) || a.name.localeCompare(b.name)),
+    [every, q, issuesOnly],
+  );
+  const { shown, pager } = usePaged(zones, [q, issuesOnly]);
   if (error || !data?.scan || !data.zones) {
     return (
       <PageState
@@ -26,12 +56,6 @@ export function ZonesPage() {
       />
     );
   }
-  const q = (params.get("q") || "").toLowerCase();
-  const issuesOnly = params.get("issues") === "1";
-  const zones = data.zones
-    .filter((z) => (!q || `${z.name} ${z.account || ""}`.toLowerCase().includes(q)) && (!issuesOnly || totalScored(z.findings) > 0))
-    .sort((a, b) => totalScored(b.findings) - totalScored(a.findings) || a.name.localeCompare(b.name));
-
   const edge = (z: Zone, node: React.ReactNode) => (z.proxiedZone ? node : <Flag value={null} na="DNS only" />);
   const paid = (z: Zone, v: boolean | "n/a" | null) => (v === "n/a" ? <Flag value={null} na="Free plan" /> : edge(z, <Flag value={v} />));
   const cols: [string, (z: Zone) => React.ReactNode][] = [
@@ -88,13 +112,7 @@ export function ZonesPage() {
       <ListCard
         toolbar={
           <>
-            <Input
-              className="w-full min-w-48 sm:w-72"
-              aria-label="Search zones"
-              placeholder="Search zones"
-              value={params.get("q") || ""}
-              onChange={(e) => setParams({ q: e.target.value || null })}
-            />
+            <SearchBox className="sm:w-72" placeholder="Search zones" value={q} onChange={(term) => setParams({ q: term || null })} />
             <span className="inline-flex items-center gap-2 text-sm text-kumo-subtle">
               <Switch aria-label="Only zones with open findings" checked={issuesOnly} onCheckedChange={(v: boolean) => setParams({ issues: v ? "1" : null })} />
               <span aria-hidden>Only zones with open findings</span>
@@ -103,10 +121,13 @@ export function ZonesPage() {
           </>
         }
         footer={
-          <span>
-            {zones.length === data.zones.length ? plural(data.zones.length, "zone") : `${num(zones.length)} of ${plural(data.zones.length, "zone")}`} · most
-            findings first
-          </span>
+          <>
+            <span>
+              {zones.length === data.zones.length ? plural(data.zones.length, "zone") : `${num(zones.length)} of ${plural(data.zones.length, "zone")}`} · most
+              findings first
+            </span>
+            {pager}
+          </>
         }
       >
         {!zones.length ? (
@@ -127,7 +148,7 @@ export function ZonesPage() {
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {zones.map((z) => {
+              {shown.map((z) => {
                 // The account is part of the link: two accounts can have zones with the same name.
                 const href = `/findings?zone=${encodeURIComponent(z.name)}${z.accountId ? `&account=${z.accountId}` : ""}&status=all`;
                 return (

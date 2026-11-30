@@ -251,6 +251,13 @@ export const ROUTES: RouteDef[] = [
 
 export const ReportPage = page(() => import("./pages/Report.tsx"), "ReportPage");
 
+/**
+ * Whether a page is offered (the sidebar, the search across the app): not a detail page, one the role may open, and,
+ * when it is for some platforms only, with an account on one of them in view.
+ */
+export const routeShown = (r: RouteDef, inView: Set<ProviderId>, can: (p: Permission) => boolean): boolean =>
+  !r.hidden && (!r.permission || can(r.permission)) && (!r.providers || r.providers.some((p) => inView.has(p)));
+
 /** The route for a path and its `:param` values. */
 export function matchRoute(path: string): { route: RouteDef; params: Record<string, string> } | null {
   const parts = path.replace(/\/+$/, "").split("/");

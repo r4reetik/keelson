@@ -11,7 +11,7 @@
 //    stacks full width.
 
 import { forwardRef, type ReactNode } from "react";
-import { Badge, Banner, Button, Dialog, Empty, LayerCard, Loader, Meter, Tooltip, cn, type LinkComponentProps } from "@cloudflare/kumo";
+import { Badge, Banner, Button, Dialog, Empty, LayerCard, Loader, Meter, cn, type LinkComponentProps } from "@cloudflare/kumo";
 import {
   AddressBookIcon,
   ArrowsLeftRightIcon,
@@ -257,10 +257,11 @@ export function Stat({ label, value, note, onClick, hint }: { label: string; val
     <LayerCard className={cn("flex h-full flex-col gap-1 p-4", onClick && "transition-shadow group-hover:ring-kumo-line")}>
       <div className="flex h-5 items-center gap-1.5 text-sm text-kumo-subtle">
         {label}
+        {/* A title, not a Tooltip: the tile is a button when it leads somewhere, and a Tooltip's trigger would be a button inside it. */}
         {hint && (
-          <Tooltip content={hint}>
-            <InfoIcon className="text-kumo-subtle" />
-          </Tooltip>
+          <span className="inline-flex" title={hint}>
+            <InfoIcon className="text-kumo-subtle" aria-label={hint} />
+          </span>
         )}
       </div>
       <div className="text-2xl font-semibold text-kumo-default tabular-nums">{value}</div>
@@ -346,19 +347,20 @@ export function StatusBadge({ status, overdue }: { status: TriageStatus; overdue
  * "Likely" (a heuristic). Findings read straight from configuration carry no badge.
  */
 export function ConfidenceBadge({ confidence }: { confidence: "confirmed" | "likely" | null | undefined }) {
+  // The hint is a `title`, not a Kumo Tooltip: this badge is on every row of a list, and a Tooltip mounts a component per row.
   if (confidence === "confirmed")
     return (
-      <Tooltip content="Confirmed by a live check of the hostname, or reported by the platform itself">
+      <span className="inline-flex shrink-0" title="Confirmed by a live check of the hostname, or reported by the platform itself">
         <Badge variant="teal-subtle" icon={<CheckCircleIcon weight="fill" />}>
           Confirmed
         </Badge>
-      </Tooltip>
+      </span>
     );
   if (confidence === "likely")
     return (
-      <Tooltip content="Based on a name pattern or sampled traffic. Confirm before acting.">
+      <span className="inline-flex shrink-0" title="Based on a name pattern or sampled traffic. Confirm before acting.">
         <Badge variant="outline">Likely</Badge>
-      </Tooltip>
+      </span>
     );
   return null;
 }
@@ -470,9 +472,8 @@ export function PlatformMark({
   label?: boolean;
   className?: string;
 }) {
-  const { view } = useShell();
+  const { mixed } = useShell();
   const from = Array.isArray(provider) ? provider : [provider];
-  const mixed = new Set(view.accounts.map((a) => a.provider)).size > 1;
   if (!from.length || (!spans.length && !mixed && !always)) return null;
   const text = spans.length ? `${providerList(from)} compared with ${providerList(spans)}` : providerList(from);
   return (
@@ -509,9 +510,9 @@ export function AccountName({ name, provider, showProvider = true }: { name: Rea
 
 export function ReopenedBadge() {
   return (
-    <Tooltip content="This was fixed once and has come back">
+    <span className="inline-flex shrink-0" title="This was fixed once and has come back">
       <Badge variant="purple">Reopened</Badge>
-    </Tooltip>
+    </span>
   );
 }
 

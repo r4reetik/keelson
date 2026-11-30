@@ -1,6 +1,7 @@
 import { Badge, Table, Link } from "@cloudflare/kumo";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react";
-import { useScopedApi, useShell } from "../shell.tsx";
+import { useScanStatusPart, useScopedApi, useShell } from "../shell.tsx";
+import { usePaged } from "../components/paging.tsx";
 import {
   type Coverage,
   coverageFix,
@@ -29,17 +30,30 @@ const TRIGGER: Record<string, string> = {
   images: "Images read in the background",
 };
 
+const NONE: ScansResponse["scans"] = [];
+
 export function ScansPage() {
-  const { status, multi, session } = useShell();
-  // Refetch as each queued account starts and finishes, so the history fills in live.
-  const { data, error, loading, reload } = useScopedApi<ScansResponse>("/api/scans", [status?.running, status?.accountId]);
+  const { multi, session } = useShell();
+  // Refetch as each queued account starts and finishes, so the history fills in live. Only that part of the status is
+  // read: the page isn't drawn again each time a scan's progress moves.
+  const turn = useScanStatusPart((s) => `${!!s?.running}|${s?.accountId ?? ""}`);
+  const { data, error, loading, reload } = useScopedApi<ScansResponse>("/api/scans", turn);
+  const { shown, pager } = usePaged(data?.scans ?? NONE);
   if (error || !data) return <PageState title={TITLE} description={DESCRIPTION} error={error} loading={loading} empty={false} retry={reload} />;
   const coverage = [...(data.coverage || [])].sort((a, b) => Number(a.ok) - Number(b.ok) || a.label.localeCompare(b.label));
   const unreadable = coverage.filter((c) => !c.ok).length;
 
   return (
     <Page title={TITLE} description={DESCRIPTION}>
-      <ListCard title="History" footer={<span>{plural(data.scans.length, "scan")}</span>}>
+      <ListCard
+        title="History"
+        footer={
+          <>
+            <span>{plural(data.scans.length, "scan")}</span>
+            {pager}
+          </>
+        }
+      >
         {data.scans.length ? (
           <Table layout="auto">
             <Table.Header variant="compact">
@@ -55,7 +69,7 @@ export function ScansPage() {
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {data.scans.map((s) => (
+              {shown.map((s) => (
                 <Table.Row key={s.id}>
                   <Table.Cell className="whitespace-nowrap tabular-nums">{dateTime(s.startedAt)}</Table.Cell>
                   {multi && <Table.Cell className="max-w-48 truncate whitespace-nowrap">{s.account}</Table.Cell>}
@@ -121,7 +135,8 @@ export function ScansPage() {
             </Table.Header>
             <Table.Body>
               {coverage.map((c) => (
-                <Table.Row key={c.label}>
+                // Platforms share labels ("Repositories" is GitHub's, GitLab's and Gitea's): the platform is part of the key.
+                <Table.Row key={`${c.provider ?? ""}|${c.label}`}>
                   <Table.Cell className="whitespace-nowrap">{c.label}</Table.Cell>
                   <Table.Cell className="whitespace-nowrap">
                     <Flag value={c.ok} on={multi ? "Readable in all" : "Readable"} off={`Not readable${c.status ? ` (${c.status})` : ""}`} />

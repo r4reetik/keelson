@@ -3,13 +3,16 @@
 // open findings. The GitHub counterpart of Zones, Projects and Regions. Filter by
 // language or visibility, and pick repositories to copy or download them.
 
-import { Badge, Banner, Input, Select, Switch, Table, Link, Tooltip } from "@cloudflare/kumo";
+import { useMemo } from "react";
+import { Badge, Banner, Select, Switch, Table, Link } from "@cloudflare/kumo";
 import { FireIcon, WarningIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
-import { num, plural, SCORED_SEVERITIES, setParams, totalScored, useLocation, type RepoRow, type ReposResponse } from "../lib.ts";
+import { num, plural, SCORED_SEVERITIES, SEARCH_TEXT, searchRows, setParams, totalScored, useLocation, type RepoRow, type ReposResponse } from "../lib.ts";
 import { Flag, GapLine, ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText } from "../components/ui.tsx";
 import { MoreNames } from "../components/full-list.tsx";
 import { CopyMenu, DownloadCsvButton, SelectPage, SelectRow, SelectionBar, downloadCsv, useSelection } from "../components/selection.tsx";
+import { SearchBox } from "../components/search.tsx";
+import { usePaged } from "../components/paging.tsx";
 
 const TITLE = "Repositories";
 const DESCRIPTION =
@@ -30,12 +33,45 @@ const fullName = (r: RepoRow) => (r.owner ? `${r.owner}/${r.name}` : r.name);
 /** Where the repository is opened: the address its scan recorded (a platform people host themselves), else GitHub's. */
 const linkTo = (r: RepoRow) => r.url ?? (r.owner ? `https://github.com/${r.owner}/${r.name}` : r.name);
 const languagesOf = (r: RepoRow) => r.dependencies?.languages.map((l) => l.name) ?? [];
+const NONE: RepoRow[] = [];
 
 export function RepositoriesPage() {
   const { multi, session } = useShell();
   const { params } = useLocation();
   const { data, error, loading, reload } = useScopedApi<ReposResponse>("/api/repos");
   const selection = useSelection(["q", "issues", "language", "visibility"].map((k) => params.get(k)));
+  const q = params.get("q") || "";
+  const issuesOnly = params.get("issues") === "1";
+  const language = params.get("language");
+  const visibility = params.get("visibility");
+  const every = data?.repos ?? NONE;
+  // Every repository that matches, for the count and the selection; fifty are drawn. An organization has hundreds.
+  const repos = useMemo(
+    () =>
+      searchRows(every, q, SEARCH_TEXT.repo)
+        .filter(
+          (r) =>
+            (!issuesOnly || totalScored(r.findings) > 0) &&
+            (!language || languagesOf(r).includes(language)) &&
+            (!visibility || (visibility === "archived" ? r.archived : r.visibility === visibility && !r.archived)),
+        )
+        .sort((a, b) => Number(a.archived) - Number(b.archived) || totalScored(b.findings) - totalScored(a.findings) || a.name.localeCompare(b.name)),
+    [every, q, issuesOnly, language, visibility],
+  );
+  const facts = useMemo(() => {
+    // Languages by how many repositories have them, from GitHub's own count of each repository's code.
+    const languageCounts = new Map<string, number>();
+    for (const r of every) for (const l of languagesOf(r)) languageCounts.set(l, (languageCounts.get(l) ?? 0) + 1);
+    return {
+      // Secret scanning, security alerts and Pages are read on GitHub only: a view without any shows the rest.
+      scanners: every.some((r) => r.secretScanning != null || !!r.pages || Object.values(r.alerts).some((n) => n != null)),
+      languages: Object.fromEntries([...languageCounts].sort((a, b) => b[1] - a[1]).map(([l, n]) => [l, `${l} (${num(n)})`])),
+    };
+  }, [every]);
+  const { shown, pager } = usePaged(repos, [q, issuesOnly, language, visibility]);
+  const pageKeys = useMemo(() => shown.map(keyOf), [shown]);
+  // What is picked: every repository that matches when "Select all" took them, else the ticked ones.
+  const picked = useMemo(() => repos.filter((r) => selection.has(keyOf(r))), [repos, selection]);
   if (error || !data?.scan || !data.repos) {
     return (
       <PageState
@@ -49,27 +85,7 @@ export function RepositoriesPage() {
       />
     );
   }
-  // Secret scanning, security alerts and Pages are read on GitHub only: a view without any shows the rest.
-  const scanners = data.repos.some((r) => r.secretScanning != null || !!r.pages || Object.values(r.alerts).some((n) => n != null));
-  const q = (params.get("q") || "").toLowerCase();
-  const issuesOnly = params.get("issues") === "1";
-  const language = params.get("language");
-  const visibility = params.get("visibility");
-  // Languages by how many repositories have them, from GitHub's own count of each repository's code.
-  const languageCounts = new Map<string, number>();
-  for (const r of data.repos) for (const l of languagesOf(r)) languageCounts.set(l, (languageCounts.get(l) ?? 0) + 1);
-  const languages = Object.fromEntries([...languageCounts].sort((a, b) => b[1] - a[1]).map(([l, n]) => [l, `${l} (${num(n)})`]));
-  const repos = data.repos
-    .filter(
-      (r) =>
-        (!q || `${r.name} ${r.account || ""} ${languagesOf(r).join(" ")}`.toLowerCase().includes(q)) &&
-        (!issuesOnly || totalScored(r.findings) > 0) &&
-        (!language || languagesOf(r).includes(language)) &&
-        (!visibility || (visibility === "archived" ? r.archived : r.visibility === visibility && !r.archived)),
-    )
-    .sort((a, b) => Number(a.archived) - Number(b.archived) || totalScored(b.findings) - totalScored(a.findings) || a.name.localeCompare(b.name));
-
-  const picked = repos.filter((r) => selection.has(keyOf(r)));
+  const { scanners, languages } = facts;
 
   // Dependencies need the App's Contents permission and Anchore's tools: say which is missing, once, instead of in every row.
   const sbomGaps = data.coverage.filter((c) => !c.ok && ["manifests", "syft", "grype", "grant"].includes(c.key ?? ""));
@@ -105,7 +121,7 @@ export function RepositoriesPage() {
       <ListCard
         toolbar={
           selection.keys.size > 0 ? (
-            <SelectionBar selection={selection} noun={["repository", "repositories"]} total={repos.length} pageKeys={repos.map(keyOf)}>
+            <SelectionBar selection={selection} noun={["repository", "repositories"]} total={repos.length} pageKeys={pageKeys}>
               <CopyMenu
                 items={[
                   { label: "Repositories (owner/repo)", run: () => ({ lines: picked.map(fullName), what: ["repository", "repositories"] }) },
@@ -163,12 +179,12 @@ export function RepositoriesPage() {
             </SelectionBar>
           ) : (
             <>
-              <Input
-                className="w-full min-w-48 sm:w-72"
-                aria-label="Search repositories"
+              <SearchBox
+                className="sm:w-72"
+                label="Search repositories"
                 placeholder="Repository or language"
-                value={params.get("q") || ""}
-                onChange={(e) => setParams({ q: e.target.value || null })}
+                value={q}
+                onChange={(term) => setParams({ q: term || null })}
               />
               <Select
                 aria-label="Language"
@@ -196,12 +212,15 @@ export function RepositoriesPage() {
           )
         }
         footer={
-          <span>
-            {repos.length === data.repos.length
-              ? plural(data.repos.length, "repository", "repositories")
-              : `${num(repos.length)} of ${plural(data.repos.length, "repository", "repositories")}`}{" "}
-            · most findings first, archived last
-          </span>
+          <>
+            <span>
+              {repos.length === data.repos.length
+                ? plural(data.repos.length, "repository", "repositories")
+                : `${num(repos.length)} of ${plural(data.repos.length, "repository", "repositories")}`}{" "}
+              · most findings first, archived last
+            </span>
+            {pager}
+          </>
         }
       >
         {!repos.length ? (
@@ -211,7 +230,7 @@ export function RepositoriesPage() {
             <Table.Header variant="compact">
               <Table.Row>
                 <Table.Head className="w-10">
-                  <SelectPage selection={selection} keys={repos.map(keyOf)} label="Select every repository shown" />
+                  <SelectPage selection={selection} keys={pageKeys} label="Select every repository on this page" />
                 </Table.Head>
                 <Table.Head sticky="left">Repository</Table.Head>
                 <Table.Head className="whitespace-nowrap">Default branch</Table.Head>
@@ -228,7 +247,7 @@ export function RepositoriesPage() {
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {repos.map((r) => {
+              {shown.map((r) => {
                 // Findings record the repository as their zone; the account is part of the link, as organizations can share repository names.
                 const href = `/findings?zone=${encodeURIComponent(r.name)}${r.accountId ? `&account=${r.accountId}` : ""}&status=all`;
                 const page = r.dependencies && r.accountId ? `/repositories/${encodeURIComponent(r.accountId)}/${encodeURIComponent(r.name)}` : null;
@@ -325,17 +344,18 @@ function Dependencies({ r, href }: { r: RepoRow; href: string | null }) {
           {d.ecosystems.slice(0, 3).join(", ") || "No manifests"}
           <MoreNames names={d.ecosystems} shown={3} title={`Package managers in ${r.name}`} noun={["package manager", "package managers"]} />
         </span>
+        {/* Hints on a row are titles: a Kumo Tooltip would mount a component for every row of the list. */}
         {(d.exploited ?? 0) > 0 && (
-          <Tooltip content="Vulnerabilities attackers are known to exploit (CISA KEV)">
+          <span className="inline-flex" title="Vulnerabilities attackers are known to exploit (CISA KEV)">
             <Badge variant="red" icon={<FireIcon weight="fill" />}>
               {num(d.exploited ?? 0)} exploited
             </Badge>
-          </Tooltip>
+          </span>
         )}
         {d.unlocked > 0 && (
-          <Tooltip content="Projects that install dependencies without a lock file or pinned versions">
+          <span className="inline-flex" title="Projects that install dependencies without a lock file or pinned versions">
             <Badge variant="warning">{d.unlocked === 1 ? "No lock file" : `${num(d.unlocked)} without a lock file`}</Badge>
-          </Tooltip>
+          </span>
         )}
         {serious.map((s) => (
           <span key={s} className="inline-flex items-center gap-1.5">

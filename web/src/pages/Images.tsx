@@ -43,7 +43,7 @@ import {
   type WorkloadRow,
   coverageNeed,
 } from "../lib.ts";
-import { useScopedApi, useShell } from "../shell.tsx";
+import { useScanStatusPart, useScopedApi, useShell } from "../shell.tsx";
 import { GapLine, ListCard, NoRows, Page, PageState, ProviderIcon, Row, SeverityBadge, Stat } from "../components/ui.tsx";
 import { SearchBox } from "../components/search.tsx";
 import { ExploitedBadges, VulnSeverity } from "../components/dependencies.tsx";
@@ -227,9 +227,9 @@ function fullLists(scope: string, filterQuery: string) {
 type Lists = ReturnType<typeof fullLists>;
 
 export function ImagesPage() {
-  const { view, multi, status, session } = useShell();
+  const { view, multi, session } = useShell();
   // Images a scan had no time for are read in the background while Keelson keeps running; after a restart they wait for the next scan.
-  const inBackground = !!status?.background?.inScope;
+  const inBackground = useScanStatusPart((s) => !!s?.background?.inScope);
   const { params } = useLocation();
   const tab = (TABS.includes(params.get("tab") as Tab) ? params.get("tab") : "images") as Tab;
   const page = Math.max(1, Number(params.get("page")) || 1);

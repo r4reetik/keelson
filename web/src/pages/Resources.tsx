@@ -5,7 +5,8 @@
 // answer. Regions are a filter, not the page's rows: in a cloud with thirty regions
 // most of them are empty, and the ones in use are listed with their names.
 
-import { Input, Link, Select, Switch, Table } from "@cloudflare/kumo";
+import { memo, useMemo } from "react";
+import { Link, Select, Switch, Table } from "@cloudflare/kumo";
 import { GlobeIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
 import {
@@ -15,6 +16,8 @@ import {
   plural,
   RESOURCE_GROUPS,
   SCORED_SEVERITIES,
+  SEARCH_TEXT,
+  searchRows,
   setParams,
   totalScored,
   useLocation,
@@ -24,6 +27,8 @@ import {
 import { ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText } from "../components/ui.tsx";
 import { CopyMenu, DownloadCsvButton, downloadCsv } from "../components/selection.tsx";
 import { AdmitsLabels } from "../components/admits.tsx";
+import { SearchBox } from "../components/search.tsx";
+import { usePaged } from "../components/paging.tsx";
 
 /** IPv4 addresses in an exposure line ("Public address 203.0.113.7"). */
 const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
@@ -32,6 +37,7 @@ const TITLE = "Resources";
 const DESCRIPTION =
   "Every resource Keelson checks, in the platform's own words: where it is, how the internet reaches it, and its open findings. Regions with nothing in them are left out.";
 const ALL = "all";
+const NONE: ResourceRow[] = [];
 
 /** "Singapore (ap-southeast-1)", or the ID alone when the cloud gave no name. */
 const regionText = (name: string, label: string | null | undefined) => (label ? `${label} (${name})` : name);
@@ -40,6 +46,48 @@ export function ResourcesPage() {
   const { multi } = useShell();
   const { params } = useLocation();
   const { data, error, loading, reload } = useScopedApi<ResourcesResponse>("/api/resources");
+  const q = params.get("q") || "";
+  const group = params.get("group") ?? ALL;
+  const region = params.get("region") ?? ALL;
+  const publicOnly = params.get("public") === "1";
+  const issuesOnly = params.get("issues") === "1";
+  const letsIn = params.get("admits") ?? ALL;
+  const every = data?.resources?.rows ?? NONE;
+  // Every resource that matches, for the count, Copy shown and the CSV. A cloud account has thousands of them
+  // (each security group, disk and user is one), so the list is worked out when a filter changes, and fifty are drawn.
+  const rows = useMemo(
+    () =>
+      searchRows(every, q, SEARCH_TEXT.resource)
+        .filter(
+          (r) =>
+            (group === ALL || r.group === group) &&
+            (region === ALL || r.region === region) &&
+            (!publicOnly || r.exposure) &&
+            (!issuesOnly || totalScored(r.findings) > 0) &&
+            (letsIn === ALL || hasLabel(r.admits, letsIn)),
+        )
+        .sort(
+          (a, b) =>
+            totalScored(b.findings) - totalScored(a.findings) ||
+            Number(!!b.exposure) - Number(!!a.exposure) ||
+            a.group.localeCompare(b.group) ||
+            a.kind.localeCompare(b.kind) ||
+            a.name.localeCompare(b.name),
+        ),
+    [every, q, group, region, publicOnly, issuesOnly, letsIn],
+  );
+  // What the filters offer and the footer counts, from every row: worked out when the rows change, not on every draw.
+  const facts = useMemo(
+    () => ({
+      // Whose addresses the rows let in, by the known addresses: the filter's choices, and whether the column shows at all.
+      admitted: labelsIn(every.map((r) => r.admits)),
+      groups: RESOURCE_GROUPS.filter((g) => every.some((r) => r.group === g)),
+      regionNames: [...new Set(every.map((r) => r.region))].sort((a, b) => (a === "Global" ? -1 : b === "Global" ? 1 : a.localeCompare(b))),
+      exposed: every.filter((r) => r.exposure).length,
+    }),
+    [every],
+  );
+  const { shown, pager } = usePaged(rows, [q, group, region, publicOnly, issuesOnly, letsIn]);
   if (error || !data?.scan || !data.resources) {
     return (
       <PageState
@@ -58,35 +106,7 @@ export function ResourcesPage() {
   const place = view.place ?? "region";
   const Place = `${place[0].toUpperCase()}${place.slice(1)}`;
   const labels = new Map(view.regions.map((r) => [r.name, r.label]));
-  const q = (params.get("q") || "").toLowerCase();
-  const group = params.get("group") ?? ALL;
-  const region = params.get("region") ?? ALL;
-  const publicOnly = params.get("public") === "1";
-  const issuesOnly = params.get("issues") === "1";
-  const letsIn = params.get("admits") ?? ALL;
-  // Whose addresses the rows let in, by the known addresses: the filter's choices, and whether the column shows at all.
-  const admitted = labelsIn(view.rows.map((r) => r.admits));
-  const rows = view.rows
-    .filter(
-      (r) =>
-        (group === ALL || r.group === group) &&
-        (region === ALL || r.region === region) &&
-        (!publicOnly || r.exposure) &&
-        (!issuesOnly || totalScored(r.findings) > 0) &&
-        (letsIn === ALL || hasLabel(r.admits, letsIn)) &&
-        (!q || `${r.name} ${r.id} ${r.kind} ${r.exposure ?? ""} ${r.facts.join(" ")} ${r.account ?? ""}`.toLowerCase().includes(q)),
-    )
-    .sort(
-      (a, b) =>
-        totalScored(b.findings) - totalScored(a.findings) ||
-        Number(!!b.exposure) - Number(!!a.exposure) ||
-        a.group.localeCompare(b.group) ||
-        a.kind.localeCompare(b.kind) ||
-        a.name.localeCompare(b.name),
-    );
-  const groups = RESOURCE_GROUPS.filter((g) => view.rows.some((r) => r.group === g));
-  const regionNames = [...new Set(view.rows.map((r) => r.region))].sort((a, b) => (a === "Global" ? -1 : b === "Global" ? 1 : a.localeCompare(b)));
-  const exposed = view.rows.filter((r) => r.exposure).length;
+  const { admitted, groups, regionNames, exposed } = facts;
   const pick = (key: string, value: string | null) => setParams({ [key]: value });
 
   return (
@@ -126,13 +146,7 @@ export function ResourcesPage() {
       <ListCard
         toolbar={
           <>
-            <Input
-              className="w-full min-w-48 sm:w-64"
-              aria-label="Search resources"
-              placeholder="Search resources"
-              value={params.get("q") || ""}
-              onChange={(e) => pick("q", e.target.value || null)}
-            />
+            <SearchBox placeholder="Search resources" value={q} onChange={(term) => pick("q", term || null)} />
             <Select
               aria-label="Kind"
               className="min-w-36 flex-1 sm:w-44 sm:flex-none"
@@ -203,10 +217,13 @@ export function ResourcesPage() {
           </>
         }
         footer={
-          <span>
-            {rows.length === view.rows.length ? plural(view.rows.length, "resource") : `${num(rows.length)} of ${plural(view.rows.length, "resource")}`} ·{" "}
-            {num(exposed)} reachable from the internet · most findings first
-          </span>
+          <>
+            <span>
+              {rows.length === view.rows.length ? plural(view.rows.length, "resource") : `${num(rows.length)} of ${plural(view.rows.length, "resource")}`} ·{" "}
+              {num(exposed)} reachable from the internet · most findings first
+            </span>
+            {pager}
+          </>
         }
       >
         {!rows.length ? (
@@ -224,7 +241,7 @@ export function ResourcesPage() {
               </Table.Row>
             </Table.Header>
             <Table.Body>
-              {rows.map((r) => (
+              {shown.map((r) => (
                 <ResourceLine
                   key={`${r.accountId}/${r.region}/${r.kind}/${r.id}`}
                   r={r}
@@ -241,7 +258,18 @@ export function ResourcesPage() {
   );
 }
 
-function ResourceLine({ r, label, multi, admits }: { r: ResourceRow; label: string | null | undefined; multi: boolean; admits: boolean }) {
+/** Memoized: a row is drawn again only when it, or what its columns depend on, changes. */
+const ResourceLine = memo(function ResourceLine({
+  r,
+  label,
+  multi,
+  admits,
+}: {
+  r: ResourceRow;
+  label: string | null | undefined;
+  multi: boolean;
+  admits: boolean;
+}) {
   // Findings record the region as their zone and name the resource; the account is part of the link, as accounts share names.
   const findings = `/findings?zone=${encodeURIComponent(r.region)}&q=${encodeURIComponent(r.id)}${r.accountId ? `&account=${r.accountId}` : ""}`;
   return (
@@ -293,4 +321,4 @@ function ResourceLine({ r, label, multi, admits }: { r: ResourceRow; label: stri
       </Table.Cell>
     </Table.Row>
   );
-}
+});
