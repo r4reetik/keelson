@@ -138,7 +138,7 @@ tools, which the Docker image includes and a clone needs installed (`src/core/an
    through `syft convert`, or Syft JSON) read it. The Dependencies page reads every repository in view through `src/server/sbom.ts`, which
    indexes those views once per account and scan and filters them per request (`/api/sbom/*`).
 
-The tools never get Keelson's environment: each runs with the PATH, a temporary home, proxy settings and its own
+The tools never get Keelson's environment: each runs with the PATH, a temporary home (in the data folder's `tmp/`, `src/core/temp.ts`), proxy settings and its own
 settings only. The mock (`dev/mock/anchore.ts`) replaces them in tests and the mock dev server.
 
 ## Container images: from the repository to what runs

@@ -16,9 +16,9 @@
 
 import { createHash } from "node:crypto";
 import { notInstalled } from "../../shared/tools.ts";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
+import { tempFolder } from "../temp.ts";
 import { AnchoreError, anchore } from "../anchore.ts";
 import type { AccountCache } from "../../store/repo.ts";
 import type { ProgressEvent } from "../types.ts";
@@ -253,7 +253,7 @@ async function readRepo(
   if (syftBin && !contents.size && !missed)
     sbom = { artifacts: [], artifactRelationships: [], schema: null, descriptor: { name: "syft", version: syft ?? "" } };
   if (syftBin && contents.size) {
-    const dir = await mkdtemp(join(tmpdir(), "keelson-sbom-"));
+    const dir = await tempFolder("sbom");
     try {
       for (const [path, text] of contents) {
         const file = join(dir, ...path.split("/"));
@@ -392,7 +392,7 @@ function combined(artifacts: Json[], schema: Json): Json {
 const idOf = (a: Json) => createHash("sha256").update(identity(a)).digest("hex").slice(0, 16);
 
 async function withFile<T>(doc: Json, fn: (file: string) => Promise<T>): Promise<T> {
-  const dir = await mkdtemp(join(tmpdir(), "keelson-sbom-"));
+  const dir = await tempFolder("sbom");
   try {
     const file = join(dir, "sbom.json");
     await writeFile(file, JSON.stringify(doc));

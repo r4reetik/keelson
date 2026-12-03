@@ -20,6 +20,7 @@ import { UpdateChecker } from "./updates.ts";
 import { env, installKind } from "./env.ts";
 import { net } from "./core/net.ts";
 import { routeFor } from "./networks.ts";
+import { forgetTempRoot, chooseTempRoot } from "./core/temp.ts";
 
 export { VERSION } from "./meta.ts";
 
@@ -76,6 +77,9 @@ function findWebDir(): string | null {
 }
 
 export async function start(o: StartOptions): Promise<Running> {
+  // Scanners unpack images in the data folder's tmp/, not the system's /tmp, which in a container is often a small tmpfs.
+  const temp = chooseTempRoot(o.dataDir);
+  if (temp.removed) log.info(`Removed ${temp.removed} temporary folder${temp.removed === 1 ? "" : "s"} a stopped run left in ${temp.root}`);
   const vault = new TokenVault(o.dataDir);
   const store = new Store(o.dataDir ? join(o.dataDir, "keelson.db") : ":memory:", { log: log.info });
   const repo = new Repo(store);
@@ -126,6 +130,7 @@ export async function start(o: StartOptions): Promise<Running> {
             stopDatabases();
             server.close(() => {
               net.defaultRoute = () => null;
+              forgetTempRoot();
               store.close();
               done();
             });

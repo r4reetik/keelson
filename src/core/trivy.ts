@@ -28,9 +28,10 @@
 // and takes a fraction of a second.
 
 import { accessSync, constants } from "node:fs";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir, totalmem } from "node:os";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { totalmem } from "node:os";
 import { delimiter, join } from "node:path";
+import { diskFullMessage, tempFolder, tempRoot } from "./temp.ts";
 import { type DatabaseCheck, runChild, scannerCpus, shortChain } from "./anchore.ts";
 import { own, ownRequest } from "./net.ts";
 import { env } from "../env.ts";
@@ -86,7 +87,7 @@ export function trivyPath(vars: NodeJS.ProcessEnv = process.env): string | null 
 /** Where Trivy keeps its database and what it found in each layer: the tool folder, or a temporary one for this process. */
 let fallbackDir: string | null = null;
 export async function trivyCacheDir(toolDir: string | null): Promise<string> {
-  const dir = toolDir ? join(toolDir, "trivy") : (fallbackDir ??= join(tmpdir(), `keelson-trivy-${process.pid}`));
+  const dir = toolDir ? join(toolDir, "trivy") : (fallbackDir ??= join(tempRoot(), `keelson-trivy-${process.pid}`));
   await mkdir(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
@@ -142,11 +143,11 @@ export function trivyFailure(message: string): TrivyError {
     e.unreachable = host;
     e.message = `Keelson couldn't connect to ${host} from where it runs: ${why}.`;
   }
-  // Unpacking a layer needs room where temporary files go: a full disk stops every image, so it stays Trivy's own gap.
-  e.diskFull = /no space left on device|disk quota exceeded/i.test(flat);
-  if (e.diskFull)
-    e.message =
-      "Trivy ran out of disk space unpacking an image's layers where Keelson runs. Free space where temporary files go (in Docker, the Docker host's disk) and scan again.";
+  // Unpacking a layer needs room where temporary files go: a full disk stops every image, so it stays Trivy's own gap,
+  // and says which folder filled. "The Docker host's disk" sent someone to a disk with 100 GB free, past a 1 GB /tmp.
+  const full = diskFullMessage("Trivy", flat);
+  e.diskFull = !!full;
+  if (full) e.message = full;
   // A layer Trivy couldn't download or unpack is that image's own: the next image may read fine. Learned on a real
   // ECR scan, where "failed to analyze layer" counted as Trivy failing and the cause after it was cut off.
   const layer = !e.diskFull && /failed to analyze layer|unable to get uncompressed layer|failed to get (?:the )?layer|unexpected EOF/i.test(flat);
@@ -321,7 +322,7 @@ export const trivy = {
    */
   async image(bin: string, ref: string, login: RegistryLogin | null, toolDir: string | null, platform: string | null = null): Promise<string> {
     // The login goes in a Docker configuration for this run, under the image's registry host only, and is deleted after.
-    const docker = await mkdtemp(join(tmpdir(), "keelson-registry-"));
+    const docker = await tempFolder("registry");
     try {
       const host = ref.split("/")[0];
       const auths = login ? { [host]: { auth: Buffer.from(`${login.username}:${login.password}`).toString("base64") } } : {};
@@ -365,7 +366,7 @@ export const trivy = {
    * a file for it, so the caller hands over only the report's packages, never the image's configuration.
    */
   async sbom(bin: string, report: string): Promise<string> {
-    const dir = await mkdtemp(join(tmpdir(), "keelson-sbom-"));
+    const dir = await tempFolder("sbom");
     try {
       const file = join(dir, "report.json");
       await writeFile(file, report, { mode: 0o600 });
@@ -379,7 +380,7 @@ export const trivy = {
    * Nothing is pulled and no registry is contacted, so there is no login, and the database is the one already downloaded.
    */
   async match(bin: string, sbom: string, toolDir: string | null): Promise<string> {
-    const dir = await mkdtemp(join(tmpdir(), "keelson-sbom-"));
+    const dir = await tempFolder("sbom");
     try {
       const file = join(dir, "image.cdx.json");
       await writeFile(file, sbom, { mode: 0o600 });

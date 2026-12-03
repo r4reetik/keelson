@@ -4,9 +4,9 @@
 // CycloneDX, SPDX or Syft's own JSON (GET /api/dependencies/sbom). Both name the
 // account and repository; an account the user can't see answers 404.
 
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { tempFolder } from "../../core/temp.ts";
 import type { AppContext } from "../env.ts";
 import type { Routes } from "../router.ts";
 import { displayName } from "../../store/repo.ts";
@@ -88,7 +88,7 @@ export function dependencyRoutes(r: Routes, { repo }: AppContext) {
     if (format.syft) {
       const bin = anchore.path("syft");
       if (!bin) throw new HttpError(409, "Syft isn't installed where Keelson runs, so the SBOM can only be downloaded as Syft JSON.");
-      const dir = await mkdtemp(join(tmpdir(), "keelson-sbom-"));
+      const dir = await tempFolder("sbom");
       try {
         await writeFile(join(dir, "sbom.json"), body);
         body = await anchore.convert(bin, join(dir, "sbom.json"), format.syft);

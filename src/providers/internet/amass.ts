@@ -16,9 +16,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import { openSync, closeSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
+import { tempFolder } from "../../core/temp.ts";
 import { env } from "../../env.ts";
 
 /** How long Amass may run: in all, and without finding anything new. Tests lower them. */
@@ -55,7 +55,7 @@ export interface AmassInput {
 /** What Amass found under the domains: each name with the IPv4 addresses it resolved, if any. */
 export async function runAmass(bin: string, input: AmassInput): Promise<Map<string, string[]>> {
   if (!input.domains.length) return new Map();
-  const home = await mkdtemp(join(tmpdir(), "keelson-amass-"));
+  const home = await tempFolder("amass");
   // Nothing of Keelson's environment (its settings, a credential in a variable) reaches Amass: only the PATH and its own home.
   const childEnv = { PATH: process.env.PATH ?? "", HOME: home, XDG_CONFIG_HOME: join(home, ".config"), TMPDIR: home };
   let engine: ChildProcess | null = null;

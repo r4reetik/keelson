@@ -16,9 +16,10 @@
 
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { availableParallelism, constants as osConstants, setPriority, tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { availableParallelism, constants as osConstants, setPriority } from "node:os";
 import { delimiter, join } from "node:path";
+import { diskFullMessage, tempFolder, tempRoot } from "./temp.ts";
 import { env } from "../env.ts";
 import { caBundle, childProxyEnv, currentRoute, own } from "./net.ts";
 
@@ -84,7 +85,15 @@ export function runTool(
   { seconds, extraEnv = {}, cwd, okCodes = [0] }: { seconds: number; extraEnv?: Record<string, string>; cwd?: string; okCodes?: number[] },
 ): Promise<string> {
   // Grype's database is Keelson's own download, not a platform's: it takes the default route even in the middle of a scan.
-  return own(() => runChild(label(tool), bin, args, { seconds, env: { ...QUIET[tool], ...extraEnv }, cwd, okCodes, fail: (m) => new AnchoreError(m) }));
+  return own(() =>
+    runChild(label(tool), bin, args, {
+      seconds,
+      env: { ...QUIET[tool], ...extraEnv },
+      cwd,
+      okCodes,
+      fail: (m) => new AnchoreError(diskFullMessage(label(tool), m) ?? m),
+    }),
+  );
 }
 
 /**
@@ -103,7 +112,7 @@ export async function runChild(
     fail = (m: string) => new Error(m),
   }: { seconds: number; env?: Record<string, string>; cwd?: string; okCodes?: number[]; fail?: (message: string) => Error },
 ): Promise<string> {
-  const home = await mkdtemp(join(tmpdir(), `keelson-${name.toLowerCase()}-`));
+  const home = await tempFolder(name.toLowerCase());
   const childEnv: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? "",
     HOME: home,
@@ -224,7 +233,7 @@ export async function toolVersion(tool: AnchoreTool, bin: string): Promise<strin
 /** Where Grype keeps its database: the tool folder Keelson was given, or a temporary one for this process. */
 let fallbackDir: string | null = null;
 export async function grypeDbDir(toolDir: string | null): Promise<string> {
-  const dir = toolDir ? join(toolDir, "grype") : (fallbackDir ??= join(tmpdir(), `keelson-grype-${process.pid}`));
+  const dir = toolDir ? join(toolDir, "grype") : (fallbackDir ??= join(tempRoot(), `keelson-grype-${process.pid}`));
   await mkdir(dir, { recursive: true, mode: 0o700 });
   return dir;
 }

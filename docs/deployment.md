@@ -107,7 +107,7 @@ keelson.example.com {
 |---|---|---|---|
 | `--port` | `KEELSON_PORT` | `4317` | Port to listen on |
 | `--host` | `KEELSON_HOST` | `0.0.0.0` (`127.0.0.1` from a clone) | Address to bind. Off loopback, creating the first admin needs the setup code. From a clone, `0.0.0.0` shares Keelson with everyone on your network, and it prints the addresses they open |
-| `--data-dir` | `KEELSON_DATA_DIR` | `/data` (`~/.keelson` from a clone) | Database and stored tokens |
+| `--data-dir` | `KEELSON_DATA_DIR` | `/data` (`~/.keelson` from a clone) | Database, stored tokens, scanners' databases and their temporary files |
 | `--trust-proxy` | `KEELSON_TRUST_PROXY=1` | off | Trust `X-Forwarded-*` from your reverse proxy |
 | `--no-open` | | | Don't open a browser (the image always passes it) |
 | `--reset-password <user>` | | | Give a user a one-time password and exit, without starting the server |
@@ -118,6 +118,7 @@ keelson.example.com {
 | | `KEELSON_AMASS` | `amass` on the `PATH` | Path to the [OWASP Amass](https://owasp.org/www-project-amass/) 5 binary Sonar runs, or `off` to never run it. The Docker image includes it, on its `PATH` |
 | | `KEELSON_SYFT`, `KEELSON_GRYPE`, `KEELSON_GRANT` | the tool on the `PATH` | Paths to Anchore's [Syft](https://github.com/anchore/syft), [Grype](https://github.com/anchore/grype) and [Grant](https://github.com/anchore/grant), which keep GitHub repositories' SBOMs and match their packages with vulnerabilities and licenses, or `off` to never run one. Grype stores its database (about 3 GB) under `tools/grype` in the data folder. The Docker image includes all three, on its `PATH` |
 | | `KEELSON_TRIVY` | `trivy` on the `PATH` | Path to Aqua's [Trivy](https://github.com/aquasecurity/trivy), which scans container images from your registries, or `off` to never run it. Trivy stores its vulnerability database (about 1.6 GB, and a Java index of about 1 GB the first time an image holds JAR files) and what it found in each image layer under `tools/trivy` in the data folder. Trivy, like the other scanners, runs at the lowest priority on at most half the machine's cores (four at most), so a scan doesn't slow down the machine Keelson runs on. The Docker image includes it, on its `PATH` |
+| | `KEELSON_TEMP_DIR` | `tmp` in the data folder | Where scanners unpack what they read. Trivy unpacks each image's files while it reads it, which can take several GB for a large image, so keep that much room free beside the scanners' databases. Keelson removes what a stopped run left in the data folder's `tmp` when it starts; a folder named here is left as it is. When the data folder is on network storage (EFS, NFS), name a folder on a local disk |
 
 Flags are for the command, so in a container they mean running it there: `docker exec keelson node dist/bin.js
 --reset-password <username>`.
