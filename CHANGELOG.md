@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.22.1
+
 - **Every image in every registry is scanned.** Keelson used to scan only the images that seemed to matter: what workloads run, each repository's newest image, and of the images pulled in the last 30 days only each repository's newest three, at most 400 a scan. It also listed only part of a large registry: ECR's first 200 repositories of a region and 5,000 images of a repository, without untagged images nobody had pulled; Container Registry's first 300 repositories and 100 tags; GitHub's first 300 packages and 100 tagged versions; GitLab's first 400 projects and 12 tags a repository; Artifact Registry's first 300 repositories and 2,000 images a repository. Now every image is listed and scanned, old tags included, and the untagged builds ECR, Artifact Registry and public GitHub packages keep: an old build can still hold a credential, and an untagged one may still run by its digest. A public GitHub package's untagged parts of a multi-platform build are folded into it, from manifests read on ghcr.io without a login. A scan still pulls only what it did before (what runs, each repository's newest, and each repository's newest three pulled lately), so it takes no longer; every other build is read only in the background once the scan is over. The first time, that can keep the background busy for hours on a large registry, downloading each image once; after that only new pushes are pulled. Findings don't multiply (they are one per image repository, and an image nothing runs or pulls only makes one for a credential), but the **Images** page lists every image. An Artifact Registry repository whose images can't be listed is now a coverage gap rather than an empty repository.
 
 ## 0.22.0
