@@ -9,6 +9,7 @@ import type { Role } from "./roles.ts";
 import type { ImageBuildLink, ImagesSnapshot, WorkloadLink } from "./images.ts";
 import type { ScannerToolKey } from "./tools.ts";
 import type { AdmitsView } from "./known-addresses.ts";
+import type { SignInOptions, UserIdentity } from "./sso.ts";
 
 export type Confidence = "confirmed" | "likely";
 export type FindingSource = "custom" | "security_center";
@@ -179,6 +180,8 @@ export interface SessionUser {
   mustChangePassword: boolean;
   /** The entities this user is limited to, or null for every entity. Admins are never limited. */
   entities: number[] | null;
+  /** They have a password to change. Someone who signs in only through single sign-on has none. */
+  hasPassword: boolean;
 }
 
 /** A user as the Users page lists them. */
@@ -186,16 +189,23 @@ export interface UserRow extends SessionUser {
   createdAt: string;
   createdBy: string | null;
   lastLoginAt: string | null;
+  /** The single sign-on providers they have signed in through. */
+  identities: UserIdentity[];
+  /** The provider whose groups decide their role and entities, which then can't be changed on the Users page. */
+  managedBy: string | null;
 }
 
 export interface UsersResponse {
   users: UserRow[];
 }
 
-/** A new user, or a reset password: the one-time password is shown once and never stored. */
+/**
+ * A new user, or a reset password: the one-time password is shown once and never stored. Null for someone added to
+ * sign in only through single sign-on.
+ */
 export interface OneTimePasswordResponse {
   user: UserRow;
-  password: string;
+  password: string | null;
 }
 
 export interface Session {
@@ -211,6 +221,8 @@ export interface Session {
   /** How this copy runs: the Data coverage table words what a missing scanner needs from it. */
   install: InstallKind;
   user?: SessionUser;
+  /** The single sign-on providers on the sign-in page, and who may still sign in with a password. */
+  signIn: SignInOptions;
   accounts?: SessionAccount[];
   entities?: SessionEntity[];
   /** Whether a newer release is out (signed-in users only). */

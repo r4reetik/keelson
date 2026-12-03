@@ -112,7 +112,7 @@ function Root() {
   if (failed) return <Unreachable error={failed} retry={refreshSession} />;
   if (!session) return <Loading />;
   if (session.setupRequired) return <SignupPage codeRequired={session.setupCodeRequired} onDone={refreshSession} />;
-  if (!session.user) return <LoginPage onDone={refreshSession} />;
+  if (!session.user) return <LoginPage signIn={session.signIn} onDone={refreshSession} />;
   if (session.user.mustChangePassword) return <ChangePasswordPage user={session.user} onDone={refreshSession} />;
   // Nothing connected yet still opens the app; the report has nothing to show, so it opens the app too.
   return <AppShell session={session} refreshSession={refreshSession} standalone={path === "/report" && !!session.accounts?.length} />;
@@ -602,9 +602,12 @@ function UserMenu() {
             </DropdownMenu.Label>
           </DropdownMenu.Group>
           <DropdownMenu.Separator />
-          <DropdownMenu.Item icon={<KeyIcon />} onClick={() => setChanging(true)}>
-            Change password
-          </DropdownMenu.Item>
+          {/* Someone who signs in only through single sign-on has no password to change. */}
+          {user.hasPassword && (
+            <DropdownMenu.Item icon={<KeyIcon />} onClick={() => setChanging(true)}>
+              Change password
+            </DropdownMenu.Item>
+          )}
           <DropdownMenu.Item icon={<SignOutIcon />} onClick={() => void signOut()}>
             Sign out
           </DropdownMenu.Item>

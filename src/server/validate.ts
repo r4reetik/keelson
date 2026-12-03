@@ -16,6 +16,19 @@ import { certificatesIn } from "../networks.ts";
 import { MAX_PASSWORD, MIN_PASSWORD } from "./passwords.ts";
 import { parseCidr } from "../shared/cidr.ts";
 import { cleanTags, MAX_BATCH, MAX_NOTE_LENGTH, MAX_TAGS, tagProblem } from "../shared/known-addresses.ts";
+import {
+  isPasswordSignIn,
+  isSsoAccess,
+  isSsoKind,
+  MAX_GROUP,
+  MAX_SSO_DOMAINS,
+  MAX_SSO_RULES,
+  SSO_KIND_INFO,
+  type PasswordSignIn,
+  type SsoInput,
+  type SsoRule,
+} from "../shared/sso.ts";
+import { secureUrl } from "./oidc.ts";
 
 export const FINGERPRINT = /^[0-9a-f]{20}$/;
 export const ACCOUNT_ID = ACCOUNT_ID_PATTERN.cloudflare;
@@ -194,14 +207,15 @@ export function severityOrNull(v: unknown) {
 }
 
 /** A username: 1 to 64 letters, digits, dots, dashes, underscores or @, stored lowercase. An email address works too. */
-export const USERNAME = /^[a-z0-9][a-z0-9._@-]{0,63}$/;
+/** Lowercase letters, digits and . _ @ + -, so any email address an identity provider sends fits, up to 128 characters. */
+export const USERNAME = /^[a-z0-9][a-z0-9._@+-]{0,127}$/;
 
 export function username(v: unknown): string {
   const u = String(v ?? "")
     .trim()
     .toLowerCase();
   if (!u) throw badRequest("Enter a username.");
-  if (!USERNAME.test(u)) throw badRequest("Usernames use letters, digits, dots, dashes, underscores and @, up to 64 characters.");
+  if (!USERNAME.test(u)) throw badRequest("Usernames use letters, digits, dots, dashes, underscores, + and @, up to 128 characters.");
   return u;
 }
 
@@ -362,4 +376,83 @@ export function knownAddressList(v: unknown, used: string[]): CleanKnownAddress[
 export function knownAddressIds(v: unknown): number[] {
   if (!Array.isArray(v) || !v.length || v.length > MAX_BATCH || !v.every((id) => Number.isInteger(id))) throw badRequest("Choose the entries to remove.");
   return [...new Set(v as number[])];
+}
+
+// ---- single sign-on
+
+const CONTROL = /[\u0000-\u001f\u007f]/;
+/** RFC 6749 3.3: a scope is printable ASCII without spaces, quotes or backslashes. */
+const SCOPE = /^[\x21\x23-\x5b\x5d-\x7e]+$/;
+const CLAIM = /^[A-Za-z0-9_:./-]{1,100}$/;
+const DOMAIN = /^(?=.{1,253}$)([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** A provider as the Users page sends it, checked. `clientSecret` is absent to keep the stored one, empty for none. */
+export function ssoInput(b: Body, entities: { id: number }[]): SsoInput {
+  const name = requiredName(b.name, "provider");
+  if (name.length > 60) throw badRequest("Keep the name under 60 characters: it goes on the sign-in button.");
+  if (!isSsoKind(b.kind)) throw badRequest("Choose which identity provider this is.");
+  const info = SSO_KIND_INFO[b.kind];
+  const issuer = String(b.issuer ?? "").trim();
+  const url = secureUrl(issuer);
+  if (!url || url.search) throw badRequest(`The issuer is an https:// address, such as ${info.issuer}.`);
+  const clientId = String(b.clientId ?? "").trim();
+  if (!clientId || clientId.length > 512 || CONTROL.test(clientId)) throw badRequest("Enter the client ID the provider gave Keelson.");
+  let clientSecret: string | undefined;
+  if (b.clientSecret !== undefined) {
+    clientSecret = typeof b.clientSecret === "string" ? b.clientSecret.trim() : "";
+    if (clientSecret.length > 4096 || CONTROL.test(clientSecret)) throw badRequest("That client secret can't be right: paste it again.");
+  }
+  const scopes = String(b.scopes ?? "").trim() || info.scopes;
+  const list = scopes.split(/\s+/);
+  if (list.length > 20 || !list.every((x) => SCOPE.test(x))) throw badRequest("Scopes are words separated by spaces, such as openid email profile.");
+  const domains = [
+    ...new Set(
+      (Array.isArray(b.domains) ? b.domains : String(b.domains ?? "").split(/[\s,;]+/))
+        .map((d: unknown) => String(d).trim().toLowerCase().replace(/^@/, ""))
+        .filter(Boolean),
+    ),
+  ] as string[];
+  if (domains.length > MAX_SSO_DOMAINS) throw badRequest(`Name at most ${MAX_SSO_DOMAINS} domains.`);
+  const bad = domains.find((d) => !DOMAIN.test(d));
+  if (bad) throw badRequest(`${bad} isn't a domain. Name domains such as example.com.`);
+  if (info.hostedDomain && !domains.length)
+    throw badRequest(`${info.label} lets anyone with an account sign in. Name your organization's domains, so only its accounts get in.`);
+  if (!isSsoAccess(b.access)) throw badRequest("Choose who may sign in through it.");
+  const r = b.role === undefined ? "viewer" : role(b.role);
+  const limit = r === "admin" ? null : entityLimit(b.entities, entities);
+  const groupsClaim = String(b.groupsClaim ?? "").trim() || info.groupsClaim || "groups";
+  if (!CLAIM.test(groupsClaim)) throw badRequest("The groups claim is a name such as groups, or a path such as realm_access.roles.");
+  const rules: SsoRule[] = [];
+  if (b.access === "groups") {
+    if (info.hostedDomain) throw badRequest(`${info.label} doesn't send groups. Let in the people added on the Users page, or anyone in your domains.`);
+    if (!Array.isArray(b.rules) || !b.rules.length) throw badRequest("Add a group and the role it gives.");
+    if (b.rules.length > MAX_SSO_RULES) throw badRequest(`Add at most ${MAX_SSO_RULES} groups.`);
+    for (const x of b.rules as Body[]) {
+      const group = String(x?.group ?? "").trim();
+      if (!group || group.length > MAX_GROUP || CONTROL.test(group)) throw badRequest("Name each group as the provider sends it.");
+      if (rules.some((y) => y.group === group)) throw badRequest(`${group} is listed twice. Give each group one role.`);
+      const gr = role(x.role);
+      rules.push({ group, role: gr, entities: gr === "admin" ? null : entityLimit(x.entities, entities) });
+    }
+  }
+  return {
+    name,
+    kind: b.kind,
+    issuer,
+    clientId,
+    ...(clientSecret === undefined ? {} : { clientSecret }),
+    scopes: list.join(" "),
+    enabled: b.enabled === undefined ? true : bool(b.enabled, "enabled"),
+    domains,
+    access: b.access,
+    role: r,
+    entities: limit,
+    groupsClaim,
+    rules,
+  };
+}
+
+export function passwordSignIn(v: unknown): PasswordSignIn {
+  if (!isPasswordSignIn(v)) throw badRequest("Choose who may sign in with a password: everyone, or only admins.");
+  return v;
 }

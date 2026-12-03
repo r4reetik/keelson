@@ -1,11 +1,12 @@
-// Before the app: creating the admin account when Keelson is new, signing in,
-// and replacing a one-time password. Changing your password later uses the same
-// form, in a dialog from the user menu.
+// Before the app: creating the admin account when Keelson is new, signing in
+// (with a password, or through a single sign-on provider), and replacing a
+// one-time password. Changing your password later uses the same form, in a
+// dialog from the user menu.
 
-import { useState, type ReactNode } from "react";
-import { Banner, Button, Dialog, Input, LayerCard, SensitiveInput, useKumoToastManager } from "@cloudflare/kumo";
-import { XCircleIcon } from "@phosphor-icons/react";
-import { api, ROLE_INFO, type SessionUser } from "../lib.ts";
+import { useEffect, useState, type ReactNode } from "react";
+import { Banner, Button, Dialog, Input, LayerCard, Link, SensitiveInput, useKumoToastManager } from "@cloudflare/kumo";
+import { SignInIcon, XCircleIcon } from "@phosphor-icons/react";
+import { api, ROLE_INFO, type SessionUser, type SignInOptions, type SsoNotice } from "../lib.ts";
 import { Wordmark } from "../components/brand.tsx";
 import { DialogHeader, FormGrid } from "../components/ui.tsx";
 
@@ -159,37 +160,102 @@ export function SignupPage({ codeRequired, onDone }: { codeRequired: boolean; on
   );
 }
 
-export function LoginPage({ onDone }: { onDone: () => void }) {
+/**
+ * Why the last sign-in through a provider didn't go through: the server keeps it for a few minutes under the ID in
+ * `?sso=`, which is dropped from the address once read, so a reload doesn't show it again.
+ */
+function useSsoNotice(): string | null {
+  const [notice, setNotice] = useState<string | null>(null);
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    const id = url.searchParams.get("sso");
+    if (!id) return;
+    url.searchParams.delete("sso");
+    history.replaceState(history.state, "", url.pathname + url.search + url.hash);
+    api<SsoNotice>(`/api/sso/notices/${encodeURIComponent(id)}`)
+      .then((n) => setNotice(n.error))
+      .catch(() => setNotice(null));
+  }, []);
+  return notice;
+}
+
+/** Where a provider's button sends the browser: the provider, and back to the page that was open. */
+const startUrl = (id: number) => `/api/sso/${id}/start?return=${encodeURIComponent(window.location.pathname + window.location.search + window.location.hash)}`;
+
+export function LoginPage({ signIn, onDone }: { signIn: SignInOptions; onDone: () => void }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const notice = useSsoNotice();
+  const providers = signIn.providers;
+  // When only admins use a password, the form is one click away rather than the first thing everyone sees.
+  const adminsOnly = providers.length > 0 && signIn.passwords === "admins";
+  const [withPassword, setWithPassword] = useState(!adminsOnly);
+  const [leaving, setLeaving] = useState<number | null>(null);
   const { err, busy, submit } = useSubmit(async () => {
     await api("/api/login", { method: "POST", body: { username, password } });
     onDone();
   });
   return (
     <AuthCard title="Sign in" onSubmit={submit}>
-      <Input
-        className="w-full"
-        label="Username"
-        value={username}
-        onChange={(e) => setUsername(e.target.value)}
-        autoComplete="username"
-        autoCapitalize="none"
-        spellCheck={false}
-        autoFocus
-      />
-      <SensitiveInput
-        className="w-full"
-        label="Password"
-        value={password}
-        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
-        autoComplete="current-password"
-      />
-      <ErrorBanner err={err} />
-      <Button type="submit" variant="primary" loading={busy} disabled={!username.trim() || !password}>
-        Sign in
-      </Button>
-      <p className="text-sm text-kumo-subtle">Forgot your password? An admin can give you a new one-time password from the Users page.</p>
+      <ErrorBanner err={notice} />
+      {providers.length > 0 && (
+        <div className="flex flex-col gap-2">
+          {providers.map((p) => (
+            <Button
+              key={p.id}
+              type="button"
+              // The password form keeps the one primary button while it shows.
+              variant={withPassword ? "secondary" : "primary"}
+              icon={<SignInIcon />}
+              loading={leaving === p.id}
+              disabled={leaving !== null}
+              onClick={() => {
+                setLeaving(p.id);
+                window.location.assign(startUrl(p.id));
+              }}
+            >
+              Sign in with {p.name}
+            </Button>
+          ))}
+        </div>
+      )}
+      {providers.length > 0 && withPassword && (
+        <div className="flex items-center gap-3 text-sm text-kumo-subtle" aria-hidden="true">
+          <span className="h-px flex-1 bg-kumo-hairline" />
+          {adminsOnly ? "Admins, with a password" : "or with a password"}
+          <span className="h-px flex-1 bg-kumo-hairline" />
+        </div>
+      )}
+      {withPassword ? (
+        <>
+          <Input
+            className="w-full"
+            label="Username"
+            value={username}
+            onChange={(e) => setUsername(e.target.value)}
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            autoFocus={!providers.length || adminsOnly}
+          />
+          <SensitiveInput
+            className="w-full"
+            label="Password"
+            value={password}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
+            autoComplete="current-password"
+          />
+          <ErrorBanner err={err} />
+          <Button type="submit" variant="primary" loading={busy} disabled={!username.trim() || !password}>
+            Sign in
+          </Button>
+          <p className="text-sm text-kumo-subtle">Forgot your password? An admin can give you a new one-time password from the Users page.</p>
+        </>
+      ) : (
+        <p className="text-sm text-kumo-subtle">
+          An admin? <Link render={<button type="button" onClick={() => setWithPassword(true)} />}>Sign in with a password</Link>
+        </p>
+      )}
     </AuthCard>
   );
 }

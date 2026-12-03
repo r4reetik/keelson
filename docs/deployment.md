@@ -59,6 +59,10 @@ The admin then adds people on the **Users** page, choosing a role for each (view
 shown once, for the admin to hand over; the person chooses their own password when they first sign in. Resetting a
 password works the same way and signs that person out everywhere. Keelson always keeps at least one admin.
 
+To let people sign in with your identity provider instead (Okta, Microsoft Entra ID, Google, Keycloak, Authentik or
+any other OpenID Connect provider), add it under **Single sign-on** on the same page: [Single sign-on](sso.md)
+covers the steps, who may sign in, and roles from the provider's groups.
+
 To give someone only some entities, for example a client's team when you run Keelson for several companies, untick
 **All entities** when adding them (or choose **Choose entities** in their row later) and tick theirs. They see and
 change only those entities; everything else answers as if it didn't exist. Admins always see every entity.
@@ -68,8 +72,8 @@ change only those entities; everything else answers as if it didn't exist. Admin
 If you already use Cloudflare Zero Trust, put Keelson behind a Cloudflare Tunnel and an Access application,
 and let Access do the sign-in:
 
-You can keep Keelson's own sign-in on behind Access, so each person still has a role. Or let Access be the only
-sign-in:
+You can keep Keelson's own sign-in on behind Access, so each person still has a role (Access can also be Keelson's
+[single sign-on](sso.md) provider, as an OIDC SaaS application). Or let Access be the only sign-in:
 
 1. Run Keelson with `KEELSON_AUTH=none` and `KEELSON_TRUST_PROXY=1`, reachable only from the tunnel
    (for example `ports: ["127.0.0.1:4317:4317"]`, or no published port and `cloudflared` on the same network).
@@ -175,8 +179,9 @@ migrating it. Release lines, automatic updates and rolling back are covered in [
 
 - **Logs** go to standard output (warnings and errors to standard error): `docker logs keelson`. `KEELSON_LOG=json` writes one JSON object per line.
 - **Passwords:** each person changes their own from the menu under their name; an admin resets anyone else's from
-  the Users page. If nobody can sign in as an admin, `docker exec keelson node dist/bin.js --reset-password
-  <username>` prints a one-time password. Sessions are kept in memory, so a restart signs everyone out.
+  the Users page. If nobody can sign in as an admin (for example, the single sign-on provider is down and only admins
+  may use a password), `docker exec keelson node dist/bin.js --reset-password <username>` prints a one-time password.
+  Sessions are kept in memory, so a restart signs everyone out.
 - **Removing an account** (Accounts → the account's menu → Remove) deletes its scans, findings and triage.
   Older copies remain in `backups/` until newer upgrades replace them.
 - **Uninstalling:** remove the container and its volume (`docker rm -f keelson && docker volume rm

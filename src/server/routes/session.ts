@@ -1,5 +1,6 @@
 // Health, session state, creating the first admin, signing in and out, and the
-// signed-in user's own name and password.
+// signed-in user's own name and password. Signing in through a single sign-on
+// provider is in sso.ts.
 
 import type { AppContext } from "../env.ts";
 import type { Routes } from "../router.ts";
@@ -32,6 +33,11 @@ export function sessionRoutes(r: Routes, { repo, auth, vault, version, updates }
       setupCodeRequired: auth.setupRequired && auth.setupCodeRequired(c),
       configured: accounts.length > 0,
       install: installKind(),
+      // Asked for before anyone signs in, so it names only what the sign-in page offers.
+      signIn: {
+        providers: auth.required ? repo.sso.enabled().map((p) => ({ id: p.id, name: p.name, kind: p.kind })) : [],
+        passwords: repo.sso.passwords(),
+      },
       ...(user ? { user } : {}),
       ...(ready ? { accounts: accounts.map((a) => publicAccount(vault, a)), entities: entities.map(sessionEntity), update: updates?.status() } : {}),
     } satisfies Session);
@@ -69,6 +75,7 @@ export function sessionRoutes(r: Routes, { repo, auth, vault, version, updates }
   // A new password, after the current one (or the one-time password) is confirmed. Other sessions end.
   self.put("/api/me/password", async (c) => {
     const me = signedInUser(c.get("user"));
+    if (!me.hasPassword) throw badRequest("You sign in with single sign-on, so there is no password to change.");
     const body = await requireJson(c);
     const next = password(body.password);
     const err = await auth.checkPassword(c, me.id, String(body.current ?? ""));

@@ -1,7 +1,7 @@
 // HTTP API and the web app. Each route module registers its routes with the
 // guards it needs (see router.ts), so access never depends on registration order.
 // Every change also names the permission it needs (src/shared/roles.ts):
-//   open       health, session, first admin, sign in/out, own password
+//   open       health, session, first admin, sign in/out, own password, single sign-on
 //   authed     accounts, entities, settings, checks, triage, users, networks, known addresses
 //   configured findings permalinks (needs a connected account)
 //   scoped     dashboard data, exports and the search across the app (?scope=all | e:<id> | a:<id>)
@@ -27,6 +27,8 @@ import { dependencyRoutes, sbomRoutes } from "./routes/dependencies.ts";
 import { complianceRoutes } from "./routes/compliance.ts";
 import { imageBuildRoutes, imageRoutes } from "./routes/images.ts";
 import { searchRoutes } from "./routes/search.ts";
+import { passwordRefusal, ssoRoutes } from "./routes/sso.ts";
+import { SingleSignOn } from "./sso.ts";
 
 export type { AppContext } from "./env.ts";
 
@@ -47,8 +49,10 @@ export function createApp(ctx: AppContext) {
   const authed = open.with(requireSession(ctx.auth));
   const configured = authed.with(requireConfigured(ctx.repo));
   const scoped = configured.with(withScope(ctx.repo));
+  ctx.auth.passwordRefusal = passwordRefusal(ctx.repo);
 
   sessionRoutes(open, ctx);
+  ssoRoutes(open, ctx, new SingleSignOn(ctx.repo, ctx.vault, ctx.auth));
   accountRoutes(authed, ctx);
   entityRoutes(authed, ctx);
   settingsRoutes(authed, ctx);

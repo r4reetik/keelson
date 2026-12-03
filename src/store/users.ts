@@ -1,6 +1,7 @@
 // The people who sign in, with their roles and the entities they are limited to.
 // Password hashes are read only to sign someone in, and never leave this module
-// except to the code that checks them.
+// except to the code that checks them. Someone who signs in only through single
+// sign-on has an empty hash, which no password matches.
 
 import type { Store } from "./db.ts";
 import { isRole, type Role } from "../shared/roles.ts";
@@ -15,6 +16,8 @@ export interface User {
   mustChangePassword: boolean;
   /** The entities this user is limited to, or null for every entity. Admins are never limited. */
   entities: number[] | null;
+  /** They have a password. Someone who signs in only through single sign-on has none. */
+  hasPassword: boolean;
   createdAt: string;
   createdBy: string | null;
   lastLoginAt: string | null;
@@ -41,6 +44,7 @@ const toUser = (r: UserRecord, entities: number[] | null): User => ({
   role: isRole(r.role) ? r.role : "viewer",
   mustChangePassword: !!r.must_change_password,
   entities: r.role === "admin" ? null : entities,
+  hasPassword: r.password_hash !== "",
   createdAt: r.created_at,
   createdBy: r.created_by,
   lastLoginAt: r.last_login_at,
@@ -52,6 +56,7 @@ export interface NewUser {
   role: Role;
   /** The entities to limit the user to, or null (or absent) for every entity. Ignored for admins. */
   entities?: number[] | null;
+  /** Empty for someone who signs in only through single sign-on. */
   passwordHash: string;
   mustChangePassword: boolean;
   createdBy: string | null;

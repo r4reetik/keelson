@@ -8,6 +8,7 @@
 //   repo.cache      what providers keep between scans (GitHub's SBOMs)
 //   repo.networks   the networks requests can leave through, and which one each platform uses
 //   repo.addresses  known addresses: ranges people name with tags, for labelling who rules let in
+//   repo.sso        single sign-on providers, and which of their people is which user
 
 import type { Store } from "./db.ts";
 import { SettingsRepo } from "./settings.ts";
@@ -18,6 +19,7 @@ import { UserRepo } from "./users.ts";
 import { CacheRepo } from "./cache.ts";
 import { NetworkRepo } from "./networks.ts";
 import { AddressRepo } from "./addresses.ts";
+import { SsoRepo } from "./sso.ts";
 import { resolveScope, type ResolvedScope } from "../shared/scope.ts";
 
 export type { Account, Entity, EntityNotifications, EntityUpdate } from "./accounts.ts";
@@ -29,6 +31,7 @@ export type { User } from "./users.ts";
 export type { AccountCache } from "./cache.ts";
 export type { Network, NewNetwork } from "./networks.ts";
 export type { NewKnownAddress } from "./addresses.ts";
+export type { SsoProvider, NewSsoProvider } from "./sso.ts";
 export type { Settings } from "../shared/api.ts";
 export { displayName } from "../shared/scope.ts";
 
@@ -46,6 +49,7 @@ export class Repo {
   readonly cache: CacheRepo;
   readonly networks: NetworkRepo;
   readonly addresses: AddressRepo;
+  readonly sso: SsoRepo;
 
   constructor(store: Store) {
     this.store = store;
@@ -58,6 +62,7 @@ export class Repo {
     this.cache = new CacheRepo(store);
     this.networks = new NetworkRepo(store);
     this.addresses = new AddressRepo(store);
+    this.sso = new SsoRepo(store);
   }
 
   /**

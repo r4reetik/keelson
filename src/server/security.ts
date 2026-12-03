@@ -1,8 +1,11 @@
 // Authentication and request hardening.
 //
-// - Users sign in with a username and password (src/store/users.ts). Sessions
-//   are HttpOnly SameSite=Strict cookies, kept in memory and checked against the
-//   user on every request, so a removed user or a changed role applies at once.
+// - Users sign in with a username and password (src/store/users.ts), or through
+//   an OpenID Connect provider (src/server/sso.ts). Sessions are HttpOnly
+//   SameSite=Strict cookies, kept in memory and checked against the user on every
+//   request, so a removed user or a changed role applies at once. A session made
+//   through a provider ends 12 hours after sign-in, however active, so someone
+//   the provider stops letting in is out within that time.
 // - Until the first admin exists, anyone who can reach Keelson could create it.
 //   Off this machine that needs the setup code printed in Keelson's log.
 // - KEELSON_AUTH=none turns sign-in off: a proxy in front decides who gets in,
@@ -37,19 +40,32 @@ const LOGIN_TRACKED_IPS = 10_000;
 /** A session's cookie is re-issued once it has slid this far, so active users stay signed in. */
 const SESSION_REFRESH_MS = 3600_000;
 
+/** A session made through a single sign-on provider lasts this long from sign-in, however active it is. */
+const SSO_SESSION_MS = 12 * 3600_000;
+
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 /** Who everyone is when sign-in is off: the proxy has already decided they may get in. */
-const PROXY_USER: SessionUser = { id: 0, username: "", name: null, role: "admin", mustChangePassword: false, entities: null };
+const PROXY_USER: SessionUser = { id: 0, username: "", name: null, role: "admin", mustChangePassword: false, entities: null, hasPassword: false };
 
-export const sessionUser = (u: User): SessionUser => ({
+/** A user as the session shows them. A one-time password only needs replacing in a session made with it. */
+export const sessionUser = (u: User, viaProvider = false): SessionUser => ({
   id: u.id,
   username: u.username,
   name: u.name,
   role: u.role,
-  mustChangePassword: u.mustChangePassword,
+  mustChangePassword: u.mustChangePassword && !viaProvider,
   entities: u.entities,
+  hasPassword: u.hasPassword,
 });
+
+interface SessionRecord {
+  userId: number;
+  exp: number;
+  /** The single sign-on provider the session was made through, and when it ends whatever happens. */
+  provider: number | null;
+  until: number | null;
+}
 
 export interface NewAdmin {
   username: string;
@@ -62,11 +78,16 @@ export class Auth {
   readonly required: boolean;
   readonly #opts: AuthOptions;
   readonly #users: UserRepo;
-  readonly #sessions = new Map<string, { userId: number; exp: number }>();
+  readonly #sessions = new Map<string, SessionRecord>();
   readonly #attempts = new Map<string, number[]>();
   #failures: number[] = [];
   /** Needed to create the first admin from anywhere but this machine; printed at startup. Null once someone exists. */
   #setupCode: string | null;
+  /**
+   * Why someone whose password is right still can't sign in with it (password sign-in limited to admins while a
+   * provider is on the sign-in page), or null. Set by createApp from the store.
+   */
+  passwordRefusal: (u: User) => string | null = () => null;
 
   constructor(opts: AuthOptions, users: UserRepo) {
     this.#opts = opts;
@@ -107,41 +128,71 @@ export class Auth {
     if (!id) return null;
     const s = this.#sessions.get(id);
     const now = Date.now();
-    const user = s && s.exp >= now ? this.#users.get(s.userId) : null;
+    const user = s && s.exp >= now && (s.until === null || s.until > now) ? this.#users.get(s.userId) : null;
     if (!s || !user) {
       this.#sessions.delete(id);
       return null;
     }
     // Sliding expiry: the cookie is renewed with it, or the browser would drop it 12 hours after sign-in.
-    if (s.exp - now < SESSION_TTL_MS - SESSION_REFRESH_MS) {
-      s.exp = now + SESSION_TTL_MS;
-      this.#setCookie(c, id);
+    if (s.exp - now < SESSION_TTL_MS - SESSION_REFRESH_MS && (s.until === null || s.exp < s.until)) {
+      s.exp = Math.min(now + SESSION_TTL_MS, s.until ?? Infinity);
+      this.#setCookie(c, id, s.exp - now);
     }
-    return sessionUser(user);
+    return sessionUser(user, s.provider !== null);
   }
 
-  #setCookie(c: Context, id: string): void {
+  #setCookie(c: Context, id: string, ms = SESSION_TTL_MS): void {
     setCookie(c, SESSION_COOKIE, id, {
       httpOnly: true,
       sameSite: "Strict",
       path: "/",
       secure: isHttps(c, this.#opts.trustProxy),
-      maxAge: SESSION_TTL_MS / 1000,
+      maxAge: Math.max(1, Math.floor(ms / 1000)),
     });
   }
 
-  /** Starts a session for a user and returns its ID (the cookie's value). */
-  startSession(userId: number): string {
+  /** Starts a session for a user and returns its ID (the cookie's value). `provider`: made through single sign-on. */
+  startSession(userId: number, provider: number | null = null): string {
     const now = Date.now();
-    for (const [sid, s] of this.#sessions) if (s.exp < now) this.#sessions.delete(sid);
+    for (const [sid, s] of this.#sessions) if (s.exp < now || (s.until !== null && s.until <= now)) this.#sessions.delete(sid);
     const id = randomBytes(32).toString("base64url");
-    this.#sessions.set(id, { userId, exp: now + SESSION_TTL_MS });
+    const until = provider === null ? null : now + SSO_SESSION_MS;
+    this.#sessions.set(id, { userId, exp: Math.min(now + SESSION_TTL_MS, until ?? Infinity), provider, until });
     return id;
   }
 
   #signIn(c: Context, user: User): void {
     this.#setCookie(c, this.startSession(user.id));
     this.#users.signedIn(user.id);
+  }
+
+  /** Signs a user in through a single sign-on provider. */
+  signInThrough(c: Context, user: User, provider: number): void {
+    const id = this.startSession(user.id, provider);
+    this.#setCookie(c, id, this.#sessions.get(id)!.exp - Date.now());
+    this.#users.signedIn(user.id);
+  }
+
+  /** Ends every session made through a provider, when it is removed or taken off the sign-in page. */
+  endProviderSessions(provider: number): void {
+    for (const [sid, s] of this.#sessions) if (s.provider === provider) this.#sessions.delete(sid);
+  }
+
+  /** The address people open Keelson at, from this request: behind a trusted proxy, the one the proxy was asked for. */
+  origin(c: Context): string {
+    const forwarded = this.#opts.trustProxy ? (c.req.header("x-forwarded-host") || "").split(",")[0].trim() : "";
+    const host = forwarded || c.req.header("host") || new URL(c.req.url).host;
+    return `${isHttps(c, this.#opts.trustProxy) ? "https" : "http"}://${host}`;
+  }
+
+  /** Whether this request was made over HTTPS, as far as Keelson can tell. */
+  secure(c: Context): boolean {
+    return isHttps(c, this.#opts.trustProxy);
+  }
+
+  /** The address rate limits count against. */
+  ip(c: Context): string {
+    return clientIp(c, this.#opts.trustProxy);
   }
 
   /** Signs a user out everywhere, except the session making the request when `keep` is given. */
@@ -180,6 +231,9 @@ export class Auth {
       return "Incorrect username or password.";
     }
     this.#attempts.delete(clientIp(c, this.#opts.trustProxy));
+    // Only once the password is known to be right, so the answer says nothing about a username to someone guessing.
+    const refused = this.passwordRefusal(user);
+    if (refused) return refused;
     this.#signIn(c, user);
     return null;
   }

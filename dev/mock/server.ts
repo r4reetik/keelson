@@ -4,6 +4,8 @@
 // so trends, "new since last scan" and the checks that span providers have data.
 // One mock user per role signs in with MOCK_PASSWORD, plus "client", a manager
 // limited to Other Ltd; with --signup there are none, so Keelson starts at creating the admin.
+// The sign-in page also offers a mock single sign-on provider whose groups decide
+// each person's role (dev/mock/oidc.ts), with its own sign-in page on this machine.
 // Run with `npm run dev -- --mock` (or `node dev/mock/server.ts`).
 
 import "../../src/warnings.ts";
@@ -23,6 +25,7 @@ import { installMockWorkspace } from "./googleworkspace.ts";
 import { installMockGitlab } from "./gitlab.ts";
 import { installMockInternet } from "./internet.ts";
 import { installMockNetworks, seedNetworks } from "./networks.ts";
+import { installMockIdp, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_ISSUER, serveMockIdp } from "./oidc.ts";
 import { seedKnownAddresses } from "./addresses.ts";
 import { MOCK_DIGEST, mockTrivy } from "./trivy.ts";
 import { mockDatabases } from "./anchore.ts";
@@ -65,6 +68,7 @@ installMockGitlab();
 // After Cloudflare's, so Sonar's public DNS answers come first.
 installMockInternet();
 installMockNetworks();
+installMockIdp();
 const port = Number(process.env.KEELSON_PORT || 4317);
 // This machine only, unless `npm run dev -- --host` shares it with the network.
 const host = env("HOST") || "127.0.0.1";
@@ -101,6 +105,30 @@ if (!signup)
     createdBy: null,
     entities: [other.entityId],
   });
+// Single sign-on: the mock provider's groups give alice admin, bob analyst, and carol Other Ltd as a manager.
+const idpPort = port + 2;
+if (!signup) {
+  await serveMockIdp(idpPort);
+  repo.sso.create({
+    name: "Mock SSO",
+    kind: "okta",
+    issuer: MOCK_ISSUER,
+    clientId: MOCK_CLIENT_ID,
+    secretId: vault.put(MOCK_CLIENT_SECRET, null),
+    enabled: true,
+    scopes: "openid email profile groups",
+    domains: ["mock.example", "other.example"],
+    access: "groups",
+    role: "viewer",
+    entities: null,
+    groupsClaim: "groups",
+    rules: [
+      { group: "keelson-admins", role: "admin", entities: null },
+      { group: "keelson-analysts", role: "analyst", entities: null },
+      { group: "other-ltd", role: "manager", entities: [other.entityId] },
+    ],
+  });
+}
 seedVercel(repo, vault, { entity: "Mock Group", personal: { entity: "Side Projects" } });
 seedAws(repo, vault, { entity: "Mock Group" });
 seedAlibaba(repo, vault, { entity: "Mock Group" });
@@ -134,5 +162,6 @@ if (signup && running.auth.setupCode && !isLoopback(host)) console.log(`  Setup 
 console.log(
   signup
     ? "  Users: none yet, so it starts at creating the admin.\n"
-    : `  Users: ${ROLES.join(", ")} (one per role) and client (a manager who sees only Other Ltd), password ${MOCK_PASSWORD}\n`,
+    : `  Users: ${ROLES.join(", ")} (one per role) and client (a manager who sees only Other Ltd), password ${MOCK_PASSWORD}\n` +
+        `  Single sign-on: Mock SSO, whose sign-in page (http://127.0.0.1:${idpPort}) signs in as alice (admin), bob (analyst) or carol (Other Ltd)\n`,
 );

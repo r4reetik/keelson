@@ -229,6 +229,37 @@ export const MIGRATIONS: string[] = [
   );
   CREATE UNIQUE INDEX known_addresses_range ON known_addresses(cidr, IFNULL(entity_id, 0));
   `,
+  `
+  -- Single sign-on (src/shared/sso.ts): the OpenID Connect providers people can
+  -- sign in through. The client secret is in the vault; only its ID is here. A
+  -- user who signs in only through a provider has an empty password_hash, which
+  -- no password matches.
+  CREATE TABLE sso_providers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,                  -- okta | entra | google | … (SSO_KINDS)
+    issuer TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    secret_id TEXT,                      -- the client secret's ID in the vault
+    enabled INTEGER NOT NULL DEFAULT 1,  -- shown on the sign-in page
+    config TEXT NOT NULL,                -- JSON: scopes, domains, access, role, entities, groups claim, rules
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  -- A person at a provider (its subject for them, which never changes) and the
+  -- user they sign in as: linked by email the first time, by subject after that.
+  -- A user has at most one identity per provider.
+  CREATE TABLE user_identities (
+    provider_id INTEGER NOT NULL REFERENCES sso_providers(id) ON DELETE CASCADE,
+    subject TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    email TEXT,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    PRIMARY KEY (provider_id, subject)
+  );
+  CREATE UNIQUE INDEX user_identities_user ON user_identities(user_id, provider_id);
+  `,
 ];
 
 export class Store {

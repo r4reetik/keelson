@@ -556,9 +556,12 @@ volume. [docs/deployment.md](docs/deployment.md) covers Compose, Cloudflare Acce
 
 ## Users and roles
 
-Everyone signs in with their own username and password. The first person to open Keelson creates the admin
-account; the admin adds everyone else on the **Users** page, with a one-time password to hand over, and each person
-chooses their own password when they first sign in. Every role sees every page:
+Everyone signs in with their own account: a username and password, or single sign-on through your identity
+provider (Okta, Microsoft Entra ID, Google, Keycloak, Authentik or any other that speaks OpenID Connect). The first
+person to open Keelson creates the admin account; the admin adds everyone else on the **Users** page, with a
+one-time password to hand over (each person then chooses their own), or lets them sign in through a provider:
+only the people added, anyone the provider lets in with one role, or the people in groups you name, each group
+with its role. [docs/sso.md](docs/sso.md) covers setting it up. Every role sees every page:
 
 | Role | Can |
 |---|---|
@@ -575,8 +578,8 @@ known addresses for every entity); a limited manager keeps their own entities' k
 Admins always see every entity.
 
 Each finding's timeline records who triaged it. Locked out? An admin can
-reset anyone's password from the Users page; if nobody can sign in as an admin, run
-`docker exec keelson node dist/bin.js --reset-password <username>` for a one-time password.
+reset anyone's password from the Users page; if nobody can sign in as an admin (the identity provider is down, say),
+run `docker exec keelson node dist/bin.js --reset-password <username>` for a one-time password.
 
 ## Updating
 
@@ -633,13 +636,13 @@ history, email domains and alert destinations.
 - **Contained.**
   - Tokens are never sent to the browser or written to logs. Each account is only ever scanned with its own token.
   - Webhook URLs are write-only in the UI.
-  - Outbound traffic goes to `api.cloudflare.com`, `api.vercel.com`, `*.amazonaws.com`, `*.aliyuncs.com`, `api.github.com`, and the GitLab and Gitea instances whose addresses you enter (for the platforms you connect; with AWS connected that includes AWS's public address-range file at `ip-ranges.amazonaws.com`, read without a credential), to `cloudflare-dns.com` (public DNS lookups), to `crt.sh` and Shodan for entities you add Sonar to (below), to any webhook you configure, and to `api.github.com` shortly after start and then daily, to see if there's a newer release (no identifying data; turn it off in Settings or with `KEELSON_UPDATE_CHECK=off`).
+  - Outbound traffic goes to the single sign-on provider you add (its discovery document, keys and token endpoint, when someone signs in), to `api.cloudflare.com`, `api.vercel.com`, `*.amazonaws.com`, `*.aliyuncs.com`, `api.github.com`, and the GitLab and Gitea instances whose addresses you enter (for the platforms you connect; with AWS connected that includes AWS's public address-range file at `ip-ranges.amazonaws.com`, read without a credential), to `cloudflare-dns.com` (public DNS lookups), to `crt.sh` and Shodan for entities you add Sonar to (below), to any webhook you configure, and to `api.github.com` shortly after start and then daily, to see if there's a newer release (no identifying data; turn it off in Settings or with `KEELSON_UPDATE_CHECK=off`).
   - **Sonar (when you add it to an entity):** the entity's domain names go to `crt.sh` (certificate transparency logs) and Shodan (`api.shodan.io` with a key, `internetdb.shodan.io` without), and its public addresses to Shodan, all with GET requests. Nothing is sent to your hosts. Shodan only accepts a key in the request's address; Keelson never logs it or puts it in an error. Of what Shodan returns, only ports, products, versions, vulnerability IDs and the entity's own hostnames are kept: banners, page content and other companies' hostnames on a shared address are dropped.
   - **Takeover check (on by default):** a `GET /` to each of your own hostnames that points at a cloud provider known for takeovers (S3, GitHub Pages, Heroku, Vercel, Azure…), over HTTPS and then HTTP if that fails, following at most two redirects on the same host. At most 100 hosts per scan, no cookies, the first 64 KB of the answer, and a User-Agent of `Keelson takeover check (+https://github.com/r4reetik/keelson)`. Turn it off under **Settings → Scans → Confirm subdomain takeovers** to keep every request inside Cloudflare's API.
   - **Networks (when you add one):** a platform's requests go through the proxy of the network you chose for it, which sees which hosts Keelson connects to but not what is said, since each request is still TLS to the platform. When you add a network's certificate, that network can read what goes through it, as it does for any machine it inspects; the certificate is trusted only for requests through that network. A proxy's password is stored with the tokens and never shown. **Test** on the Networks page sends one request to each platform without a credential, and one to `www.cloudflare.com/cdn-cgi/trace` to read the address requests come out at.
   - There is no telemetry.
 - **Hardened web app.**
-  - Every user has their own password, stored as an scrypt hash. Sign-in is rate-limited, and sessions are HttpOnly SameSite=Strict cookies.
+  - Every user has their own password, stored as an scrypt hash, or signs in through an OpenID Connect provider (authorization code flow with PKCE, the ID token's signature and claims checked; the client secret is stored with the tokens). Sign-in is rate-limited, and sessions are HttpOnly SameSite=Strict cookies; one made through a provider ends 12 hours after sign-in.
   - The server checks the user's role on every change, and the entities they may see on every request; a changed role or limit, or a removed user, applies at once.
   - Creating the first admin from anywhere but the machine Keelson runs on needs the setup code from its log.
   - With sign-in off on loopback, Host-header checks block DNS rebinding.

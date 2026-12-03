@@ -59,9 +59,12 @@ export function routeFor(repo: Repo, vault: TokenVault, provider: ProviderId | n
   return network ? routeOf(network, vault) : null;
 }
 
-/** Drops vault entries nothing uses any more: credentials of removed accounts, passwords of removed or changed networks. */
+/**
+ * Drops vault entries nothing uses any more: credentials of removed accounts, passwords of removed or changed networks,
+ * client secrets of removed or changed sign-in providers.
+ */
 export function pruneVault(repo: Repo, vault: TokenVault): void {
-  vault.retain(new Set([...repo.accounts.list().map((a) => a.tokenId), ...repo.networks.secretIds()]));
+  vault.retain(new Set([...repo.accounts.list().map((a) => a.tokenId), ...repo.networks.secretIds(), ...repo.sso.secretIds()]));
 }
 
 /** Closes the connections kept for a network as it was, after it changed or was removed. */

@@ -27,6 +27,7 @@ const SHIPPED = [
   "1755bb1899d2143b",
   "b0f21fb8f019bdde",
   "9a47ffe0f26ef69d",
+  "8eb415e265379499",
 ];
 
 const hash = (sql: string) => createHash("sha256").update(sql).digest("hex").slice(0, 16);

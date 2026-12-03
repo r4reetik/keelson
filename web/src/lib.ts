@@ -19,6 +19,7 @@ export * from "../../src/shared/roles.ts";
 export * from "../../src/shared/compliance.ts";
 export * from "../../src/shared/networks.ts";
 export * from "../../src/shared/known-addresses.ts";
+export * from "../../src/shared/sso.ts";
 export { parseCidr } from "../../src/shared/cidr.ts";
 export * from "./lib/api.ts";
 export * from "./lib/router.ts";

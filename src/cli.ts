@@ -34,7 +34,8 @@ Environment only:
   KEELSON_UPDATE_CHECK=off   Never check GitHub for new releases
 
 The first time you open Keelson you create the admin account; off this machine that needs the setup
-code Keelson prints when it starts. The admin adds everyone else on the Users page. Accounts on every
+code Keelson prints when it starts. The admin adds everyone else on the Users page, or lets them sign in
+with an OpenID Connect provider (single sign-on) set up there. Accounts on every
 platform are added in the browser. Credentials are stored in <data-dir>/credentials.json, readable by
 your user only.
 

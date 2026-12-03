@@ -28,12 +28,16 @@ const encode = (salt: Buffer, key: Buffer) => `scrypt$${salt.toString("base64url
 /** A hash nobody's password matches, so an unknown username costs as much time as a wrong password. */
 const DUMMY = hashPasswordSync(randomBytes(16).toString("hex"));
 
+/**
+ * Whether a password matches a stored hash. No hash (an unknown username) and an empty one (someone who signs in only
+ * through single sign-on) are checked against a dummy, so neither answers sooner than a wrong password.
+ */
 export async function verifyPassword(password: string, hash: string | null): Promise<boolean> {
-  const [scheme, salt, key] = (hash ?? DUMMY).split("$");
+  const [scheme, salt, key] = (hash || DUMMY).split("$");
   if (scheme !== "scrypt" || !salt || !key) return false;
   const expected = Buffer.from(key, "base64url");
   const actual = await scryptAsync(password, Buffer.from(salt, "base64url"), expected.length);
-  return hash !== null && timingSafeEqual(actual, expected);
+  return !!hash && timingSafeEqual(actual, expected);
 }
 
 /** A password for someone to sign in with once and then replace: 20 characters, about 120 bits. */
