@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.22.2
+
 - **Image scans no longer fail on a small `/tmp`.** Scanners used to unpack images in the system's temporary folder, which in a container is often a small tmpfs held in memory: Trivy then failed on every large image with "no space left on device" while the disk had plenty of room, and Keelson's message pointed at the Docker host's disk. Temporary files now go in a `tmp` folder in the data folder (`/data/tmp` in Docker), so the disk that holds the scanners' databases also needs room for the largest image's files. `KEELSON_TEMP_DIR` puts them elsewhere, such as a local disk when the data folder is on EFS or NFS. Keelson removes what a stopped scan left there when it starts, and a full disk now names the folder that filled and how large its disk is.
 
 ## 0.22.1
