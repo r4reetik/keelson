@@ -18,17 +18,21 @@
 // which is what lets the background reader finish its image while a new scan
 // starts.
 //
+// Every 15 minutes Keelson reads the manifest the database is published under
+// (not the database) from the same registries, to download a newer one as soon
+// as Aqua publishes it (src/scanner-tools.ts).
+//
 // An image named by its digest never changes, so it is pulled once. Trivy then
 // writes its own bill of materials for what it read (`sbom`), and on later scans
 // matches that against its current database (`match`), which contacts nothing
 // and takes a fraction of a second.
 
 import { accessSync, constants } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir, totalmem } from "node:os";
 import { delimiter, join } from "node:path";
-import { runChild, scannerCpus, shortChain } from "./anchore.ts";
-import { own } from "./net.ts";
+import { type DatabaseCheck, runChild, scannerCpus, shortChain } from "./anchore.ts";
+import { own, ownRequest } from "./net.ts";
 import { env } from "../env.ts";
 
 /** How long one image may take, and how long a scan spends on images in all. Tests lower them. */
@@ -173,21 +177,141 @@ async function run(bin: string, args: string[], seconds: number, extra: Record<s
 }
 
 /**
+ * Where Trivy downloads its vulnerability database from, in the order it tries them (its own defaults, which Keelson
+ * never changes: no TRIVY_ variable reaches it). The tag is the database's schema version.
+ */
+export const TRIVY_DB_REPOSITORIES = ["mirror.gcr.io/aquasec/trivy-db", "ghcr.io/aquasecurity/trivy-db"];
+
+/**
+ * Aqua builds a database every six hours and pushes it a few minutes after it is built. A manifest made more than an
+ * hour after this copy was built holds a newer one; within the hour it is this copy, pushed.
+ */
+const PUSHED_WITHIN_MS = 3600_000;
+const REGISTRY_TIMEOUT_MS = 20_000;
+
+/**
+ * A registry's anonymous pull token, from the challenge it answered with (`Bearer realm="…",service="…",scope="…"`).
+ * Only a realm on the registry's own host is asked: the challenge is the registry's word, and nothing is sent elsewhere.
+ */
+async function anonymousToken(host: string, challenge: string): Promise<string> {
+  const param = (name: string) => new RegExp(`${name}="([^"]*)"`, "i").exec(challenge)?.[1];
+  const realm = param("realm");
+  const url = realm ? new URL(realm) : null;
+  if (url?.protocol !== "https:" || url.host !== host) throw new Error(`${host} asked for a sign-in Keelson doesn't give`);
+  for (const k of ["service", "scope"]) {
+    const v = param(k);
+    if (v) url.searchParams.set(k, v);
+  }
+  const res = await ownRequest(url, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`${host} answered ${res.status} when asked for a pull token`);
+  const body = (await res.json()) as { token?: unknown; access_token?: unknown };
+  const token = body?.token ?? body?.access_token;
+  if (typeof token !== "string" || !token) throw new Error(`${host} gave no pull token`);
+  return token;
+}
+
+/**
+ * When the newest database in a repository was pushed, and its layer's digest, from the manifest alone: two small GETs
+ * at most (the manifest, and an anonymous token when the registry asks for one), never the database itself.
+ */
+export async function publishedTrivyDb(repository: string, tag: string): Promise<{ created: string; digest: string }> {
+  const host = repository.split("/")[0];
+  const url = `https://${host}/v2/${repository.slice(host.length + 1)}/manifests/${tag}`;
+  const headers: Record<string, string> = { accept: "application/vnd.oci.image.manifest.v1+json" };
+  let res = await ownRequest(url, { headers, signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) });
+  if (res.status === 401) {
+    headers.authorization = `Bearer ${await anonymousToken(host, res.headers.get("www-authenticate") ?? "")}`;
+    res = await ownRequest(url, { headers, signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) });
+  }
+  if (!res.ok) throw new Error(`${host} answered ${res.status} for ${repository}:${tag}`);
+  const manifest = (await res.json()) as { annotations?: Record<string, unknown>; layers?: { digest?: unknown }[] };
+  const created = manifest?.annotations?.["org.opencontainers.image.created"];
+  const digest = manifest?.layers?.[0]?.digest;
+  if (typeof created !== "string" || Number.isNaN(Date.parse(created)) || typeof digest !== "string")
+    throw new Error(`${host}'s manifest for ${repository}:${tag} doesn't say when it was made`);
+  return { created: new Date(created).toISOString(), digest };
+}
+
+/**
+ * Compares this copy's build date with when the newest database was pushed to the first repository Trivy downloads from
+ * that answers. Trivy itself looks for a newer one only a day after its copy was built (its `NextUpdate`), though Aqua
+ * publishes four a day.
+ */
+export function trivyDbCheck(built: string | null, published: { created: string; digest: string }): DatabaseCheck {
+  const newer = !built || Date.parse(published.created) - Date.parse(built) > PUSHED_WITHIN_MS;
+  return { built, published: published.created, newer, id: published.digest };
+}
+
+/**
  * How scans find and run Trivy. The mock replaces it (dev/mock/trivy.ts), so tests and the mock dev server never run the
  * real one or pull an image.
  */
 export const trivy = {
   path: (): string | null => trivyPath(),
-  /** The installed version and when its vulnerability database was last updated; nulls when it can't tell. */
-  async version(bin: string, toolDir: string | null): Promise<{ version: string | null; dbUpdated: string | null }> {
+  /**
+   * The installed version, when its vulnerability database was built and that database's schema (the tag it is
+   * published under); nulls when it can't tell.
+   */
+  async version(bin: string, toolDir: string | null): Promise<{ version: string | null; dbUpdated: string | null; dbSchema: number | null }> {
     try {
       const out = JSON.parse(await run(bin, ["version", "--format", "json", "--cache-dir", await trivyCacheDir(toolDir)], 30));
+      const db = out?.VulnerabilityDB;
       return {
         version: String(out?.Version ?? "") || null,
-        dbUpdated: typeof out?.VulnerabilityDB?.UpdatedAt === "string" ? out.VulnerabilityDB.UpdatedAt : null,
+        dbUpdated: typeof db?.UpdatedAt === "string" ? db.UpdatedAt : null,
+        dbSchema: Number.isInteger(db?.Version) ? db.Version : null,
       };
     } catch {
-      return { version: null, dbUpdated: null };
+      return { version: null, dbUpdated: null, dbSchema: null };
+    }
+  },
+  /**
+   * Whether Aqua has published a newer vulnerability database than this copy, from the registries' manifests (Keelson's
+   * own requests, on the default network). Throws when Trivy can't say what it has or no registry answers.
+   */
+  async dbCheck(bin: string, toolDir: string | null): Promise<DatabaseCheck> {
+    const local = await trivy.version(bin, toolDir);
+    if (!local.version) throw new TrivyError("Trivy didn't say which database it has.");
+    // Without a database Trivy names no schema: 2 is the one current releases read.
+    const tag = String(local.dbSchema ?? 2);
+    const failures: string[] = [];
+    for (const repository of TRIVY_DB_REPOSITORIES)
+      try {
+        return trivyDbCheck(local.dbUpdated ? new Date(local.dbUpdated).toISOString() : null, await publishedTrivyDb(repository, tag));
+      } catch (e) {
+        failures.push((e as Error).message);
+      }
+    throw new TrivyError(`No registry said which database is the newest: ${failures.join("; ")}`);
+  },
+  /**
+   * Downloads the newest vulnerability database even when this copy's `NextUpdate` hasn't come (Trivy would skip it): into
+   * a folder of its own beside the cache, then swapped in at once, in turn with every other command on the cache. Scans
+   * keep the copy they have while it downloads, and a failed download leaves it in place.
+   */
+  async refreshDb(bin: string, toolDir: string | null): Promise<void> {
+    const dir = await trivyCacheDir(toolDir);
+    const staging = `${dir}.next`;
+    await rm(staging, { recursive: true, force: true });
+    await mkdir(staging, { recursive: true, mode: 0o700 });
+    try {
+      await run(bin, ["image", "--download-db-only", "--quiet", "--cache-dir", staging, "--timeout", `${trivyLimits.dbSeconds}s`], trivyLimits.dbSeconds + 30);
+      await inTurn(async () => {
+        const live = join(dir, "db");
+        const previous = join(dir, "db.previous");
+        await rm(previous, { recursive: true, force: true });
+        await rename(live, previous).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== "ENOENT") throw e;
+        });
+        try {
+          await rename(join(staging, "db"), live);
+        } catch (e) {
+          await rename(previous, live).catch(() => {});
+          throw e;
+        }
+        await rm(previous, { recursive: true, force: true });
+      });
+    } finally {
+      await rm(staging, { recursive: true, force: true }).catch(() => {});
     }
   },
   /**

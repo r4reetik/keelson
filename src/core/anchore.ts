@@ -11,7 +11,8 @@
 // Syft and Grant never use the network here (no registry lookups for licenses,
 // no update checks). Grype downloads its vulnerability database from Anchore
 // (grype.anchore.io) into the tool folder and refreshes it when a newer one is
-// published; that is the only request any of them sends.
+// published (Keelson asks every 15 minutes, src/scanner-tools.ts); that is the
+// only request any of them sends.
 
 import { spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
@@ -251,6 +252,35 @@ export function grypeBuilt(out: string): string | null {
 }
 
 /**
+ * What asking whether a newer vulnerability database is out found: when this copy was built (null when there is none),
+ * when the newest published one was, and whether that one is newer. `id` names the published database (Trivy's
+ * layer digest), so one Keelson already downloaded isn't downloaded again.
+ */
+export interface DatabaseCheck {
+  built: string | null;
+  published: string | null;
+  newer: boolean;
+  id?: string;
+}
+
+const isoOrNull = (v: unknown): string | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+
+/**
+ * `grype db check -o json`: this copy (`currentDB`, null without one), the newest Anchore lists (`candidateDB`), and
+ * Grype's own verdict. Without the verdict the answer isn't Grype's, and nothing is taken from it.
+ */
+export function grypeCheck(out: string): DatabaseCheck {
+  let doc: { currentDB?: { built?: unknown } | null; candidateDB?: { built?: unknown } | null; updateAvailable?: unknown };
+  try {
+    doc = JSON.parse(out);
+  } catch {
+    throw new AnchoreError("Grype's answer to db check couldn't be read.");
+  }
+  if (typeof doc?.updateAvailable !== "boolean") throw new AnchoreError("Grype's answer to db check didn't say whether a newer database is out.");
+  return { built: isoOrNull(doc.currentDB?.built), published: isoOrNull(doc.candidateDB?.built), newer: doc.updateAvailable };
+}
+
+/**
  * How scans find and run the tools. The mock replaces it, so tests and the mock dev server never run the real
  * ones; each takes and returns the tools' own JSON documents.
  */
@@ -272,6 +302,17 @@ export const anchore = {
     const dir = await grypeDbDir(toolDir);
     // Without a database it answers 1, with the same JSON.
     return grypeBuilt(await runTool("grype", bin, ["db", "status", "-o", "json"], { seconds: 30, extraEnv: { GRYPE_DB_CACHE_DIR: dir }, okCodes: [0, 1] }));
+  },
+  /**
+   * Whether Anchore has published a newer database than this copy: Grype reads one small file from Anchore
+   * (latest.json) and downloads nothing. It answers 100 when there is one. In turn with the database's other commands,
+   * so it never reads a copy an update is replacing.
+   */
+  grypeDbCheck: async (bin: string, toolDir: string | null): Promise<DatabaseCheck> => {
+    const dir = await grypeDbDir(toolDir);
+    return grypeCheck(
+      await grypeInTurn(() => runTool("grype", bin, ["db", "check", "-o", "json"], { seconds: 60, extraEnv: { GRYPE_DB_CACHE_DIR: dir }, okCodes: [0, 100] })),
+    );
   },
   /** Downloads Grype's database from Anchore, or the newer one when it was published; nothing else is sent. */
   updateGrypeDb: async (bin: string, toolDir: string | null): Promise<void> => {

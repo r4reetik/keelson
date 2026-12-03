@@ -167,10 +167,13 @@ All of them are readable by the owning user only. Back up the whole directory; a
 is stopped is complete. Treat it like the tokens themselves. Scans older than the retention period (Settings →
 Scans) are pruned automatically, along with the triage of findings no scan reports any more.
 
-`tools/` holds the scanners' own data: Grype's vulnerability database (`tools/grype`) and Trivy's (`tools/trivy`,
-with what it found in each image layer). Scans keep both databases current; **Settings → Scanners** shows when
-each was built and has an **Update now** button for admins, which downloads the newest one in the background.
-Deleting `tools/` is safe: the next scan downloads them again.
+`tools/` holds the scanners' own data: Grype's vulnerability database (`tools/grype`), Trivy's (`tools/trivy`,
+with what it found in each image layer) and CISA's list of known exploited vulnerabilities (`kev.json`). Every 15
+minutes Keelson asks whether Anchore, Aqua or CISA has published a newer one than it has, without downloading it, and
+downloads it as soon as it is out: Trivy's is about 150 MB compressed, published every six hours, and Grype's is
+published daily. Only what a scan already downloaded is kept current. **Settings → Scanners** shows when each was
+built and when Keelson last checked, and has an **Update now** button for admins, which checks at once. Deleting
+`tools/` is safe: the next scan downloads them again.
 
 Upgrading is pulling the new image and recreating the container; Keelson copies the database to `backups/` before
 migrating it. Release lines, automatic updates and rolling back are covered in [upgrading.md](upgrading.md).

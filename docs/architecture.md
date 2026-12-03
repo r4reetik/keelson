@@ -125,7 +125,8 @@ tools, which the Docker image includes and a clone needs installed (`src/core/an
 3. **Vulnerabilities and licenses.** Every repository's packages are combined, one per identity (type and purl),
    into one Syft document, and Grype matches it once per scan, so a vulnerability published today is found in
    code that didn't change. Grype's own database (about 3 GB) lives under `<data-dir>/tools/grype` and is
-   refreshed from Anchore when a newer one is published. An advisory and its CVE are merged into one
+   refreshed from Anchore as soon as a newer one is published (see
+   [Keeping the databases current](#keeping-the-databases-current)). An advisory and its CVE are merged into one
    vulnerability, keeping the smallest fixing version, CISA's known-exploited flag and FIRST's EPSS. Grant sorts each
    license into permissive, weak or strong copyleft; an `OR` expression takes its least restrictive choice.
 4. **Where each package is used.** A package is attributed to the parts whose manifest names it (direct), the
@@ -206,6 +207,31 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    materials (CycloneDX 1.6 or SPDX 2.3, `src/server/image-sbom.ts`) from the stored result.
 
 The mock (`dev/mock/trivy.ts`) replaces Trivy, CISA's list and the support dates in tests and the mock dev server.
+
+## Keeping the databases current
+
+`src/scanner-tools.ts` asks every 15 minutes (and a minute after start) whether a newer copy of each database a scan
+has downloaded is out, and downloads it as soon as it is. Nothing large moves unless there is something newer:
+
+- **Grype's**: `grype db check`, which reads one small file from Anchore (`latest.json`) and answers 100 when a newer
+  database is listed; then `grype db update`, in turn with Grype's other commands on the database.
+- **Trivy's vulnerability database**: the manifest it is published under, from the registries Trivy downloads from,
+  in its order (`mirror.gcr.io/aquasec/trivy-db`, then `ghcr.io/aquasecurity/trivy-db`, tagged with the copy's schema),
+  two small GETs at most and never the database. Its `org.opencontainers.image.created` is compared with when this
+  copy was built (`trivy version`): Aqua builds one every six hours and pushes it minutes later, so a manifest made
+  more than an hour after the copy holds a newer one. Trivy itself looks only a day after its copy was built
+  (`NextUpdate`), so Keelson has it download into a folder beside its cache (`tools/trivy.next`) and swaps the `db`
+  folder in, in turn with every other Trivy command; a failed download leaves the copy in place. The layer digest it
+  downloaded for is remembered, so a registry date that is off never makes it download the same database every round.
+- **CISA's list of known exploited vulnerabilities**: a conditional request (`If-None-Match`, `If-Modified-Since`),
+  which CISA answers with 304 until the catalog changes.
+
+A database no scan has downloaded yet is left to the first scan that needs it, so a Keelson that scans no code or
+images downloads nothing. Trivy's Java index (about 1 GB, an index of JAR files rather than vulnerabilities) and
+endoflife.date's support dates keep their own pace: Trivy refreshes the index three days after it was built, when an
+image scan needs it, and support dates are read once a day. Every check and download is Keelson's own request, on the
+default network. Settings → Scanners shows what the last check found, and Update now runs it at once (downloading a
+database that isn't there yet). Scans still update on their own as before, for when Keelson was off.
 
 ## Sonar: the view from outside
 

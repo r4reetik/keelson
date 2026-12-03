@@ -692,10 +692,18 @@ export interface ScannerDatabase {
   size: string;
   /** When its publisher built the copy in the data folder; null when there is none yet. */
   builtAt: string | null;
-  /** An update asked for from Settings is running. */
+  /** Keelson is asking whether a newer one is out (every 15 minutes, or Update now). */
+  checking: boolean;
+  /** When it last asked, and when the newest one its publisher has out was built (or pushed, for Trivy's). */
+  checkedAt: string | null;
+  published: string | null;
+  /** The last check found a newer one than this copy that Keelson hasn't downloaded. */
+  newer: boolean;
+  /** A newer one is downloading. */
   updating: boolean;
-  /** When the last update asked for from Settings finished, and why it failed if it did. */
+  /** When Keelson last downloaded one. */
   updatedAt: string | null;
+  /** Why the last check or download failed, as a sentence; null when it worked. */
   error: string | null;
 }
 

@@ -155,8 +155,10 @@ seedTriageHistory(repo, MOCK_ACCOUNT);
 mockAws.oldBuildPulled = true;
 trivyLimits.totalSeconds = -1;
 mockTrivy.beforeImage = (ref) => (ref.includes(MOCK_DIGEST.webOld) ? new Promise((done) => setTimeout(done, 25_000)) : undefined);
-// Updating a scanner's database from Settings takes long enough to watch it say "Updating".
+// Updating a scanner's database takes long enough to watch it say "Updating", and Anchore and Aqua have each published
+// a newer one than the mock's: the first check, a minute after start (or Update now in Settings), downloads it.
 mockDatabases.updateMs = 4000;
+mockDatabases.published = new Date().toISOString();
 console.log(`\n  Keelson (mock ${providerList()} data)\n\n  Open:  ${running.url}`);
 if (signup && running.auth.setupCode && !isLoopback(host)) console.log(`  Setup code, for creating the admin from another machine: ${running.auth.setupCode}`);
 console.log(

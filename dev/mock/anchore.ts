@@ -214,12 +214,32 @@ function mockGrant(sbomFile: string): string {
 }
 
 /**
- * Databases Settings can update in the mock: how long an update takes (the mock dev server makes it long enough to
- * watch), whether it fails, and how many were asked for. Grype's database is built daily.
+ * The mock's databases: how long an update takes (the mock dev server makes it long enough to watch), whether checking
+ * or updating fails, how many updates were made, and when the newest one its publisher has out was built (null: the
+ * copy in place is the newest). Grype's database is built daily, Trivy's every six hours. `reset` puts it all back.
  */
-export const mockDatabases = { updateMs: 0, fail: false, updates: 0 };
+export const mockDatabases = {
+  updateMs: 0,
+  fail: false,
+  checkFail: false,
+  updates: 0,
+  published: null as string | null,
+  /** No database was downloaded yet. */
+  none: false,
+  reset(): void {
+    Object.assign(mockDatabases, { updateMs: 0, fail: false, checkFail: false, updates: 0, published: null, none: false });
+    mockBuilt.grype = null;
+    mockBuilt.trivy = null;
+  },
+};
 const dailyBuild = () => new Date(Math.floor(Date.now() / 86_400_000) * 86_400_000).toISOString();
-let grypeBuilt: string | null = null;
+/** What an update put in place, per database; null until one did. */
+export const mockBuilt: { grype: string | null; trivy: string | null } = { grype: null, trivy: null };
+
+/** Asking whether a newer mock database is out: fails when mockDatabases says so. */
+export function mockDatabaseCheck(): void {
+  if (mockDatabases.checkFail) throw new Error("Grype failed: unable to check for database update: connection refused");
+}
 
 /** One update of a mock database: waits, then fails or succeeds as mockDatabases says. */
 export async function mockDatabaseUpdate(): Promise<void> {
@@ -234,10 +254,18 @@ export function installMockAnchore(o: MockOptions = {}): () => void {
   // KEELSON_<TOOL>=off turns one off as it does for the real tool, so the mock can show a missing scanner's coverage gap.
   anchore.path = (tool) => (o.missing?.includes(tool) || env(tool.toUpperCase()) === "off" ? null : `/mock/${tool}`);
   anchore.version = async (tool) => `0.0.0-mock-${tool}`;
-  anchore.grypeDbBuilt = async () => grypeBuilt ?? dailyBuild();
+  const local = () => mockBuilt.grype ?? (mockDatabases.none ? null : dailyBuild());
+  anchore.grypeDbBuilt = async () => local();
+  // As Grype answers: Anchore's newest is compared with the copy in place, and any is newer than none.
+  anchore.grypeDbCheck = async () => {
+    mockDatabaseCheck();
+    const built = local();
+    const published = mockDatabases.published ?? built ?? dailyBuild();
+    return { built, published, newer: !built || published > built };
+  };
   anchore.updateGrypeDb = async () => {
     await mockDatabaseUpdate();
-    grypeBuilt = new Date().toISOString();
+    mockBuilt.grype = mockDatabases.published ?? new Date().toISOString();
   };
   anchore.syft = async (_bin, dir) => {
     o.onSyft?.(files(dir).map((f) => relative(dir, f).split("\\").join("/")));

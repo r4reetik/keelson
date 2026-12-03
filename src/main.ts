@@ -36,6 +36,8 @@ export interface StartOptions {
   schedule?: boolean;
   /** Check GitHub for newer releases, if Settings allow (off for the mock dev server). */
   updateCheck?: boolean;
+  /** Check every 15 minutes for newer scanner databases and download them (on unless false; the mock dev server's are mocked). */
+  databaseCheck?: boolean;
   /** Called with the URL once the server is listening. */
   onListening?: (url: string, ctx: Running) => void;
 }
@@ -106,6 +108,7 @@ export async function start(o: StartOptions): Promise<Running> {
   const app = createApp({ repo, scanner, auth, vault, webDir: findWebDir(), version: VERSION, updates });
   const stopScheduler = o.schedule === false ? () => {} : startScheduler(repo, scanner, log.info);
   const stopUpdates = updates ? updates.start() : () => {};
+  const stopDatabases = o.databaseCheck === false ? () => {} : scanner.tools.start();
 
   return new Promise((resolve, reject) => {
     const server = serve({ fetch: app.fetch, hostname: o.host, port: o.port }, () => {
@@ -120,6 +123,7 @@ export async function start(o: StartOptions): Promise<Running> {
           new Promise<void>((done) => {
             stopScheduler();
             stopUpdates();
+            stopDatabases();
             server.close(() => {
               net.defaultRoute = () => null;
               store.close();
@@ -133,6 +137,7 @@ export async function start(o: StartOptions): Promise<Running> {
     server.on("error", (e: NodeJS.ErrnoException) => {
       stopScheduler();
       stopUpdates();
+      stopDatabases();
       reject(e.code === "EADDRINUSE" ? new Error(`Port ${o.port} is already in use. Pick another with --port.`) : e);
     });
   });

@@ -2,7 +2,7 @@
 // switches on the Accounts and Checks pages; text fields save when they lose focus.
 
 import { useEffect, useState } from "react";
-import { Banner, Button, Input, Link, Select, Switch, useKumoToastManager } from "@cloudflare/kumo";
+import { Banner, Button, Input, Link, Select, Switch, Tooltip, useKumoToastManager } from "@cloudflare/kumo";
 import { ArrowCircleUpIcon, ArrowSquareOutIcon, CheckCircleIcon, InfoIcon, WarningIcon } from "@phosphor-icons/react";
 import {
   ago,
@@ -379,19 +379,19 @@ function UpdatesCard({ s, save, locked }: { s: Settings; save: Save; locked: boo
 }
 
 /**
- * The scanners Keelson runs, and the two vulnerability databases they match against. Scans keep those current on their
- * own; Update now is for using the newest advisories at once. Only admins see the button.
+ * The scanners Keelson runs, and the two vulnerability databases they match against. Keelson checks for newer ones every
+ * 15 minutes and downloads them as soon as they are out; Update now checks at once. Only admins see the button.
  */
 function ScannersCard({ editable }: { editable: boolean }) {
   const { data, error, reload, setData } = useApi<ScannersResponse>("/api/scanners");
   const toasts = useKumoToastManager();
-  const updating = !!data?.scanners.some((r) => r.database?.updating);
-  // While a database downloads, ask how it is going every few seconds; nothing is asked otherwise.
+  const busy = !!data?.scanners.some((r) => r.database?.checking || r.database?.updating);
+  // While a database is checked or downloads, ask how it is going every few seconds; otherwise once a minute, so a
+  // check that ran on its own shows.
   useEffect(() => {
-    if (!updating) return;
-    const timer = setInterval(() => void reload(), 3000);
+    const timer = setInterval(() => void reload(), busy ? 3000 : 60_000);
     return () => clearInterval(timer);
-  }, [updating, reload]);
+  }, [busy, reload]);
 
   const update = async (r: ScannerRow) => {
     try {
@@ -405,7 +405,7 @@ function ScannersCard({ editable }: { editable: boolean }) {
     <div id="scanners" className="scroll-mt-6">
       <Card
         title="Scanners"
-        description="The tools Keelson runs for dependencies, container images and Sonar. Scans keep Grype's and Trivy's vulnerability databases current on their own; update one here to match against the newest advisories on the next scan."
+        description="The tools Keelson runs for dependencies, container images and Sonar. Every 15 minutes Keelson asks whether Anchore or Aqua has published a newer Grype or Trivy database, and CISA a newer list of known exploited vulnerabilities, and downloads it as soon as it is out. The next scans match against it."
       >
         {error ? (
           <p className="text-sm text-kumo-danger">Couldn't read the scanners: {error.message}</p>
@@ -441,9 +441,14 @@ function ScannersCard({ editable }: { editable: boolean }) {
                     {r.installed ? (r.version ?? "Installed") : "Not installed"}
                   </span>
                   {editable && r.installed && r.database && (
-                    <Button size="sm" variant="secondary" loading={r.database.updating} onClick={() => update(r)}>
-                      {r.database.updating ? "Updating" : "Update now"}
-                    </Button>
+                    <Tooltip
+                      content={r.database.builtAt ? "Checks for a newer database now, and downloads it if there is one" : "Downloads the database now"}
+                      render={
+                        <Button size="sm" variant="secondary" loading={r.database.checking || r.database.updating} onClick={() => update(r)}>
+                          {r.database.updating ? "Updating" : r.database.checking ? "Checking" : "Update now"}
+                        </Button>
+                      }
+                    />
                   )}
                 </div>
               </SettingRow>
@@ -455,7 +460,7 @@ function ScannersCard({ editable }: { editable: boolean }) {
   );
 }
 
-/** When a scanner's database was built, where it comes from, and how the last update asked for here went. */
+/** When a scanner's database was built, where it comes from, and what the last check for a newer one found. */
 function DatabaseLine({ r }: { r: ScannerRow }) {
   const d = r.database!;
   return (
@@ -464,12 +469,19 @@ function DatabaseLine({ r }: { r: ScannerRow }) {
         {d.builtAt ? `Database built ${ago(d.builtAt)}` : "No database yet: the first scan that needs it downloads it"}. It comes from {d.from}, {d.size}.
       </span>
       {d.updating ? (
-        <span>Downloading the newest database. Scans that need it wait until it is in place.</span>
+        <span>Downloading the newer database{d.published ? `, published ${ago(d.published)}` : ""}.</span>
+      ) : d.checking ? (
+        <span>Checking whether a newer one is out.</span>
       ) : d.error ? (
-        <span className="text-kumo-danger">The update failed: {d.error}</span>
-      ) : d.updatedAt ? (
-        <span>Updated {ago(d.updatedAt)}.</span>
-      ) : null}
+        <span className="text-kumo-danger">{d.error}</span>
+      ) : d.checkedAt && d.builtAt ? (
+        <span>
+          {d.newer && d.published ? `A newer one was published ${ago(d.published)}.` : "It is the newest."} Checked {ago(d.checkedAt)}; Keelson checks every 15
+          minutes.
+        </span>
+      ) : (
+        <span>Keelson checks for a newer one every 15 minutes{d.builtAt ? "" : " once a scan has downloaded it"}.</span>
+      )}
     </>
   );
 }

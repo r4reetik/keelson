@@ -12,10 +12,10 @@
 // again, which pulls nothing.
 
 import { eol } from "../../src/core/eol.ts";
-import { mockDatabaseUpdate } from "./anchore.ts";
+import { mockBuilt, mockDatabaseCheck, mockDatabases, mockDatabaseUpdate } from "./anchore.ts";
 import { lastError } from "../../src/core/anchore.ts";
 import { kev } from "../../src/core/kev.ts";
-import { trivy, TrivyError, trivyFailure, type RegistryLogin } from "../../src/core/trivy.ts";
+import { trivy, trivyDbCheck, TrivyError, trivyFailure, type RegistryLogin } from "../../src/core/trivy.ts";
 
 export interface MockTrivyOptions {
   /** Pretend Trivy isn't installed. */
@@ -447,10 +447,20 @@ export function installMockTrivy(o: MockTrivyOptions = {}): () => void {
     // Scans call it before reading images too, so mockDatabases.updateMs slows those as well.
     trivy.updateDb = () => mockDatabaseUpdate();
     // The database is published every six hours.
-    trivy.version = async () => ({
-      version: "0.0.0-mock",
-      dbUpdated: current.db ?? new Date(Math.floor(Date.now() / (6 * 3600_000)) * 6 * 3600_000).toISOString(),
-    });
+    const local = () =>
+      mockBuilt.trivy ?? current.db ?? (mockDatabases.none ? null : new Date(Math.floor(Date.now() / (6 * 3600_000)) * 6 * 3600_000).toISOString());
+    trivy.version = async () => ({ version: "0.0.0-mock", dbUpdated: local(), dbSchema: 2 });
+    // The registry's manifest is pushed a few minutes after the database is built; the real comparison decides.
+    trivy.dbCheck = async () => {
+      mockDatabaseCheck();
+      const built = local();
+      const created = new Date(Date.parse(mockDatabases.published ?? built ?? new Date().toISOString()) + 5 * 60_000).toISOString();
+      return trivyDbCheck(built, { created, digest: `sha256:mock-${created}` });
+    };
+    trivy.refreshDb = async () => {
+      await mockDatabaseUpdate();
+      mockBuilt.trivy = mockDatabases.published ?? new Date().toISOString();
+    };
     trivy.sbom = async (_bin, reportText) => {
       current.onSbom?.(reportText);
       return cyclonedx(reportText);
@@ -483,6 +493,11 @@ export function installMockTrivy(o: MockTrivyOptions = {}): () => void {
       if (current.noKev) throw new Error("CISA's list of known exploited vulnerabilities couldn't be read: the mock says so");
       return new Set([MOCK_KEV]);
     };
+    const realKevRefresh = kev.refresh;
+    kev.refresh = async () => {
+      if (current.noKev) throw new Error("CISA's catalog answered 503");
+      return "same";
+    };
     const realEol = eol.load;
     // Support dates as endoflife.date gives them: Node.js 18 ended, 22 has not and has a newer patch release.
     eol.load = async () => ({
@@ -494,6 +509,7 @@ export function installMockTrivy(o: MockTrivyOptions = {}): () => void {
     restore = () => {
       Object.assign(trivy, real);
       kev.load = realKev;
+      kev.refresh = realKevRefresh;
       eol.load = realEol;
     };
   }

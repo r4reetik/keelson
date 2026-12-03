@@ -503,7 +503,9 @@ are in [docs/permissions.md](docs/permissions.md#github).
 To keep an SBOM of each repository, give the App **Contents: Read-only**. The Docker image includes Anchore's
 Syft, Grype and Grant, which do the work; run from a clone, install them on the same machine. Keelson fetches only manifest and lock files, workflows and
 Dockerfiles, never the code, and makes a repository's SBOM again only when one of them changes. Grype keeps its
-vulnerability database, about 3 GB, in the data folder and downloads it from Anchore on the first scan.
+vulnerability database, about 3 GB, in the data folder and downloads it from Anchore on the first scan. From then on
+Keelson asks every 15 minutes whether Anchore has published a newer one, and downloads it as soon as it is out, as it
+does for Trivy's database and CISA's list of known exploited vulnerabilities.
 
 Container packages in GitHub Container Registry need no extra permission to list. Public ones are scanned with
 Trivy; GitHub's registry refuses a GitHub App for private ones, so those are listed and not scanned.
@@ -670,7 +672,7 @@ named read actions, and to AWS's STS or IAM Roles Anywhere, requests for a sessi
 Keelson's read-only policy and GitHub an App with read-only permissions; Vercel has no read-only tokens, so its token can do what its user's role
 allows, and Keelson still only reads.
 
-**Does any data leave my machine?** Only requests to the APIs of the platforms you connect and public DNS, the scanners' own downloads (Trivy's and Grype's vulnerability databases, CISA's list of known exploited vulnerabilities, runtimes' support dates from endoflife.date, and public images your workloads run), the optional takeover
+**Does any data leave my machine?** Only requests to the APIs of the platforms you connect and public DNS, the scanners' own downloads (Trivy's and Grype's vulnerability databases, CISA's list of known exploited vulnerabilities, runtimes' support dates from endoflife.date, and public images your workloads run) and the check every 15 minutes for newer databases (a small file from Anchore, the manifest Trivy's database is published under, and a conditional request to CISA), the optional takeover
 check (one GET to your own hostnames that point at cloud providers), alerts to webhooks you configure, and the
 update check.
 The daily update check only reads GitHub's public list of releases. There's no telemetry, no account, and
