@@ -6,7 +6,7 @@
 
 import { test, describe, before, after, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { installMockAnchore, mockDatabases } from "../dev/mock/anchore.ts";
+import { installMockAnchore, mockDatabases, mockPublishNewer } from "../dev/mock/anchore.ts";
 import { installMockTrivy } from "../dev/mock/trivy.ts";
 import { amass } from "../src/providers/internet/amass.ts";
 import { anchore, grypeBuilt } from "../src/core/anchore.ts";
@@ -23,6 +23,12 @@ const until = async (done: () => Promise<boolean>) => {
 };
 
 const databaseOf = async (tools: ScannerTools, key: "grype" | "trivy") => (await tools.status()).scanners.find((r) => r.key === key)!.database!;
+
+/**
+ * Stops the clock 20 minutes after one of Aqua's six-hourly builds, when the mock's Trivy copy is dated less than an
+ * hour before now: these tests once failed only in that window, when they published a "newer" database at now.
+ */
+const justAfterABuild = () => mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-03T06:20:00Z") });
 
 describe("scanners in Settings", () => {
   const restore: (() => void)[] = [];
@@ -61,8 +67,9 @@ describe("scanners in Settings", () => {
 
   test("Update now is an admin's: it checks, downloads a newer database in the background, and the build date moves", async () => {
     const undo = installMockAnchore();
+    justAfterABuild();
     mockDatabases.updateMs = 40;
-    mockDatabases.published = new Date().toISOString();
+    mockPublishNewer();
     const t = makeApp({ configured: true });
     try {
       for (const role of ["viewer", "analyst", "manager"] as const)
@@ -87,6 +94,7 @@ describe("scanners in Settings", () => {
       assert.equal(done.builtAt, mockDatabases.published);
       assert.equal(mockDatabases.updates, 1);
     } finally {
+      mock.timers.reset();
       t.cleanup();
       undo();
     }
@@ -111,6 +119,7 @@ describe("scanners in Settings", () => {
 
   test("a failed check or download says why; a scanner without a database or not installed is refused", async () => {
     const undo = installMockAnchore({ missing: ["grype"] });
+    justAfterABuild();
     const t = makeApp({ configured: true });
     const admin = t.as("admin");
     const trivyDb = async () => (await admin.json("/api/scanners")).scanners.find((r: any) => r.key === "trivy").database;
@@ -120,7 +129,7 @@ describe("scanners in Settings", () => {
       assert.equal(missing.status, 409);
       assert.match(((await missing.json()) as { error: string }).error, /Grype isn't installed/);
 
-      mockDatabases.published = new Date().toISOString();
+      mockPublishNewer();
       mockDatabases.fail = true;
       await admin.json("/api/scanners/trivy/database", "POST", {});
       await until(async () => {
@@ -135,6 +144,7 @@ describe("scanners in Settings", () => {
       await until(async () => !(await trivyDb()).checking);
       assert.match((await trivyDb()).error, /^Couldn't check for a newer database: .*connection refused/);
     } finally {
+      mock.timers.reset();
       t.cleanup();
       undo();
     }
@@ -144,13 +154,14 @@ describe("scanners in Settings", () => {
     const undo = installMockAnchore();
     const logs: string[] = [];
     const tools = new ScannerTools(null, (m) => logs.push(m));
+    justAfterABuild();
     try {
       await tools.checkAll();
       assert.equal(mockDatabases.updates, 0, "nothing newer, nothing downloaded");
       assert.equal((await databaseOf(tools, "grype")).newer, false);
 
       // Anchore and Aqua publish a newer database each.
-      mockDatabases.published = new Date().toISOString();
+      mockPublishNewer();
       await tools.checkAll();
       assert.equal(mockDatabases.updates, 2, "both are downloaded");
       for (const key of ["grype", "trivy"] as const) {
@@ -164,6 +175,7 @@ describe("scanners in Settings", () => {
       await tools.checkAll();
       assert.equal(mockDatabases.updates, 2, "the next round finds both current");
     } finally {
+      mock.timers.reset();
       undo();
     }
   });

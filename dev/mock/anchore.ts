@@ -236,6 +236,17 @@ const dailyBuild = () => new Date(Math.floor(Date.now() / 86_400_000) * 86_400_0
 /** What an update put in place, per database; null until one did. */
 export const mockBuilt: { grype: string | null; trivy: string | null } = { grype: null, trivy: null };
 
+/**
+ * Anchore and Aqua each publish a database newer than the copy in place, now; returns when. The copies are dated 12
+ * hours back, because a copy dated by the clock can be minutes old (Trivy's, just after a six-hourly build), and
+ * Keelson only takes a Trivy database as newer when it is more than an hour newer than the copy, as a real one is.
+ */
+export function mockPublishNewer(): string {
+  const now = Date.now();
+  mockBuilt.grype = mockBuilt.trivy = new Date(now - 12 * 3600_000).toISOString();
+  return (mockDatabases.published = new Date(now).toISOString());
+}
+
 /** Asking whether a newer mock database is out: fails when mockDatabases says so. */
 export function mockDatabaseCheck(): void {
   if (mockDatabases.checkFail) throw new Error("Grype failed: unable to check for database update: connection refused");

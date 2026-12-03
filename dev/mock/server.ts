@@ -28,7 +28,7 @@ import { installMockNetworks, seedNetworks } from "./networks.ts";
 import { installMockIdp, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_ISSUER, serveMockIdp } from "./oidc.ts";
 import { seedKnownAddresses } from "./addresses.ts";
 import { MOCK_DIGEST, mockTrivy } from "./trivy.ts";
-import { mockDatabases } from "./anchore.ts";
+import { mockDatabases, mockPublishNewer } from "./anchore.ts";
 import { trivyLimits } from "../../src/core/trivy.ts";
 import {
   seedAccount,
@@ -158,7 +158,7 @@ mockTrivy.beforeImage = (ref) => (ref.includes(MOCK_DIGEST.webOld) ? new Promise
 // Updating a scanner's database takes long enough to watch it say "Updating", and Anchore and Aqua have each published
 // a newer one than the mock's: the first check, a minute after start (or Update now in Settings), downloads it.
 mockDatabases.updateMs = 4000;
-mockDatabases.published = new Date().toISOString();
+mockPublishNewer();
 console.log(`\n  Keelson (mock ${providerList()} data)\n\n  Open:  ${running.url}`);
 if (signup && running.auth.setupCode && !isLoopback(host)) console.log(`  Setup code, for creating the admin from another machine: ${running.auth.setupCode}`);
 console.log(
