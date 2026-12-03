@@ -1,5 +1,6 @@
-// Container images on GitHub: the organization's packages in GitHub Container
-// Registry (ghcr.io), with their tags, and Trivy's scan of the public ones.
+// Container images on GitHub: every one of the organization's packages in GitHub
+// Container Registry (ghcr.io), every version of each, and Trivy's scan of the
+// public ones.
 //
 // GitHub lists an organization's packages and their versions for an installation
 // token without any extra App permission. Pulling is another matter: ghcr.io
@@ -10,32 +11,58 @@
 // ones are listed with who builds them and where they run, marked as not
 // scanned. An image the entity's workloads run from ghcr.io/<organization> that
 // the list doesn't show is tried without a login too.
+//
+// GitHub lists the per-platform parts of a multi-platform image, and its build
+// attestations, as untagged versions of their own, and doesn't say which is which.
+// So a public package's manifests are read from ghcr.io, as anyone may read them
+// (an anonymous pull token, never the App's), and each index's parts are folded
+// into it, as AWS's are; an untagged version that is no index's part is an earlier
+// build whose tag moved on, and is scanned. A manifest is named by its digest and
+// never changes, so each is read once and kept in the account's cache. A private
+// package's manifests can't be read that way, so its untagged versions are left
+// out: they couldn't be pulled either.
 
-import type { GithubClient, GithubError } from "./client.ts";
+import { type GithubClient, GithubError } from "./client.ts";
 import type { GithubInventory, Related } from "./types.ts";
+import { request } from "../../core/net.ts";
 import { pickImages, scanImages, runningIn, type RegistryImage } from "../../core/images.ts";
 import type { ProgressEvent } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
 import { parseImageRef, type ImagesSnapshot } from "../../shared/images.ts";
 
 const REGISTRY = "ghcr.io";
-/** Packages read one request each for their versions. */
-const MAX_PACKAGES = 300;
+const TIMEOUT_MS = 30_000;
+const INDEX_TYPES = ["application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json"];
+const MANIFEST_TYPES = [...INDEX_TYPES, "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"];
+/** Where a version's manifest is kept, by package and digest: what an index names, or nothing for a single image. */
+const MANIFEST_KEY = "ghcrman:";
 const PRIVATE =
   "GitHub's registry doesn't let a GitHub App pull private packages, so Keelson can't scan this image. It is scanned where it is also kept in a registry Keelson can pull from.";
 
-/** The organization's container packages, each tagged version as an image. Null when the list couldn't be read. */
+/** Every page of a list, by GitHub's next links. A link back to a page already read fails rather than loop. */
+async function everyPage(client: GithubClient, first: string): Promise<any[]> {
+  const items: any[] = [];
+  const seen = new Set<string>();
+  for (let next: string | null = first; next; ) {
+    if (seen.has(next)) throw new GithubError(0, "GitHub linked back to a page of the list it had already given.");
+    seen.add(next);
+    const page: { body: unknown; next: string | null } = await client.page(next);
+    items.push(...(Array.isArray(page.body) ? page.body : []));
+    next = page.next;
+  }
+  return items;
+}
+
+/**
+ * Every one of the organization's container packages, each version as an image: every tagged one, and a public
+ * package's untagged ones (folded into their indexes later, by `foldIndexes`). Null when the list couldn't be read.
+ */
 export async function readPackages(client: GithubClient): Promise<{ images: RegistryImage[]; packages: number } | null> {
   const org = client.org;
   // Asked page by page here, not through client.list(): a refusal is an answer of its own.
-  const packages: any[] = [];
+  let packages: any[];
   try {
-    let next: string | null = `/orgs/${org}/packages?package_type=container&per_page=100`;
-    while (next && packages.length < MAX_PACKAGES) {
-      const page: { body: unknown; next: string | null } = await client.page(next);
-      packages.push(...(Array.isArray(page.body) ? page.body : []));
-      next = page.next;
-    }
+    packages = await everyPage(client, `/orgs/${org}/packages?package_type=container&per_page=100`);
     client.note("packages", true);
   } catch (e) {
     // GitHub's reference says an installation token may list an organization's packages; on the first real
@@ -52,11 +79,9 @@ export async function readPackages(client: GithubClient): Promise<{ images: Regi
   for (const p of packages) {
     const name = String(p?.name ?? "");
     if (!name) continue;
-    // The newest versions come first; a page of them covers the tags in use.
-    let versions: any[] = [];
+    let versions: any[];
     try {
-      const body = await client.raw(`/orgs/${org}/packages/container/${encodeURIComponent(name)}/versions?per_page=100`);
-      versions = Array.isArray(body) ? body : [];
+      versions = await everyPage(client, `/orgs/${org}/packages/container/${encodeURIComponent(name)}/versions?per_page=100`);
     } catch (e) {
       client.note("packages", false, e);
       return null;
@@ -64,8 +89,10 @@ export async function readPackages(client: GithubClient): Promise<{ images: Regi
     const isPublic = p.visibility === "public";
     for (const v of versions) {
       const tags: string[] = Array.isArray(v?.metadata?.container?.tags) ? v.metadata.container.tags.map(String) : [];
-      // Untagged versions are the per-platform parts of a tagged one, or what an overwritten tag left behind.
-      if (!tags.length || !/^sha256:[a-f0-9]{64}$/.test(String(v?.name ?? ""))) continue;
+      if (!/^sha256:[a-f0-9]{64}$/.test(String(v?.name ?? ""))) continue;
+      // An untagged version is the per-platform part of another, an attestation, or what an overwritten tag left
+      // behind. Only a public package's manifests can tell which: a private one's untagged versions are left out.
+      if (!tags.length && !isPublic) continue;
       images.push({
         registry: REGISTRY,
         repository: `${org}/${name}`.toLowerCase(),
@@ -83,6 +110,85 @@ export async function readPackages(client: GithubClient): Promise<{ images: Regi
   return { images, packages: packages.length };
 }
 
+/** A version's manifest, as much of it as folding needs: the parts an index names, none for a single image. */
+interface KeptManifest {
+  parts: { digest: string; platform: string | null; attestation: boolean }[];
+}
+
+/** ghcr.io's anonymous pull token for a public package: no credential of Keelson's goes to the registry. */
+async function anonymousToken(repository: string): Promise<string> {
+  const res = await request(`https://${REGISTRY}/token?scope=${encodeURIComponent(`repository:${repository}:pull`)}`, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`ghcr.io answered ${res.status} for a pull token`);
+  const token = ((await res.json()) as { token?: unknown })?.token;
+  if (typeof token !== "string" || !token) throw new Error("ghcr.io didn't give a pull token");
+  return token;
+}
+
+/** One manifest by its digest: JSON that names an index's parts, never a layer. */
+async function readManifest(repository: string, digest: string, token: string): Promise<KeptManifest> {
+  const res = await request(`https://${REGISTRY}/v2/${repository}/manifests/${digest}`, {
+    headers: { accept: MANIFEST_TYPES.join(", "), authorization: `Bearer ${token}` },
+    redirect: "manual",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`ghcr.io answered ${res.status} for a manifest`);
+  const body = (await res.json()) as { mediaType?: string; manifests?: unknown };
+  const type = res.headers.get("content-type")?.split(";")[0] ?? body?.mediaType ?? "";
+  if (!INDEX_TYPES.includes(type) || !Array.isArray(body?.manifests)) return { parts: [] };
+  return {
+    parts: body.manifests
+      .filter((m: any) => typeof m?.digest === "string")
+      .map((m: any) => ({
+        digest: String(m.digest),
+        platform: m.platform?.os && m.platform?.architecture ? `${m.platform.os}/${m.platform.architecture}` : null,
+        attestation: m.annotations?.["vnd.docker.reference.type"] === "attestation-manifest" || m.platform?.os === "unknown",
+      })),
+  };
+}
+
+/**
+ * Folds each public package's indexes: an untagged version that an index names is that index's part, not an image of
+ * its own, and the index learns the platforms it was built for. Only packages with untagged versions are read, each
+ * manifest once (it is kept by digest). A package whose manifests can't be read stays as listed, and what isn't an
+ * image is dropped once Trivy says so.
+ */
+export async function foldIndexes(images: RegistryImage[], cache: AccountCache): Promise<RegistryImage[]> {
+  const byRepository = new Map<string, RegistryImage[]>();
+  for (const img of images)
+    if (img.registry === REGISTRY && img.public && img.digest) byRepository.set(img.repository, [...(byRepository.get(img.repository) ?? []), img]);
+  const used = new Set<string>();
+  const parts = new Set<RegistryImage>();
+  for (const [repository, list] of byRepository) {
+    if (!list.some((i) => !i.tags.length)) continue;
+    for (const img of list) used.add(`${MANIFEST_KEY}${repository}@${img.digest}`);
+    let token: Promise<string> | null = null;
+    const partOf = new Map<string, RegistryImage>();
+    for (const img of list) {
+      const key = `${MANIFEST_KEY}${repository}@${img.digest}`;
+      let kept = cache.get<KeptManifest>(key);
+      if (!kept)
+        try {
+          token ??= anonymousToken(repository);
+          kept = await readManifest(repository, img.digest!, await token);
+          cache.put(key, kept);
+        } catch {
+          // Without its manifest the version stays an image of its own.
+          continue;
+        }
+      const platforms = kept.parts.filter((m) => !m.attestation && m.platform).map((m) => m.platform!);
+      for (const m of kept.parts) partOf.set(m.digest, img);
+      if (platforms.length) img.platforms = [...new Set(platforms)];
+    }
+    // A part with a tag of its own stays an image.
+    for (const img of list) if (!img.tags.length && partOf.has(img.digest!)) parts.add(img);
+  }
+  for (const key of cache.keys(MANIFEST_KEY)) if (!used.has(key)) cache.delete(key);
+  return images.filter((i) => !parts.has(i));
+}
+
 /** Picks and scans the organization's images, and records the result on the inventory for the checks and the snapshot. */
 export async function scanGithubImages(
   client: GithubClient,
@@ -92,7 +198,7 @@ export async function scanGithubImages(
   o.onProgress({ phase: "Reading container packages" });
   const listed = await readPackages(client);
   const workloads = [...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? []), ...(o.related.gcpWorkloads ?? [])];
-  const registry = listed?.images ?? [];
+  const registry = listed ? await foldIndexes(listed.images, o.cache) : [];
   // Images the entity runs from this organization's namespace that the package list doesn't show.
   const prefix = `${inv.login.toLowerCase()}/`;
   for (const w of workloads)

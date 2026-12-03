@@ -1,5 +1,5 @@
-// Container images on GitLab: each project's container registry repositories
-// and their tags, and Trivy's scan of the ones anyone can pull.
+// Container images on GitLab: every project's container registry repositories
+// and every tag of each, and Trivy's scan of the ones anyone can pull.
 //
 // GitLab's registry takes a pull from Keelson's credential only as the access
 // token itself, used as a password. A scanner never gets an account's own
@@ -15,25 +15,18 @@ import type { ProgressEvent } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
 import type { ImagesSnapshot } from "../../shared/images.ts";
 
-/** Projects whose registry is listed, and tags read per repository (one request each, for the digest). */
-const MAX_PROJECTS = 400;
-const MAX_TAGS = 12;
 const PRIVATE =
   "GitLab's registry takes a pull only with the access token itself, which Keelson never hands to a scanner, so this image isn't scanned. It is scanned where it is also kept in a registry Keelson can pull from.";
 
-/** Tags worth reading when a repository has many: "latest", then the highest names (versions and dates sort last). */
-function pickTags(tags: Json[]): string[] {
-  const names = tags.map((t) => String(t?.name ?? "")).filter(Boolean);
-  const sorted = [...names].sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
-  return [...new Set([...(names.includes("latest") ? ["latest"] : []), ...sorted])].slice(0, MAX_TAGS);
-}
-
-/** Every project's registry repositories, each tag as an image. Null when the list couldn't be read. */
+/**
+ * Every project's registry repositories, each tag as an image, every one of them: the tags come a page at a time, and
+ * each costs a request for its digest. Null when a list couldn't be read.
+ */
 export async function readRegistry(client: GitlabClient, projects: GitlabProject[]): Promise<{ images: RegistryImage[]; repositories: number } | null> {
   const images = new Map<string, RegistryImage>();
   let repositories = 0;
-  for (const p of projects.filter((x) => x.registry && !x.archived).slice(0, MAX_PROJECTS)) {
-    const repos = await client.list<Json>("registry", `/projects/${p.id}/registry/repositories?tags=true`, { absentOn: [403, 404] });
+  for (const p of projects.filter((x) => x.registry && !x.archived)) {
+    const repos = await client.list<Json>("registry", `/projects/${p.id}/registry/repositories`, { absentOn: [403, 404], max: Number.POSITIVE_INFINITY });
     if (!repos) return null;
     for (const r of repos) {
       // "registry.gitlab.com/group/project/name": the host is the instance's registry, the rest is the repository.
@@ -43,7 +36,12 @@ export async function readRegistry(client: GitlabClient, projects: GitlabProject
       repositories++;
       const host = location.slice(0, slash).toLowerCase();
       const repository = location.slice(slash + 1).toLowerCase();
-      for (const tag of pickTags(Array.isArray(r.tags) ? r.tags : [])) {
+      const tags = await client.list<Json>("registry", `/projects/${p.id}/registry/repositories/${Number(r.id)}/tags`, {
+        absentOn: [404],
+        max: Number.POSITIVE_INFINITY,
+      });
+      if (!tags) return null;
+      for (const tag of [...new Set(tags.map((t) => String(t?.name ?? "")).filter(Boolean))]) {
         let detail: Json;
         try {
           detail = await client.raw(`/projects/${p.id}/registry/repositories/${Number(r.id)}/tags/${encodeURIComponent(tag)}`);

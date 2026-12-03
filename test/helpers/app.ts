@@ -22,7 +22,15 @@ const HASH = hashPasswordSync(PASSWORD);
 
 type Init = RequestInit & { host?: string; anonymous?: boolean };
 
-export function makeApp({ configured = false, trustProxy = false, user = "admin" as Role | null, loopback = true, insecureNoAuth = false } = {}) {
+/** `background`: the scanner reads what scans leave once its queue is empty, as the app's does; tests that use it wait for `scanner.idle()`. */
+export function makeApp({
+  configured = false,
+  trustProxy = false,
+  user = "admin" as Role | null,
+  loopback = true,
+  insecureNoAuth = false,
+  background = false,
+} = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "keelson-test-"));
   const webDir = join(dataDir, "web");
   mkdirSync(join(webDir, "assets"), { recursive: true });
@@ -33,7 +41,7 @@ export function makeApp({ configured = false, trustProxy = false, user = "admin"
   repo.settings.save({ ...repo.settings.get(), probes: { takeover: false } });
   const vault = new TokenVault(dataDir);
   if (configured) seedAccount(repo, vault);
-  const scanner = new Scanner(repo, vault, () => {});
+  const scanner = new Scanner(repo, vault, () => {}, { background });
   const auth = new Auth({ insecureNoAuth, loopback, trustProxy, allowedHosts: [] }, repo.users);
   const app = createApp({ repo, scanner, auth, vault, webDir, version: "test" });
 
@@ -75,6 +83,10 @@ export function makeApp({ configured = false, trustProxy = false, user = "admin"
     scanner,
     auth,
     dataDir,
-    cleanup: () => rmSync(dataDir, { recursive: true, force: true }),
+    cleanup: () => {
+      // The test's mocks go with it: nothing may be read for it afterwards.
+      scanner.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    },
   };
 }

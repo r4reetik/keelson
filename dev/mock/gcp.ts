@@ -38,7 +38,15 @@ export interface MockGcpOptions {
   deny?: RegExp[];
   /** APIs the scanned project hasn't enabled: the mock answers SERVICE_DISABLED for them. */
   disabled?: string[];
+  /** A larger Artifact Registry: `repositories` more repositories, the first holding `images` images (a thousand a page) and each other one. */
+  registry?: { repositories: number; images: number };
 }
+
+/** The larger registry asked for, while the mock is installed. */
+let bulk: MockGcpOptions["registry"] | null = null;
+/** The digest of image `i` in a bulk repository. */
+export const mockGcpBulkDigest = (repository: number, i: number) =>
+  `sha256:${(repository + 1).toString(16).padStart(8, "0")}${(i + 1).toString(16).padStart(56, "0")}`;
 
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
@@ -535,8 +543,30 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
     const A = `/v1/projects/${MOCK_GCP_PROJECT}/locations`;
     if (path === A) return list("locations", [{ locationId: R }]);
     if (path === `${A}/${R}/repositories`)
-      return list("repositories", [{ name: `projects/${MOCK_GCP_PROJECT}/locations/${R}/repositories/images`, format: "DOCKER" }]);
+      return list("repositories", [
+        { name: `projects/${MOCK_GCP_PROJECT}/locations/${R}/repositories/images`, format: "DOCKER" },
+        ...Array.from({ length: bulk?.repositories ?? 0 }, (_, n) => ({
+          name: `projects/${MOCK_GCP_PROJECT}/locations/${R}/repositories/bulk-${n}`,
+          format: "DOCKER",
+        })),
+      ]);
     if (path.endsWith(":getIamPolicy")) return { bindings: [] };
+    const many = /\/repositories\/bulk-(\d+)\/dockerImages$/.exec(path);
+    if (many && bulk) {
+      const n = Number(many[1]);
+      const count = n === 0 ? bulk.images : 1;
+      const from = Number(q.get("pageToken") ?? 0);
+      const size = Math.min(Number(q.get("pageSize")) || 100, 1000);
+      const image = (i: number) => ({
+        uri: `us-central1-docker.pkg.dev/${MOCK_GCP_PROJECT}/bulk-${n}/app@${mockGcpBulkDigest(n, i)}`,
+        // Half of them untagged: earlier builds whose tag moved on.
+        tags: i % 2 ? [] : [`b${i}`],
+        uploadTime: ago(30),
+        updateTime: ago(30),
+      });
+      const page = Array.from({ length: Math.max(0, Math.min(size, count - from)) }, (_, i) => image(from + i));
+      return { dockerImages: page, ...(from + size < count ? { nextPageToken: String(from + size) } : {}) };
+    }
     if (path.endsWith("/dockerImages"))
       return list("dockerImages", [
         {
@@ -567,6 +597,7 @@ function posted(path: string, host: string): unknown | undefined {
 }
 
 export function installMockGcp(o: MockGcpOptions = {}): () => void {
+  bulk = o.registry ?? null;
   const restoreAuth = installMockGoogleAuth({ onRequest: o.onRequest });
   const restoreTrivy = installMockTrivy(o.trivy);
   const real = globalThis.fetch;
@@ -616,6 +647,7 @@ export function installMockGcp(o: MockGcpOptions = {}): () => void {
   }) as typeof fetch;
   return () => {
     globalThis.fetch = real;
+    bulk = null;
     restoreTrivy();
     restoreAuth();
   };

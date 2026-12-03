@@ -8,7 +8,9 @@
 // the account is then scanned again, which pulls nothing and reports what they
 // hold. A new scan always goes first: the background gives way after the image
 // it is on. A backlog lives in memory, with its scan's registry access: after a
-// restart the account's next scan picks up where it was.
+// restart the account's next scan picks up where it was. Only the app's own
+// scanner reads in the background (`background`): one made for a single job, as
+// in a test, would otherwise go on pulling and scanning after the job is over.
 
 import { computeScore, severityCounts } from "./core/engine.ts";
 import type { ImageBacklog } from "./core/images.ts";
@@ -79,14 +81,29 @@ export class Scanner {
   /** What scans left to read, by account, in the order they finished. */
   #backlogs = new Map<string, { backlog: ImageBacklog; done: number }>();
   #working: Promise<void> | null = null;
+  /** Whether what scans leave is read in the background. */
+  readonly #readsBackground: boolean;
+  #closed = false;
 
-  /** `toolDir`: where scanners keep data between scans (Grype's database), or null to keep none. */
-  constructor(repo: Repo, vault: TokenVault, log: (msg: string) => void, opts: { toolDir?: string | null } = {}) {
+  /**
+   * `toolDir`: where scanners keep data between scans (Grype's database), or null to keep none. `background`: read what
+   * scans leave once the queue is empty, and scan the account again for it (the app's scanner); off, it is left for the
+   * account's next scan.
+   */
+  constructor(repo: Repo, vault: TokenVault, log: (msg: string) => void, opts: { toolDir?: string | null; background?: boolean } = {}) {
     this.#repo = repo;
     this.#vault = vault;
     this.#log = log;
     this.#toolDir = opts.toolDir ?? null;
+    this.#readsBackground = opts.background ?? false;
     this.tools = new ScannerTools(this.#toolDir, log);
+  }
+
+  /** Reads nothing more in the background and starts no scan for it: the image being read is the last. */
+  close(): void {
+    this.#closed = true;
+    this.#backlogs.clear();
+    this.#show();
   }
 
   #perEntity(accountId: string): boolean {
@@ -172,7 +189,7 @@ export class Scanner {
   /** Starts reading backlogs when nothing else is going on. */
   #resume(): void {
     this.#show();
-    if (this.#working || this.#busy() || !this.#backlogs.size) return;
+    if (this.#closed || this.#working || this.#busy() || !this.#backlogs.size) return;
     this.#working = this.#work().finally(() => {
       this.#working = null;
       // A scan may have come and gone while the last image was being read.
@@ -196,7 +213,7 @@ export class Scanner {
         out = await through(routeFor(this.#repo, this.#vault, account.provider), () =>
           entry.backlog.run({
             // A scan that was asked for goes first; a removed account has nowhere to keep results.
-            stop: () => this.#busy() || !this.#repo.accounts.get(accountId),
+            stop: () => this.#closed || this.#busy() || !this.#repo.accounts.get(accountId),
             onProgress: (done) => {
               entry.done = done;
               this.#show();
@@ -215,7 +232,7 @@ export class Scanner {
       }
       this.#backlogs.delete(accountId);
       this.#show();
-      if (!out.read) continue;
+      if (!out.read || this.#closed) continue;
       // The results are in the account's cache: a scan now pulls nothing, and reports what the images hold.
       this.#log(
         `Read ${out.read} more ${out.read === 1 ? "image" : "images"} of ${displayName(account)} in the background; scanning it again for their findings`,
@@ -288,7 +305,7 @@ export class Scanner {
 
       this.#repo.scans.complete(id, { findings: result.findings, score: score.overall, counts, categories: result.categories, snapshot, calls });
       // What the scan had no time to read waits for the queue to empty; a scan that read everything clears what an earlier one left.
-      if (out.backlog?.total) this.#backlogs.set(account.id, { backlog: out.backlog, done: 0 });
+      if (out.backlog?.total && this.#readsBackground && !this.#closed) this.#backlogs.set(account.id, { backlog: out.backlog, done: 0 });
       else this.#backlogs.delete(account.id);
       this.#show();
       this.#repo.scans.prune(account.id, settings.retentionDays);

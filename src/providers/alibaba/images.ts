@@ -1,7 +1,7 @@
 // Container images on Alibaba Cloud: the images in Container Registry (ACR)
 // Enterprise Edition instances, the workloads that run images (Elastic Container
 // Instance groups and Function Compute functions built from an image), and
-// Trivy's scan of the images that matter.
+// Trivy's scan of every image: every repository of every instance, every tag.
 //
 // The registry login comes from cr:GetAuthorizationToken: a temporary user name
 // and password for one instance, valid for an hour, able to do only what the
@@ -23,8 +23,6 @@ import type { ProgressEvent, Related } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
 import { canonicalRegistry, ecrHost, registryKind, type ImageRef, type ImagesSnapshot, type WorkloadLink } from "../../shared/images.ts";
 
-/** Repositories read one request each for their tags, per registry instance. */
-const MAX_REPOSITORIES = 300;
 const MAX_GROUP_PAGES = 25;
 const list = (v: unknown): Json[] => (Array.isArray(v) ? v : []);
 
@@ -57,14 +55,21 @@ export interface AlibabaContainerGroup {
   containers: { name: string; image: string }[];
 }
 
-async function pages(fetch: (page: number) => Promise<Json>, items: (body: Json) => Json[], size: number, max = 20): Promise<Json[]> {
+/**
+ * Every page of a list, until one comes back short: a registry's repositories and tags are read in full, since every
+ * image is scanned. A page that repeats the one before would be read forever, so it is an error, not the end.
+ */
+async function pages(fetch: (page: number) => Promise<Json>, items: (body: Json) => Json[], size: number): Promise<Json[]> {
   const out: Json[] = [];
-  for (let n = 1; n <= max; n++) {
+  let before = "";
+  for (let n = 1; ; n++) {
     const got = items(await fetch(n));
+    const seen = JSON.stringify(got);
+    if (got.length && seen === before) throw new Error(`Container Registry answered page ${n} with page ${n - 1} again.`);
+    before = seen;
     out.push(...got);
-    if (got.length < size) break;
+    if (got.length < size) return out;
   }
-  return out;
 }
 
 /** Runs a regional read; a region where the product isn't offered or was never opened is empty, not a gap. */
@@ -80,7 +85,7 @@ async function inRegion<T>(client: AlibabaClient, source: "registries" | "contai
   }
 }
 
-/** Every Enterprise Edition registry instance in the regions read, with its tagged images. Null when one couldn't be read. */
+/** Every Enterprise Edition registry instance in the regions read, with every tagged image. Null when one couldn't be read. */
 export async function readRegistries(client: AlibabaClient, regions: string[]): Promise<AlibabaRegistry[] | null> {
   const out: AlibabaRegistry[] = [];
   let complete = true;
@@ -116,9 +121,13 @@ export async function readRegistries(client: AlibabaClient, regions: string[]): 
           100,
         );
         const images: RegistryImage[] = [];
-        for (const r of repos.slice(0, MAX_REPOSITORIES)) {
-          // One entry per tag: tags of the same image are put together.
-          const tags = list((await cr("ListRepoTag", { InstanceId: id, RepoId: String(r.RepoId), PageNo: "1", PageSize: "100" }))?.Images);
+        for (const r of repos) {
+          // One entry per tag, every page of them: tags of the same image are put together.
+          const tags = await pages(
+            (n) => cr("ListRepoTag", { InstanceId: id, RepoId: String(r.RepoId), PageNo: String(n), PageSize: "100" }),
+            (b) => list(b?.Images),
+            100,
+          );
           const byDigest = new Map<string, RegistryImage>();
           for (const t of tags) {
             const raw = String(t?.Digest ?? "");

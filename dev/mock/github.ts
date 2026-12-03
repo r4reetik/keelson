@@ -384,16 +384,88 @@ const PACKAGES = [
   },
   { id: 502, name: "internal-tools", package_type: "container", visibility: "private", version_count: 1, updated_at: iso(40) },
 ];
+/** The web package's untagged versions: the current image's one platform and its build attestation, and an earlier build. */
+export const MOCK_GHCR_DIGEST = {
+  webAmd64: `sha256:${"07".repeat(32)}`,
+  webAttestation: `sha256:${"0b".repeat(32)}`,
+  webOld: MOCK_DIGEST.ghcrWebOld,
+};
+/** ghcr.io's anonymous pull token for the public package: anyone gets one, and it is not the App's. */
+export const MOCK_GHCR_TOKEN = "mock-ghcr-anonymous-pull-token";
+const version = (id: number, name: string, days: number, tags: string[]) => ({
+  id,
+  name,
+  updated_at: iso(days),
+  metadata: { package_type: "container", container: { tags } },
+});
 const PACKAGE_VERSIONS: Record<string, unknown[]> = {
   web: [
-    { id: 9003, name: MOCK_DIGEST.ghcrWeb, updated_at: iso(3), metadata: { package_type: "container", container: { tags: ["latest", "2.0.0"] } } },
-    // One platform's part of the image above: untagged.
-    { id: 9002, name: `sha256:${"07".repeat(32)}`, updated_at: iso(3), metadata: { package_type: "container", container: { tags: [] } } },
+    version(9003, MOCK_DIGEST.ghcrWeb, 3, ["latest", "2.0.0"]),
+    // The image above was pushed as an index: its one platform's part and its build attestation are untagged versions.
+    version(9002, MOCK_GHCR_DIGEST.webAmd64, 3, []),
+    version(9004, MOCK_GHCR_DIGEST.webAttestation, 3, []),
+    // The build before it, untagged when "latest" moved on.
+    version(9001, MOCK_GHCR_DIGEST.webOld, 30, []),
   ],
   "internal-tools": [
-    { id: 9101, name: `sha256:${"08".repeat(32)}`, updated_at: iso(40), metadata: { package_type: "container", container: { tags: ["1.0"] } } },
+    version(9101, `sha256:${"08".repeat(32)}`, 40, ["1.0"]),
+    // A private package's untagged version: GitHub won't let an App read its manifest, so Keelson can't tell what it is.
+    version(9100, `sha256:${"0c".repeat(32)}`, 60, []),
   ],
 };
+
+/**
+ * Switches for tests: `registry` adds this many private packages ("bulk-0"…), the first with this many versions, the
+ * rest with one, each tagged; GitHub answers a hundred a page.
+ */
+export const mockGithub = { registry: null as { packages: number; versions: number } | null };
+const bulkPackages = () =>
+  Array.from({ length: mockGithub.registry?.packages ?? 0 }, (_, n) => ({
+    id: 600 + n,
+    name: `bulk-${n}`,
+    package_type: "container",
+    visibility: "private",
+    updated_at: iso(10),
+  }));
+const bulkVersions = (name: string): unknown[] | null => {
+  const n = /^bulk-(\d+)$/.exec(name);
+  if (!n || !mockGithub.registry) return null;
+  const repo = Number(n[1]);
+  return Array.from({ length: repo === 0 ? mockGithub.registry.versions : 1 }, (_, i) =>
+    version(10_000 + i, `sha256:${repo.toString(16).padStart(8, "0")}${i.toString(16).padStart(56, "0")}`, 10 + (i % 300), [`b${i}`]),
+  );
+};
+
+/** ghcr.io as Keelson reads it: an anonymous pull token for a public package, and its manifests by digest. GET only. */
+function ghcr(url: URL, init?: RequestInit): Response {
+  const json = (body: unknown, status = 200, type = "application/json") => new Response(JSON.stringify(body), { status, headers: { "content-type": type } });
+  const denied = () => json({ errors: [{ code: "DENIED", message: "requested access to the resource is denied" }] }, 401);
+  if ((init?.method || "GET") !== "GET") return json({ errors: [{ code: "UNSUPPORTED" }] }, 405);
+  if (url.pathname === "/token") return url.searchParams.get("scope") === "repository:mock-org/web:pull" ? json({ token: MOCK_GHCR_TOKEN }) : denied();
+  const m = /^\/v2\/mock-org\/web\/manifests\/(sha256:[a-f0-9]{64})$/.exec(url.pathname);
+  if (!m || new Headers(init?.headers).get("authorization") !== `Bearer ${MOCK_GHCR_TOKEN}`) return denied();
+  const single = { schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config: {}, layers: [] };
+  if (m[1] === MOCK_DIGEST.ghcrWeb)
+    return json(
+      {
+        schemaVersion: 2,
+        mediaType: "application/vnd.oci.image.index.v1+json",
+        manifests: [
+          { mediaType: "application/vnd.oci.image.manifest.v1+json", digest: MOCK_GHCR_DIGEST.webAmd64, platform: { architecture: "amd64", os: "linux" } },
+          {
+            mediaType: "application/vnd.oci.image.manifest.v1+json",
+            digest: MOCK_GHCR_DIGEST.webAttestation,
+            platform: { architecture: "unknown", os: "unknown" },
+            annotations: { "vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": MOCK_GHCR_DIGEST.webAmd64 },
+          },
+        ],
+      },
+      200,
+      "application/vnd.oci.image.index.v1+json",
+    );
+  if (Object.values(MOCK_GHCR_DIGEST).includes(m[1])) return json(single, 200, "application/vnd.oci.image.manifest.v1+json");
+  return json({ errors: [{ code: "MANIFEST_UNKNOWN" }] }, 404);
+}
 const blobSha = (text: string) =>
   createHash("sha1")
     .update(`blob ${Buffer.byteLength(text)}\0${text}`)
@@ -439,6 +511,10 @@ export function installMockGithub(o: MockOptions = {}): () => void {
   const granted = o.granted ?? GRANTED;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.hostname === "ghcr.io") {
+      o.onRequest?.(url, init);
+      return ghcr(url, init);
+    }
     if (url.hostname !== "api.github.com") return real(input as string, init);
     o.onRequest?.(url, init);
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -493,10 +569,13 @@ export function installMockGithub(o: MockOptions = {}): () => void {
       );
     if (path === "/orgs/mock-org/actions/runners") return paged(url, RUNNERS, "runners");
     if (path === "/orgs/mock-org/hooks") return paged(url, ORG_HOOKS);
-    if (path === "/orgs/mock-org/packages") return paged(url, url.searchParams.get("package_type") === "container" ? PACKAGES : []);
+    if (path === "/orgs/mock-org/packages") return paged(url, url.searchParams.get("package_type") === "container" ? [...PACKAGES, ...bulkPackages()] : []);
     const versions = /^\/orgs\/mock-org\/packages\/container\/([^/]+)\/versions$/.exec(path);
-    if (versions)
-      return PACKAGE_VERSIONS[decodeURIComponent(versions[1])] ? paged(url, PACKAGE_VERSIONS[decodeURIComponent(versions[1])]) : fail(404, "Not Found");
+    if (versions) {
+      const name = decodeURIComponent(versions[1]);
+      const all = PACKAGE_VERSIONS[name] ?? bulkVersions(name);
+      return all ? paged(url, all) : fail(404, "Not Found");
+    }
     if (path === "/orgs/mock-org/installations") return paged(url, OTHER_APPS, "installations");
     if (path === "/orgs/mock-org/dependabot/alerts") return paged(url, DEPENDABOT);
     if (path === "/orgs/mock-org/code-scanning/alerts") return paged(url, CODE_SCANNING);

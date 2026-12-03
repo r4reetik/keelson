@@ -151,7 +151,8 @@ await scanner.start("manual").done;
 await scanner.start("manual", [MOCK_ACCOUNT]).done;
 seedTriageHistory(repo, MOCK_ACCOUNT);
 // From here on, the first scan of the AWS account shows the background reader: an older build turns out to have been
-// pulled lately, the scan has no time for it, and reading it takes long enough to watch in the top bar.
+// pulled lately, the scan has no time for it or the untagged build before it, and reading it takes long enough to
+// watch in the top bar.
 mockAws.oldBuildPulled = true;
 trivyLimits.totalSeconds = -1;
 mockTrivy.beforeImage = (ref) => (ref.includes(MOCK_DIGEST.webOld) ? new Promise((done) => setTimeout(done, 25_000)) : undefined);

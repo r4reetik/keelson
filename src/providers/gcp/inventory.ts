@@ -1055,14 +1055,19 @@ async function readRegistries(c: GcpClient, inv: GcpInventory): Promise<GcpRegis
     await Promise.all(locations.map((l) => c.pages(`${base}/${l.locationId}/repositories?pageSize=1000`, "repositories").catch(gap(c, "registries", []))))
   ).flat();
   const images: GcpRegistryImage[] = [];
+  // Every repository and every image in it, since every image is scanned: a list that fails is a gap, not an empty registry.
   const out = await Promise.all(
-    repos.slice(0, MAX_ITEMS).map(async (r) => {
+    repos.map(async (r) => {
       const policy = await c.get(`https://artifactregistry.googleapis.com/v1/${r.name}:getIamPolicy`).catch(() => null);
       const location = regionOf(r.name);
       if (r.format === "DOCKER") {
         const list = await c
-          .pages(`https://artifactregistry.googleapis.com/v1/${r.name}/dockerImages?pageSize=1000&orderBy=update_time desc`, "dockerImages", 2000)
-          .catch(() => []);
+          .pages(
+            `https://artifactregistry.googleapis.com/v1/${r.name}/dockerImages?pageSize=1000&orderBy=update_time desc`,
+            "dockerImages",
+            Number.POSITIVE_INFINITY,
+          )
+          .catch(gap(c, "registries", [] as Json[]));
         for (const img of list) {
           const uri = String(img.uri ?? "");
           const at = uri.lastIndexOf("@");

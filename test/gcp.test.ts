@@ -6,7 +6,7 @@
 
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { installMockGcp, MOCK_GCP_ACCOUNT, MOCK_GCP_SECRETS, MOCK_GCP_TOKEN, type MockGcpOptions } from "../dev/mock/gcp.ts";
+import { installMockGcp, MOCK_GCP_ACCOUNT, MOCK_GCP_SECRETS, MOCK_GCP_TOKEN, type MockGcpOptions, mockGcpBulkDigest } from "../dev/mock/gcp.ts";
 import { gcp } from "../src/providers/gcp/index.ts";
 import { GcpClient, READ_POSTS } from "../src/providers/gcp/client.ts";
 import { parseServiceAccountKey, TOKEN_URL } from "../src/core/google-auth.ts";
@@ -125,6 +125,29 @@ test("the mock organization's problems are found, across IAM, network, storage, 
     [...f].some((x) => x.startsWith("GCM-")),
     "the checkout image's vulnerabilities are findings",
   );
+});
+
+test("every Artifact Registry repository and every image in it is listed, untagged ones included", async () => {
+  mock({ registry: { repositories: 305, images: 2_050 }, trivy: { missing: true } });
+  const out = await scan();
+  assert.equal(out.coverage.find((c) => c.key === "registries")?.ok, true);
+  const images = out.snapshot.images!.images;
+  const first = images.filter((i) => i.repository.endsWith("/bulk-0/app"));
+  assert.equal(first.length, 2_050, "past the 2,000 a repository was cut at, three pages of a thousand");
+  assert.equal(first.filter((i) => !i.tags.length).length, 1_025, "untagged images too");
+  assert.ok(first.some((i) => i.digest === mockGcpBulkDigest(0, 2_049)));
+  assert.ok(
+    images.some((i) => i.repository.endsWith("/bulk-304/app")),
+    "past the 300 repositories that were read",
+  );
+  assert.equal(images.length, 1 + 2_050 + 304);
+  assert.ok(requests.some((r) => /bulk-0\/dockerImages\?.*pageToken=2000/.test(r.url)));
+});
+
+test("an Artifact Registry image list that can't be read is a gap, not an empty registry", async () => {
+  mock({ deny: [/\/repositories\/images\/dockerImages$/], trivy: { missing: true } });
+  const out = await scan();
+  assert.equal(out.coverage.find((c) => c.key === "registries")?.ok, false);
 });
 
 test("an API the project hasn't enabled reads as empty, not as a gap", async () => {

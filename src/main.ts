@@ -84,7 +84,7 @@ export async function start(o: StartOptions): Promise<Running> {
 
   // Outside a scan (update checks, alerts, vulnerability catalogs) requests take the Networks page's default route.
   net.defaultRoute = () => routeFor(repo, vault, null);
-  const scanner = new Scanner(repo, vault, log.info, { toolDir: o.dataDir ? join(o.dataDir, "tools") : null });
+  const scanner = new Scanner(repo, vault, log.info, { toolDir: o.dataDir ? join(o.dataDir, "tools") : null, background: true });
   const auth = new Auth(
     {
       insecureNoAuth: o.insecureNoAuth,

@@ -14,11 +14,14 @@ import {
   MOCK_GITLAB_SOURCE_FILE,
   MOCK_GITLAB_TOKEN,
   type MockGitlabOptions,
+  mockGitlabBulkDigest,
 } from "../dev/mock/gitlab.ts";
 import { seedGitlab } from "../dev/mock/accounts.ts";
 import { makeApp } from "./helpers/app.ts";
 import { net } from "../src/core/net.ts";
 import { accountIdOf, GitlabClient, instanceAddress, parseCredential } from "../src/providers/gitlab/client.ts";
+import { readRegistry } from "../src/providers/gitlab/images.ts";
+import type { GitlabProject } from "../src/providers/gitlab/types.ts";
 import { gitlab } from "../src/providers/gitlab/index.ts";
 import { ACCOUNT_ID_PATTERN, PROVIDER_INFO, providerForId, zoneWord } from "../src/shared/providers.ts";
 import { registryKind, REGISTRY_PROVIDER } from "../src/shared/images.ts";
@@ -194,6 +197,26 @@ describe("a scan", () => {
       ],
     );
     assert.match(JSON.stringify(images[0]), /never hands to a scanner/);
+  });
+
+  test("every tag of every registry repository is listed, a page at a time, however many projects have one", async () => {
+    const asked: string[] = [];
+    mock({ registry: { tags: 130, projects: 405 }, onRequest: (url) => asked.push(url.pathname + url.search) });
+    const projects = [
+      { id: 1, fullPath: "mock-labs/web", visibility: "public", archived: false, registry: true },
+      ...Array.from({ length: 405 }, (_, i) => ({ id: 5000 + i, fullPath: `mock-labs/bulk-${i}`, visibility: "private", archived: false, registry: true })),
+    ] as unknown as GitlabProject[];
+    const listed = await readRegistry(new GitlabClient(MOCK_GITLAB_TOKEN), projects);
+    assert.ok(listed);
+    assert.equal(listed.repositories, 406, "every project's repository");
+    const web = listed.images.filter((i) => i.repository === "mock-labs/web");
+    assert.equal(web.length, 131, "web's own image and 130 more tags, past a page of 100");
+    assert.deepEqual(web.find((i) => i.digest === mockGitlabBulkDigest(129))?.tags, ["b129"]);
+    assert.equal(listed.images.length, 131 + 405);
+    assert.ok(
+      asked.some((a) => /\/registry\/repositories\/11\/tags\?.*page=2/.test(a)),
+      "the tag list's second page was asked for",
+    );
   });
 
   test("dependencies come from manifest, lock and CI files only, and nothing secret is kept", async () => {

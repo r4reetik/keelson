@@ -171,14 +171,20 @@ export class GitlabClient {
     );
   }
 
-  /** GitLab pages with ?page and ?per_page, and names the next page in X-Next-Page (empty on the last). */
+  /**
+   * GitLab pages with ?page and ?per_page, and names the next page in X-Next-Page (empty on the last). Up to 500 pages,
+   * or every page when `max` is unbounded (a registry's repositories and tags, since every image is scanned).
+   */
   async #pages(path: string, max: number): Promise<{ items: Json[] }> {
     const items: Json[] = [];
+    const every = max === Number.POSITIVE_INFINITY;
     let page = "1";
-    for (let n = 0; page && items.length < max && n < 500; n++) {
+    for (let n = 0; page && items.length < max && (every || n < 500); n++) {
       const { body, next } = await this.send(`${path}${path.includes("?") ? "&" : "?"}per_page=${PAGE}&page=${page}`);
       const got: Json[] = Array.isArray(body) ? body : [];
       items.push(...got);
+      // Unbounded, a next page that isn't further on would be read forever: the list is unread rather than cut short.
+      if (every && got.length && next && !(Number(next) > Number(page))) throw new Error(`GitLab named page ${next} after page ${page}.`);
       page = got.length ? next : "";
     }
     return { items: items.slice(0, max) };

@@ -139,11 +139,16 @@ export class GcpClient {
     }
   }
 
-  /** Follows nextPageToken (or Knative's metadata.continue) until the list ends. Throws GcpError. */
+  /**
+   * Follows nextPageToken (or Knative's metadata.continue) until the list ends, or up to MAX_PAGES pages, or every page
+   * when `max` is unbounded (a registry's images, since every image is scanned). Throws GcpError.
+   */
   async pages(url: string, items: string | ((body: Json) => Json[]), max = 20_000): Promise<Json[]> {
     const out: Json[] = [];
+    const every = max === Number.POSITIVE_INFINITY;
+    const seen = new Set<string>();
     let token = "";
-    for (let page = 0; page < MAX_PAGES && out.length < max; page++) {
+    for (let page = 0; (every || page < MAX_PAGES) && out.length < max; page++) {
       const knative = url.includes("serving.knative.dev");
       const next = token ? `${url}${url.includes("?") ? "&" : "?"}${knative ? "continue" : "pageToken"}=${encodeURIComponent(token)}` : url;
       const body = await this.get(next);
@@ -151,6 +156,9 @@ export class GcpClient {
       if (Array.isArray(got)) out.push(...got);
       token = String((knative ? body?.metadata?.continue : body?.nextPageToken) ?? "");
       if (!token) break;
+      // Unbounded, a page token given twice would be read forever: the list is unread rather than cut short.
+      if (every && seen.has(token)) throw new GcpError(0, "Google gave the same page token twice.");
+      seen.add(token);
     }
     return out.slice(0, max);
   }

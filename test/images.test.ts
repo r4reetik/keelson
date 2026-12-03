@@ -10,11 +10,18 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installMockAlibaba, MOCK_ALIBABA_ACCOUNT, MOCK_ALIBABA_POD_SECRET, MOCK_ALIBABA_REGISTRY_PASSWORD, MOCK_ALIBABA_TOKEN } from "../dev/mock/alibaba.ts";
+import {
+  installMockAlibaba,
+  MOCK_ALIBABA_ACCOUNT,
+  MOCK_ALIBABA_POD_SECRET,
+  MOCK_ALIBABA_REGISTRY_PASSWORD,
+  MOCK_ALIBABA_TOKEN,
+  mockAlibaba,
+} from "../dev/mock/alibaba.ts";
 import { installMockAws, MOCK_AWS_ACCOUNT, MOCK_AWS_REGISTRY_PASSWORD, MOCK_AWS_TOKEN, mockAws } from "../dev/mock/aws.ts";
 import { mockKube } from "../dev/mock/kubernetes.ts";
 import { installMockCloudflare } from "../dev/mock/cloudflare.ts";
-import { installMockGithub, MOCK_GITHUB_ACCOUNT } from "../dev/mock/github.ts";
+import { installMockGithub, MOCK_GHCR_DIGEST, MOCK_GHCR_TOKEN, MOCK_GITHUB_ACCOUNT, mockGithub } from "../dev/mock/github.ts";
 import { seedAccount, seedAlibaba, seedAws, seedGithub } from "../dev/mock/accounts.ts";
 import {
   MOCK_DIGEST,
@@ -193,7 +200,7 @@ test("Trivy's failures are told apart by the registry's own answer", () => {
   assert.throws(() => parseReport("1 image scanned\n"), /wasn't the image report/, "anything but a report is the tool's failure, never an empty result");
 });
 
-test("a scan picks the images that run, the ones pulled lately and the newest of each repository, most exposed first", () => {
+test("a scan picks every image a registry lists, none left out: what runs, what was pulled lately and each repository's newest first", () => {
   const now = Date.parse("2026-06-01T00:00:00Z");
   const image = (repository: string, tag: string, n: number, extra: Partial<RegistryImage> = {}): RegistryImage => ({
     registry: ECR,
@@ -246,13 +253,23 @@ test("a scan picks the images that run, the ones pulled lately and the newest of
     "x:1 runs in a workload",
     "batch:5 pulled lately+newest in its repository",
     "web:1.1 newest in its repository",
+    "batch:untagged kept in its registry",
+    "web:0.9 kept in its registry",
   ]);
-  assert.ok(!picked.some((p) => p.startsWith("web:0.9")), "an old tag nothing runs or pulls isn't scanned");
+  assert.deepEqual(
+    targets.filter((t) => !readInScan(t)).map((t) => `${t.repository}:${t.tags[0] ?? "untagged"}`),
+    ["batch:untagged", "web:0.9"],
+  );
+  assert.deepEqual(
+    targets.filter((t) => t.background).map((t) => `${t.repository}:${t.tags[0] ?? "untagged"}`),
+    ["batch:untagged", "web:0.9"],
+    "an old tag and an untagged build nothing runs or pulls are scanned too, only in the background, so they never slow a scan",
+  );
   assert.equal(targets.find((t) => t.repository === "library/redis")!.login, null, "a public image is pulled without a login");
   assert.match(targets.find((t) => t.repository === "x")!.unreadable ?? "", /private registry that no connected account holds/);
 });
 
-test("a repository deployed every day keeps its newest few pulled images, and a scan starts with what it never scanned", () => {
+test("a repository deployed every day has every build scanned, and a scan starts with what it never scanned", () => {
   const now = Date.parse("2026-06-01T00:00:00Z");
   const day = (n: number) => new Date(now - n * 86_400_000).toISOString();
   const image = (repository: string, tag: string, n: number, pulled: boolean): RegistryImage => ({
@@ -290,12 +307,17 @@ test("a repository deployed every day keeps its newest few pulled images, and a 
   });
   assert.deepEqual(
     targets.map((t) => `${t.repository}:${t.tags[0]}`),
-    ["api:b9", "api:b1", "tools:1", "api:b2", "api:b3"],
-    "what runs and each repository's newest, which a scan reads itself, then the other two of the newest three pulled lately",
+    ["api:b9", "api:b1", "tools:1", "api:b2", "api:b3", "api:b4", "api:b5", "api:b6", "api:b7", "api:b8"],
+    "what runs and each repository's newest, which a scan reads itself, then every other build, the newest first",
   );
   assert.deepEqual(
     targets.filter(readInScan).map((t) => t.tags[0]),
     ["b9", "b1", "1"],
+  );
+  assert.deepEqual(
+    targets.filter((t) => t.background).map((t) => t.tags[0]),
+    ["b4", "b5", "b6", "b7", "b8"],
+    "of the builds pulled lately, the newest three are the scan's as time allows; the older ones only the background's",
   );
 
   const at = (tag: string) => targets.find((t) => t.tags[0] === tag)!;
@@ -303,12 +325,12 @@ test("a repository deployed every day keeps its newest few pulled images, and a 
   const previous = { images: [seen("b9", day(1)), seen("b2", day(1)), seen("1", day(3))] } as unknown as ImagesSnapshot;
   assert.deepEqual(
     inScanOrder(targets, previous).map((t) => t.tags[0]),
-    ["b1", "b9", "1", "b3", "b2"],
+    ["b1", "b9", "1", "b3", "b4", "b5", "b6", "b7", "b8", "b2"],
     "what a scan reads itself first, the never scanned before the scanned; then the rest, never scanned and then from the stalest",
   );
   assert.deepEqual(
     inScanOrder(targets, null).map((t) => t.tags[0]),
-    ["b9", "b1", "1", "b2", "b3"],
+    ["b9", "b1", "1", "b2", "b3", "b4", "b5", "b6", "b7", "b8"],
     "a first scan reads what runs, then each repository's newest, then the older builds",
   );
   // Among images that run, a new one comes before one to refresh.
@@ -968,16 +990,16 @@ describe("image scans against the mocked platforms", () => {
       mockKube.workloads = true;
     };
   };
-  /** The mock entity: Cloudflare DNS, an AWS account, an Alibaba Cloud account and a GitHub organization. */
-  const entity = async (only?: "aws") => {
-    const t = makeApp();
+  /** The mock entity: Cloudflare DNS, an AWS account, an Alibaba Cloud account and a GitHub organization, or one of them. */
+  const entity = async (only?: "aws" | "alibaba" | "github") => {
+    const t = makeApp({ background: true });
     if (!only) seedAccount(t.repo, t.vault, { entity: "Mock Group" });
-    seedAws(t.repo, t.vault, { entity: "Mock Group" });
-    if (!only) {
-      seedAlibaba(t.repo, t.vault, { entity: "Mock Group" });
-      seedGithub(t.repo, t.vault, { entity: "Mock Group" });
-    }
+    if (!only || only === "aws") seedAws(t.repo, t.vault, { entity: "Mock Group" });
+    if (!only || only === "alibaba") seedAlibaba(t.repo, t.vault, { entity: "Mock Group" });
+    if (!only || only === "github") seedGithub(t.repo, t.vault, { entity: "Mock Group" });
     await t.scanner.start("test").done;
+    // Old builds are read in the background once the scan is over, and the account is then scanned again for them.
+    await t.scanner.idle();
     return t;
   };
   /** Every image, or workload, of a view: the lists are served a page at a time. */
@@ -990,14 +1012,27 @@ describe("image scans against the mocked platforms", () => {
   before(() => install());
   after(() => restore());
 
-  test("an AWS scan scans the images that matter with a registry login, never the access key, and stores no secret", async () => {
+  test("an AWS scan scans every image ECR holds with a registry login, never the access key, and stores no secret", async () => {
     pulls.length = 0;
     const t = await entity("aws");
     try {
+      // The scan pulls what is in use and each repository's newest; the background pulls the rest once it is over.
+      const short = (list: typeof pulls) => list.map((p) => p.ref.replace(ECR, "ecr")).sort();
       assert.deepEqual(
-        pulls.map((p) => p.ref.replace(ECR, "ecr")).sort(),
+        short(pulls.slice(0, 4)),
         [`docker.io/mock/log-shipper:2.1`, `ecr/api@${MOCK_DIGEST.api}`, `ecr/tools@${MOCK_DIGEST.tools}`, `ecr/web@${MOCK_DIGEST.web}`],
-        "the running images by digest, the newest of a repository nothing runs, and the sidecar from Docker Hub; not the old tag or the untagged leftover",
+        "the scan: what runs and each repository's newest, and the sidecar from Docker Hub",
+      );
+      assert.deepEqual(
+        short(pulls.slice(4)),
+        [`ecr/web@${MOCK_DIGEST.webLeftover}`, `ecr/web@${MOCK_DIGEST.webOld}`],
+        "the background: every other image ECR holds by its digest, the old tag and the untagged leftover nobody pulls",
+      );
+      const scans = (await t.json("/api/scans?scope=all")).scans as { trigger: string }[];
+      assert.deepEqual(
+        scans.map((s) => s.trigger),
+        ["images", "test"],
+        "then the account is scanned again for what they hold",
       );
       // The web image was pushed as an index with one arm64 image and a build attestation: the index is scanned once, for
       // the platform it has, and its parts aren't images of their own.
@@ -1017,9 +1052,9 @@ describe("image scans against the mocked platforms", () => {
       const stored = JSON.stringify({ snap: scan.snap, cached, findings: t.repo.findings.forScan(scan.id, t.repo.settings.get().slaDays) });
       for (const secret of [MOCK_IMAGE_ENV_SECRET, MOCK_IMAGE_FILE_SECRET, MOCK_IMAGE_BUILD_SECRET, MOCK_IMAGE_LABEL, MOCK_AWS_REGISTRY_PASSWORD])
         assert.ok(!stored.includes(secret), `never stored: ${secret}`);
-      assert.equal(cached.length, 4);
+      assert.equal(cached.length, 6);
       const index = t.repo.cache.get<{ keys: string[]; has: number[]; hits: number[] }>(MOCK_AWS_ACCOUNT, INDEX_KEY)!;
-      assert.equal(index.keys.length, 4, "what is in which image is kept in one compact index for the lists across images");
+      assert.equal(index.keys.length, 6, "what is in which image is kept in one compact index for the lists across images");
       assert.ok(index.has.length % 3 === 0 && index.hits.length % 5 === 0 && index.hits.length > 0);
 
       const web = (await findings(t)).filter((f) => f.resource === "web");
@@ -1069,13 +1104,13 @@ describe("image scans against the mocked platforms", () => {
       return held;
     };
     pulls.length = 0;
-    const t = makeApp();
+    const t = makeApp({ background: true });
     try {
       seedAws(t.repo, t.vault, { entity: "Mock Group" });
       const other = seedAccount(t.repo, t.vault, { entity: "Other Ltd" });
       await t.scanner.start("test", [MOCK_AWS_ACCOUNT]).done;
       const first = t.repo.scans.latest(MOCK_AWS_ACCOUNT)!;
-      assert.equal(first.snap.images!.waiting, 1);
+      assert.equal(first.snap.images!.waiting, 2, "the build pulled lately and the untagged leftover");
       const old = (await imagesOf(t)).find((i) => i.digest === MOCK_DIGEST.webOld)!;
       assert.deepEqual([old.use, old.summary], ["pulled", null], "listed, and not read yet");
 
@@ -1083,14 +1118,14 @@ describe("image scans against the mocked platforms", () => {
       await reading;
       const status = await t.json("/api/scan/status?scope=all");
       assert.equal(status.running, false);
-      assert.deepEqual(status.background, { accountId: MOCK_AWS_ACCOUNT, done: 0, total: 1, queued: 0, inScope: true });
+      assert.deepEqual(status.background, { accountId: MOCK_AWS_ACCOUNT, done: 0, total: 2, queued: 0, inScope: true });
       assert.equal((await t.json(`/api/scan/status?scope=a:${other.id}`)).background.inScope, false, "another view isn't told its images are being read");
       const outsider = t.limitedAs("viewer", [other.entityId]);
       assert.equal((await outsider.json("/api/scan/status?scope=all")).background, null, "someone who can't see the account isn't told of it at all");
 
       // A scan that is asked for doesn't wait for the background, which goes on when the queue is empty again.
       await t.scanner.start("manual", [other.id]).done;
-      assert.equal((await t.json("/api/scan/status?scope=all")).background.total, 1);
+      assert.equal((await t.json("/api/scan/status?scope=all")).background.total, 2);
 
       release();
       await t.scanner.idle();
@@ -1102,8 +1137,10 @@ describe("image scans against the mocked platforms", () => {
       );
       const second = t.repo.scans.latest(MOCK_AWS_ACCOUNT)!;
       assert.deepEqual([second.snap.images!.waiting, second.snap.images!.pulled], [0, 0], "which pulled nothing");
-      assert.equal(pulls.filter((p) => p.ref.includes(MOCK_DIGEST.webOld)).length, 1, "the image was pulled once, by the background");
-      assert.ok((await imagesOf(t)).find((i) => i.digest === MOCK_DIGEST.webOld)!.summary);
+      for (const digest of [MOCK_DIGEST.webOld, MOCK_DIGEST.webLeftover]) {
+        assert.equal(pulls.filter((p) => p.ref.includes(digest)).length, 1, "each image was pulled once, by the background");
+        assert.ok((await imagesOf(t)).find((i) => i.digest === digest)!.summary);
+      }
       assert.equal((await t.json("/api/scan/status?scope=all")).background, null);
       assert.equal(t.scanner.background, null);
     } finally {
@@ -1113,6 +1150,55 @@ describe("image scans against the mocked platforms", () => {
       mockAws.oldBuildPulled = false;
       trivyLimits.totalSeconds = limit;
       t.cleanup();
+    }
+  });
+
+  test("only the app's scanner reads in the background; one made for a single job leaves the images for the next scan, and a closed one stops", async () => {
+    pulls.length = 0;
+    const old = (p: { ref: string }) => p.ref.includes(MOCK_DIGEST.webOld) || p.ref.includes(MOCK_DIGEST.webLeftover);
+    const t = makeApp();
+    try {
+      seedAws(t.repo, t.vault, { entity: "Mock Group" });
+      await t.scanner.start("test").done;
+      await t.scanner.idle();
+      assert.equal(t.repo.scans.latest(MOCK_AWS_ACCOUNT)!.snap.images!.waiting, 2, "the scan says what waits");
+      assert.ok(!pulls.some(old), "and nothing reads it");
+      assert.equal(t.scanner.background, null);
+    } finally {
+      t.cleanup();
+    }
+
+    let release = () => {};
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    let reached = () => {};
+    const reading = new Promise<void>((done) => {
+      reached = done;
+    });
+    mockTrivy.beforeImage = (ref) => {
+      if (!old({ ref })) return;
+      reached();
+      return held;
+    };
+    const u = makeApp({ background: true });
+    try {
+      seedAws(u.repo, u.vault, { entity: "Mock Group" });
+      await u.scanner.start("test").done;
+      await reading;
+      u.scanner.close();
+      release();
+      await u.scanner.idle();
+      assert.equal(pulls.filter(old).length, 1, "the image being read when it closed was the last");
+      assert.deepEqual(
+        ((await u.json("/api/scans?scope=all")).scans as { trigger: string }[]).map((s) => s.trigger),
+        ["test"],
+        "and no scan followed",
+      );
+    } finally {
+      release();
+      mockTrivy.beforeImage = null;
+      u.cleanup();
     }
   });
 
@@ -1126,7 +1212,7 @@ describe("image scans against the mocked platforms", () => {
       assert.equal(gap.ok, false);
       assert.match(gap.message ?? "", /Trivy isn't installed/);
       assert.deepEqual(gap.skippedChecks, ["AIM-001", "AIM-002", "AIM-003", "AIM-004"]);
-      assert.equal(snap.images!.images.length, 4, "the images are still listed");
+      assert.equal(snap.images!.images.length, 6, "the images are still listed");
       assert.ok(snap.images!.images.every((i) => !i.summary));
       assert.equal(snap.checks!["AIM-002"], undefined, "nothing was judged");
     } finally {
@@ -1148,6 +1234,99 @@ describe("image scans against the mocked platforms", () => {
       t.cleanup();
       restore();
       install();
+    }
+  });
+
+  test("every image ECR holds is picked, however many: past 200 repositories in a region, past five pages, untagged and never pulled", async () => {
+    restore();
+    // Without Trivy nothing is pulled, so what was picked shows in the listing alone.
+    install({ missing: true });
+    mockAws.registry = { repositories: 205, images: 5_001 };
+    const t = await entity("aws");
+    try {
+      const images = t.repo.scans.latest(MOCK_AWS_ACCOUNT)!.snap.images!.images.filter((i) => i.own);
+      const bulk = images.filter((i) => i.repository === "bulk-0");
+      assert.equal(bulk.length, 5_001, "every page of a repository's images");
+      assert.equal(bulk.filter((i) => !i.tags.length).length, 2_500, "untagged ones nobody pulls included");
+      assert.equal(new Set(bulk.map((i) => i.digest)).size, 5_001);
+      assert.equal(new Set(images.map((i) => i.repository)).size, 3 + 205, "every repository, past 200 in a region");
+      assert.equal(images.length, 3 + 1 + 1 + 5_001 + 204, "the web index, its old tag and leftover, api, tools and every bulk image");
+    } finally {
+      mockAws.registry = null;
+      t.cleanup();
+      restore();
+      install();
+    }
+  });
+
+  test("every image Container Registry and GitHub list is picked: past 300 repositories and packages, past a page of tags and versions", async () => {
+    restore();
+    install({ missing: true });
+    mockAlibaba.registry = { repositories: 305, tags: 130 };
+    mockGithub.registry = { packages: 305, versions: 130 };
+    const t = await entity("alibaba");
+    try {
+      const acr = t.repo.scans.latest(MOCK_ALIBABA_ACCOUNT)!.snap.images!.images.filter((i) => i.own);
+      assert.equal(acr.filter((i) => i.repository === "shop/bulk-0").length, 130, "every tag, past a page of 100");
+      assert.equal(new Set(acr.map((i) => i.repository)).size, 1 + 305, "every repository, past 300 an instance");
+    } finally {
+      t.cleanup();
+    }
+    const g = await entity("github");
+    try {
+      const packages = g.repo.scans.latest(MOCK_GITHUB_ACCOUNT)!.snap.images!.images.filter((i) => i.own);
+      assert.equal(packages.filter((i) => i.repository === "mock-org/bulk-0").length, 130, "every version, past a page of 100");
+      assert.equal(new Set(packages.map((i) => i.repository)).size, 2 + 305, "every package, past 300");
+    } finally {
+      mockAlibaba.registry = null;
+      mockGithub.registry = null;
+      g.cleanup();
+      restore();
+      install();
+    }
+  });
+
+  test("a public package's untagged versions are read on ghcr.io: an index's parts fold into it, an old build is scanned, and the App's token never goes there", async () => {
+    const asked: { path: string; method: string; auth: string }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (url.hostname === "ghcr.io")
+        asked.push({ path: url.pathname + url.search, method: init?.method ?? "GET", auth: new Headers(init?.headers).get("authorization") ?? "" });
+      return real(input, init);
+    }) as typeof fetch;
+    pulls.length = 0;
+    const t = await entity("github");
+    try {
+      const images = t.repo.scans.latest(MOCK_GITHUB_ACCOUNT)!.snap.images!.images.filter((i) => i.own);
+      const web = images.filter((i) => i.repository === "mock-org/web");
+      assert.deepEqual(
+        web.map((i) => i.digest).sort(),
+        [MOCK_DIGEST.ghcrWeb, MOCK_GHCR_DIGEST.webOld].sort(),
+        "the build and an older one: the build's amd64 image and its attestation are parts of it",
+      );
+      assert.deepEqual(web.find((i) => i.digest === MOCK_DIGEST.ghcrWeb)!.platforms, ["linux/amd64"]);
+      assert.ok(
+        !images.some((i) => i.repository === "mock-org/internal-tools" && !i.tags.length),
+        "a private package's untagged versions aren't listed: GitHub won't let them be read or pulled",
+      );
+      assert.ok(
+        pulls.some((p) => p.ref.endsWith(MOCK_GHCR_DIGEST.webOld)),
+        "the old build is scanned",
+      );
+      assert.ok(!pulls.some((p) => p.ref.endsWith(MOCK_GHCR_DIGEST.webAmd64) || p.ref.endsWith(MOCK_GHCR_DIGEST.webAttestation)));
+      assert.ok(asked.length && asked.every((a) => a.method === "GET"), "ghcr.io is only read");
+      assert.ok(
+        asked.every((a) => a.auth === "" || a.auth === `Bearer ${MOCK_GHCR_TOKEN}`),
+        "only ghcr.io's own anonymous pull token, never the App's",
+      );
+      const manifests = () => asked.filter((a) => a.path.includes("/manifests/")).length;
+      const read = manifests();
+      await t.scanner.start("again", [MOCK_GITHUB_ACCOUNT]).done;
+      assert.equal(manifests(), read, "a manifest is read once: an image named by its digest never changes");
+    } finally {
+      globalThis.fetch = real;
+      t.cleanup();
     }
   });
 
@@ -1238,10 +1417,12 @@ describe("image scans against the mocked platforms", () => {
         "an image carries its findings",
       );
 
-      assert.equal(page.summary!.images, 7);
-      assert.equal(page.summary!.scanned, 6);
-      assert.deepEqual(page.summary!.uses, { internet: 3, running: 2, pulled: 0, stored: 2 });
-      assert.equal(page.summary!.exploited, 3);
+      // ECR's old tag and untagged leftover, and the old build GitHub keeps untagged, are stored, scanned and counted
+      // like any other image.
+      assert.equal(page.summary!.images, 10);
+      assert.equal(page.summary!.scanned, 9);
+      assert.deepEqual(page.summary!.uses, { internet: 3, running: 2, pulled: 0, stored: 5 });
+      assert.equal(page.summary!.exploited, 5);
       assert.equal(page.summary!.exploitedInternet, 2);
       assert.equal(running.length, 4);
       assert.ok(
@@ -1267,11 +1448,11 @@ describe("image scans against the mocked platforms", () => {
       const exploited = await t.json("/api/images/vulnerabilities?scope=all&status=exploited");
       assert.deepEqual(
         (exploited.rows as ImageVulnRow[]).map((v) => `${v.id} ${v.use} ${v.imageCount} ${v.images[0].use}`),
-        [`${MOCK_KEV} internet 3 internet`],
-        "the most exposed image it is in comes first",
+        [`${MOCK_KEV} internet 5 internet`],
+        "the most exposed image it is in comes first, and the two old web builds ECR still holds count too",
       );
       const inUse = await t.json("/api/images/vulnerabilities?scope=all&status=exploited&use=running");
-      assert.equal(inUse.rows[0].imageCount, 2, "the stored image is left out");
+      assert.equal(inUse.rows[0].imageCount, 2, "the stored images are left out");
       assert.equal((await t.json("/api/images/vulnerabilities?scope=all&layer=app&severity=critical")).total, 2);
       assert.deepEqual(
         ((await t.json("/api/images/vulnerabilities?scope=all&from=base&severity=critical")).rows as ImageVulnRow[]).map((v) => `${v.id} ${v.base}`),
@@ -1350,20 +1531,20 @@ describe("image scans against the mocked platforms", () => {
       const components = (q: string) => t.json(`/api/images/components?scope=all&${q}`) as Promise<ImageList<ComponentRow>>;
       assert.deepEqual(
         (await components("q=mock-router")).rows.map((c) => `${c.kind} ${c.name}@${c.version} ${c.imageCount} ${c.worst} → ${c.fixedIn}`),
-        ["app-package mock-router@1.4.0 2 high → 1.4.2"],
+        ["app-package mock-router@1.4.0 3 high → 1.4.2"],
       );
       assert.deepEqual(
         (await components("kind=runtime")).rows.map((c) => `${c.name} ${c.version} eol=${c.eol} latest=${c.fixedIn} in ${c.imageCount}`),
-        ["Node.js 18.20.8 eol=true latest=null in 1", "Node.js 22.11.0 eol=false latest=22.12.1 in 1"],
+        ["Node.js 18.20.8 eol=true latest=null in 1", "Node.js 22.11.0 eol=false latest=22.12.1 in 2"],
         "the runtime an official image is built around is in no package list: its release line's support says what a scanner can't",
       );
       assert.deepEqual((await components("kind=os&eol=yes")).rows.map((c) => `${c.name} ${c.version} in ${c.imageCount}`).sort(), [
         "alpine 3.16.2 in 1",
-        "debian 10.13 in 1",
+        "debian 10.13 in 3",
         "ubuntu 18.04 in 1",
       ]);
       const openssl = (await components("q=mock-openssl&kind=os-package")).rows;
-      assert.deepEqual(openssl.map((c) => `${c.type} ${c.imageCount} ${c.kev}`).sort(), ["alpine 1 true", "debian 1 true", "ubuntu 1 true"]);
+      assert.deepEqual(openssl.map((c) => `${c.type} ${c.imageCount} ${c.kev}`).sort(), ["alpine 1 true", "debian 3 true", "ubuntu 1 true"]);
       assert.equal(openssl.find((c) => c.type === "debian")!.base, true, "it came with the base image");
       const router = (await components("q=mock-router")).rows[0];
       assert.deepEqual(
@@ -1380,11 +1561,11 @@ describe("image scans against the mocked platforms", () => {
 
       // Lists are served a page at a time, and a row names only the first few images: a selection asks for them in full.
       assert.equal((await t.json("/api/images/list?scope=all&limit=3")).rows.length, 3);
-      assert.equal((await t.json("/api/images/list?scope=all&limit=3")).total, 7);
+      assert.equal((await t.json("/api/images/list?scope=all&limit=3")).total, 10);
       assert.deepEqual((await imagesOf(t, "all", "&has=exploited&use=internet")).map((i) => i.repository).sort(), ["shop/storefront", "web"]);
       assert.deepEqual(
         (await imagesOf(t, "all", "&q=node.js")).map((i) => `${i.provider} ${i.repository}`).sort(),
-        ["aws web", "github mock-org/web"],
+        ["aws web", "github mock-org/web", "github mock-org/web"],
         "found by what they are built on",
       );
       assert.deepEqual(
@@ -1392,7 +1573,7 @@ describe("image scans against the mocked platforms", () => {
         [web.id],
       );
       const picked = await t.json(`/api/images/vulnerabilities?scope=all&full=1&key=${MOCK_KEV}&key=CVE-2026-90003`);
-      assert.deepEqual((picked.rows as ImageVulnRow[]).map((v) => `${v.id} ${v.images.length}`).sort(), ["CVE-2026-90003 2", `${MOCK_KEV} 3`]);
+      assert.deepEqual((picked.rows as ImageVulnRow[]).map((v) => `${v.id} ${v.images.length}`).sort(), ["CVE-2026-90003 3", `${MOCK_KEV} 5`]);
       assert.equal((await t.call(`/api/images/list?scope=all&${Array.from({ length: 201 }, (_, i) => `key=${i}`).join("&")}`)).status, 400);
 
       // What an image is built on: what it says itself, another image whose layers it starts with, or its repository's Dockerfiles.
@@ -1447,19 +1628,20 @@ describe("image scans against the mocked platforms", () => {
       assert.equal((await t.json("/api/images/components?scope=all&limit=1")).total, everything.total);
       assert.ok(t.repo.cache.get(MOCK_AWS_ACCOUNT, INDEX_KEY), "and keeps it");
       const csv = await (await t.call("/api/images/vulnerabilities.csv?scope=all&status=exploited")).text();
-      assert.equal(csv.split("\r\n").length, 4, "a header and one line per image the vulnerability is in");
+      assert.equal(csv.split("\r\n").length, 6, "a header and one line per image the vulnerability is in");
       assert.match(csv, /"internet","ECS service web","mock-org\/web"/);
 
       // A repository's page lists the images it builds, wherever in the entity they are kept.
       const built = await t.json(`/api/images/built-by?account=${MOCK_GITHUB_ACCOUNT}&repo=web`);
-      assert.deepEqual(built.images.map((i: { provider: string; repository: string }) => `${i.provider} ${i.repository}`).sort(), [
-        "aws web",
-        "github mock-org/web",
-      ]);
+      assert.deepEqual(
+        built.images.map((i: { provider: string; repository: string }) => `${i.provider} ${i.repository}`).sort(),
+        ["aws web", "aws web", "aws web", "github mock-org/web", "github mock-org/web"],
+        "every build of it ECR and GitHub hold, old tags and untagged builds included",
+      );
 
       // A view of the GitHub organization alone lists its own images, still joined with the entity's workloads.
       const narrow = await imagesOf(t, `a:${MOCK_GITHUB_ACCOUNT}`);
-      assert.deepEqual(narrow.map((i) => i.repository).sort(), ["mock-org/internal-tools", "mock-org/web"]);
+      assert.deepEqual(narrow.map((i) => i.repository).sort(), ["mock-org/internal-tools", "mock-org/web", "mock-org/web"]);
       assert.equal(narrow.find((i) => i.repository === "mock-org/web")!.use, "running");
       assert.equal((await workloadsOf(t, `a:${MOCK_GITHUB_ACCOUNT}`)).length, 0, "the workloads belong to the other accounts");
     } finally {
@@ -1488,7 +1670,7 @@ describe("image scans against the mocked platforms", () => {
       assert.deepEqual(detail.base.names, [], "or its Dockerfiles");
       assert.deepEqual(
         (await t.json(`/api/images/built-by?account=${MOCK_GITHUB_ACCOUNT}&repo=web`)).images.map((i: { provider: string }) => i.provider),
-        ["github"],
+        ["github", "github"],
       );
 
       const other = t.repo.entities.list().find((e) => e.name === "Builder Ltd")!;

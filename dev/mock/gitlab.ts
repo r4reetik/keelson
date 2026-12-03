@@ -33,7 +33,12 @@ export interface MockGitlabOptions {
   treePage?: number;
   anchore?: Parameters<typeof installMockAnchore>[0];
   trivy?: MockTrivyOptions;
+  /** A larger registry: `tags` more tags on web's repository, each its own image, and `projects` more private projects with one tag each, which only their own registry requests know (they aren't in the group's list of projects). */
+  registry?: { projects?: number; tags?: number };
 }
+
+/** The digest of the bulk tag `b<i>`: one image each. */
+export const mockGitlabBulkDigest = (i: number) => `sha256:${(i + 1).toString(16).padStart(64, "0")}`;
 
 const lock = (packages: Record<string, unknown>) => JSON.stringify({ name: "mock-site", lockfileVersion: 3, requires: true, packages }, null, 2);
 const FILES: Record<number, Record<string, string>> = {
@@ -174,6 +179,10 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
   const host = new URL(MOCK_GITLAB_BASE).hostname;
   const owner = o.owner !== false;
   const premium = o.premium !== false;
+  const bulkTags = Array.from({ length: o.registry?.tags ?? 0 }, (_, i) => `b${i}`);
+  const bulk = Array.from({ length: o.registry?.projects ?? 0 }, (_, i) =>
+    project(5000 + i, `bulk-${i}`, {}, { registry: [{ id: 50_000 + i, path: `mock-labs/bulk-${i}`, tags: [`b${i}`] }] }),
+  );
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     if (url.hostname !== host) return real(input as string, init);
@@ -219,7 +228,7 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
     if (path === `/groups/${GROUP_ID}/hooks`) return !premium ? fail(404, "404 Not Found") : owner ? paged([]) : fail(403, "403 Forbidden");
     if (path === `/groups/${GROUP_ID}/projects`) return paged(PROJECTS.map((p) => p.body));
     const m = /^\/projects\/(\d+)(\/.*)?$/.exec(path);
-    const p = m ? PROJECTS.find((x) => x.body.id === Number(m[1])) : undefined;
+    const p = m ? (PROJECTS.find((x) => x.body.id === Number(m[1])) ?? bulk.find((x) => x.body.id === Number(m[1]))) : undefined;
     if (!m || !p) return fail(404, "404 Not Found");
     const rest = m[2] ?? "";
     if (!rest) return json({ ...p.body, license: p.license ? { key: p.license, spdx_id: p.license.toUpperCase() } : null });
@@ -259,21 +268,28 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
         ? fail(404, "404 Not Found")
         : json({ sha: blob[1], size: Buffer.byteLength(text), encoding: "base64", content: Buffer.from(text).toString("base64") });
     }
+    const registry = p.registry.map((r) => (r.id === 11 ? { ...r, tags: [...r.tags, ...bulkTags] } : r));
+    const tagOf = (r: { path: string }, t: string) => ({ name: t, path: `${r.path}:${t}`, location: `registry.mock-group.example/${r.path}:${t}` });
+    // Tags are only in the answer when asked for, and then only the first few: the full list is the tags route's.
     if (rest === "/registry/repositories")
       return paged(
-        p.registry.map((r) => ({
+        registry.map((r) => ({
           id: r.id,
           path: r.path,
           location: `registry.mock-group.example/${r.path}`,
-          tags: r.tags.map((t) => ({ name: t, path: `${r.path}:${t}`, location: `registry.mock-group.example/${r.path}:${t}` })),
+          ...(url.searchParams.get("tags") === "true" ? { tags: r.tags.slice(0, 12).map((t) => tagOf(r, t)) } : {}),
         })),
       );
+    const tags = /^\/registry\/repositories\/(\d+)\/tags$/.exec(rest);
+    const listed = tags && registry.find((r) => r.id === Number(tags[1]));
+    if (listed) return paged(listed.tags.map((t) => tagOf(listed, t)));
     const tag = /^\/registry\/repositories\/(\d+)\/tags\/([^/]+)$/.exec(rest);
-    if (tag && p.registry.some((r) => r.id === Number(tag[1]) && r.tags.includes(decodeURIComponent(tag[2]))))
-      // Both of web's tags name one image.
+    const name = tag ? decodeURIComponent(tag[2]) : "";
+    if (tag && registry.some((r) => r.id === Number(tag[1]) && r.tags.includes(name)))
+      // Both of web's own tags name one image; every bulk tag is an image of its own.
       return json({
-        name: decodeURIComponent(tag[2]),
-        digest: Number(tag[1]) === 11 ? MOCK_GITLAB_DIGEST : `sha256:${"cd34".repeat(16)}`,
+        name,
+        digest: /^b\d+$/.test(name) ? mockGitlabBulkDigest(Number(name.slice(1))) : Number(tag[1]) === 11 ? MOCK_GITLAB_DIGEST : `sha256:${"cd34".repeat(16)}`,
         created_at: new Date(Date.now() - 86_400_000).toISOString(),
         total_size: 1,
       });

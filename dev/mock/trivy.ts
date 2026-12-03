@@ -69,9 +69,13 @@ export const MOCK_DIGEST = {
   webArm: `sha256:${"a2".repeat(32)}`,
   webAttestation: `sha256:${"a3".repeat(32)}`,
   webOld: `sha256:${"a0".repeat(32)}`,
+  /** An earlier build still, untagged and never pulled: what a build leaves behind, scanned like any other. */
+  webLeftover: `sha256:${"09".repeat(32)}`,
   api: `sha256:${"b2".repeat(32)}`,
   tools: `sha256:${"c3".repeat(32)}`,
   ghcrWeb: `sha256:${"d4".repeat(32)}`,
+  /** The package's build before it, untagged when "latest" moved on. */
+  ghcrWebOld: `sha256:${"06".repeat(32)}`,
   shipper: `sha256:${"e5".repeat(32)}`,
   acrShop: `sha256:${"f6".repeat(32)}`,
   garCheckout: `sha256:${"97".repeat(32)}`,
@@ -147,7 +151,21 @@ const IMAGES: MockImage[] = [
     os: { Family: "debian", Name: "10.13", EOSL: true },
     created: 60,
     osPackages: ["mock-openssl@1.1.1d-0", "mock-zlib@1.2.11-1"],
+    base: ["debian-10", "node-18"],
+    added: ["mock-zlib@1.2.11-1"],
     vulns: WEB_VULNS.slice(0, 2),
+  },
+  // The build before that, untagged when its tag moved on, with a credential nobody removed from it.
+  {
+    match: /\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com\/web@sha256:09/,
+    digest: MOCK_DIGEST.webLeftover,
+    os: { Family: "debian", Name: "10.13", EOSL: true },
+    created: 90,
+    osPackages: ["mock-openssl@1.1.1d-0", "mock-zlib@1.2.11-1"],
+    base: ["debian-10", "node-18"],
+    added: ["mock-zlib@1.2.11-1"],
+    vulns: WEB_VULNS.slice(0, 2),
+    secrets: [{ target: "/app/config/deploy.env", rule: "aws-access-key-id", title: "AWS Access Key ID" }],
   },
   // The worker's image: a supported base, one high vulnerability in a Go binary.
   {
@@ -188,6 +206,17 @@ const IMAGES: MockImage[] = [
       { id: MOCK_KEV, pkg: "mock-openssl@1.1.1d-0", severity: "CRITICAL", fix: "1.1.1n-0", title: "A crafted handshake runs code in the server." },
       { id: "CVE-2026-91020", pkg: "mock-curl@7.58.0-2", severity: "CRITICAL", fix: "7.58.0-9", title: "A redirect leaks credentials to another host." },
     ],
+  },
+  // The package's build before the current one: untagged, and on an older Node.js.
+  {
+    match: /^ghcr\.io\/mock-org\/web@sha256:06/,
+    digest: MOCK_DIGEST.ghcrWebOld,
+    os: { Family: "alpine", Name: "3.20.3" },
+    created: 30,
+    env: ["PATH=/usr/local/bin:/usr/bin", "NODE_VERSION=22.11.0"],
+    osPackages: ["mock-musl@1.2.5-r0"],
+    app: [{ target: "app/package-lock.json", type: "npm", packages: ["mock-router@1.4.0"] }],
+    vulns: [{ id: "CVE-2026-90003", pkg: "mock-router@1.4.0", severity: "HIGH", fix: "1.4.2", title: "Encoded slashes bypass route guards." }],
   },
   // The public package the web repository publishes to GitHub's registry.
   {

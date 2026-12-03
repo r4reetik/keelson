@@ -147,25 +147,31 @@ AWS, Alibaba Cloud and GitHub scans also look at container images (`src/core/ima
 with Aqua's Trivy, which the Docker image includes and a clone needs installed (`src/core/trivy.ts`:
 `KEELSON_TRIVY`, or `trivy` on the PATH):
 
-1. **What exists.** Each platform lists its registry: ECR repositories' images with their tags, push and last
-   pull dates (`ecr:DescribeImages`), Container Registry Enterprise Edition instances' repositories and tags, and
-   the GitHub organization's container packages. An image pushed as an index (several platforms, or with build
-   attestations) appears in ECR as the index and each of its parts; the index's manifest is read
-   (`ecr:BatchGetImage`) and its parts folded into it, with the platforms it has. It also lists the workloads that run images and publishes them to
+1. **What exists.** Each platform lists its whole registry, every page of every list: every ECR repository and every
+   image in it, tagged or not, with their tags, push and last pull dates (`ecr:DescribeImages`), every repository and
+   tag of Container Registry Enterprise Edition instances, every version of the GitHub organization's container
+   packages (untagged ones only for public packages), every registry repository and tag of the GitLab group's
+   projects, and every Artifact Registry repository and image. A list that fails is a coverage gap, never a smaller
+   registry. An image pushed as an index (several platforms, or with build attestations) appears in ECR and in
+   GitHub's registry as the index and each of its parts; the index's manifest is read (`ecr:BatchGetImage`, or from
+   ghcr.io with its anonymous pull token, kept by digest) and its parts folded into it, with the platforms it has. It also lists the workloads that run images and publishes them to
    the entity (`awsWorkloads`, `alibabaWorkloads`): ECS services with their task definitions' images, Elastic
    Container Instance groups, Function Compute functions built from an image. Each workload says how the internet
    reaches it: an internet-facing load balancer whose rules forward to it, or a public address with a port its
    security groups open to anyone. A GitHub scan reads its workflows for the images they push
    (`sbom/builds.ts`, published as `githubImageBuilds`).
-2. **What is scanned.** `pickImages` takes every image a workload in the entity runs, images pulled in the last 30
-   days (the newest three of each repository), and the newest image of each repository, most exposed first, at
-   most 400 a scan (what runs and each repository's newest before older builds). An image is scanned by the
+2. **What is scanned.** Every image a registry lists, none sampled. `pickImages` ranks them: every image a workload
+   in the entity runs, most exposed first, then images pulled in the last 30 days, then the newest image of each
+   repository, then every other build, old tags and untagged images included. Those other builds, and images pulled
+   lately beyond each repository's newest three, are marked `background`: only the background reads them, never a
+   scan. An image is scanned by the
    account whose registry holds it; one a workload runs from a public registry (Docker Hub, ECR Public, a public
    GitHub package of another organization) by the account that runs it, without a login.
 3. **The scan.** Trivy's database is updated first, on its own. Then each image is pulled by digest with
    `trivy image --image-src remote --scanners vuln,secret`, one at a time (two processes can't share Trivy's
    cache). The images workloads run and each repository's latest image are always read, however long that takes;
-   a repository's older builds get what is left of 30 minutes. What isn't reached is read in the background once no
+   a repository's newest images pulled lately get what is left of 30 minutes. Every `background` image, and what the
+   30 minutes didn't reach, is read in the background once no
    scan is running or queued (the top bar shows its progress), and the account is then scanned again, which pulls
    nothing and reports what those images hold. A scan that is asked for goes first: the background gives way after
    the image it is on, and goes on when the queue is empty. After a restart, unread images wait for the account's

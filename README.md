@@ -252,10 +252,13 @@ With Syft, Grype and Grant installed, each repository's dependencies are read as
 
 Images in Amazon ECR, Alibaba Cloud Container Registry (Enterprise Edition), Google Artifact Registry and GitHub Container Registry, and the
 images your workloads run from public registries such as Docker Hub, scanned with Aqua's
-[Trivy](https://github.com/aquasecurity/trivy), which the Docker image includes. A registry can hold
-thousands of images, so Keelson scans the ones that matter: every image a workload runs, images pulled in the
-last 30 days (something runs them that Keelson can't see, such as a Kubernetes cluster), and the newest image of
-each repository. Each image is followed from the repository that builds it (its own source label, the GitHub
+[Trivy](https://github.com/aquasecurity/trivy), which the Docker image includes. Every image these registries hold
+is scanned, none sampled: every repository and every tag, and the untagged builds ECR, Artifact Registry and public
+GitHub packages keep. What matters most is read
+first: every image a workload runs, images pulled in the last 30 days (something runs them that Keelson can't
+see, such as a Kubernetes cluster), and the newest image of each repository. Older builds nothing runs or pulls are
+read only in the background once the scan is over, so a large registry doesn't make a scan longer, and each image is
+pulled only once. Each image is followed from the repository that builds it (its own source label, the GitHub
 package's repository, or a workflow that pushes an image of its name) to the workloads that run it (ECS
 services, Elastic Container Instance groups, Function Compute functions built from an image, Cloud Run services) and to how the
 internet reaches them: an internet-facing load balancer with the hostnames that point at it, or a public address

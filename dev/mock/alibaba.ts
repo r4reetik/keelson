@@ -41,8 +41,11 @@ export const MOCK_ALIBABA_REGISTRY_PASSWORD = "mock-acr-registry-password";
 /** A value the mock returns in a container group's environment, so the scanner's job of dropping it is tested. */
 export const MOCK_ALIBABA_POD_SECRET = "mock-pod-env-value-DO-NOT-STORE";
 
-/** Switches for the dev server and tests: the EIP is released between scans. */
-export const mockAlibaba = { released: false };
+/**
+ * Switches for the dev server and tests: the EIP is released between scans; `registry` adds this many repositories to
+ * the registry instance ("shop/bulk-0"…), the first with this many tags, the rest with one, answered a page at a time.
+ */
+export const mockAlibaba = { released: false, registry: null as { repositories: number; tags: number } | null };
 /** Regions ECS lists besides the two the mock serves: installMockAlibaba's refuseRegions. */
 let extraRegions: string[] = [];
 
@@ -634,12 +637,36 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
           { EndpointType: "vpc", Enable: true, Status: "RUNNING", Domains: [{ Domain: `mock-registry-registry-vpc.${WORK}.cr.aliyuncs.com`, Type: "SYSTEM" }] },
         ],
       };
-    case "cr:ListRepository":
-      return {
-        TotalCount: "1",
-        Repositories: [{ RepoId: "crr-mock0000000001", RepoName: "storefront", RepoNamespaceName: "shop", RepoType: "PRIVATE", RepoStatus: "NORMAL" }],
-      };
-    case "cr:ListRepoTag":
+    case "cr:ListRepository": {
+      const repos = [
+        { RepoId: "crr-mock0000000001", RepoName: "storefront", RepoNamespaceName: "shop", RepoType: "PRIVATE", RepoStatus: "NORMAL" },
+        ...Array.from({ length: mockAlibaba.registry?.repositories ?? 0 }, (_, n) => ({
+          RepoId: `crr-bulk${n}`,
+          RepoName: `bulk-${n}`,
+          RepoNamespaceName: "shop",
+          RepoType: "PRIVATE",
+          RepoStatus: "NORMAL",
+        })),
+      ];
+      const size = Number(q.get("PageSize") ?? 30);
+      const from = (Number(q.get("PageNo") ?? 1) - 1) * size;
+      return { TotalCount: String(repos.length), Repositories: repos.slice(from, from + size) };
+    }
+    case "cr:ListRepoTag": {
+      const bulk = /^crr-bulk(\d+)$/.exec(q.get("RepoId") ?? "");
+      if (bulk && mockAlibaba.registry) {
+        const repo = Number(bulk[1]);
+        const total = repo === 0 ? mockAlibaba.registry.tags : 1;
+        const size = Number(q.get("PageSize") ?? 30);
+        const from = (Number(q.get("PageNo") ?? 1) - 1) * size;
+        const tags = Array.from({ length: Math.max(0, Math.min(size, total - from)) }, (_, i) => ({
+          Tag: `b${from + i}`,
+          Digest: `${repo.toString(16).padStart(8, "0")}${(from + i).toString(16).padStart(56, "0")}`,
+          ImageUpdate: String(Date.now() - (30 + i) * DAY),
+          Status: "NORMAL",
+        }));
+        return { TotalCount: String(total), Images: tags };
+      }
       return {
         TotalCount: "2",
         Images: [
@@ -647,6 +674,7 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
           { Tag: "stable", Digest: MOCK_DIGEST.acrShop.replace("sha256:", ""), ImageUpdate: String(Date.now() - 200 * DAY), Status: "NORMAL" },
         ],
       };
+    }
     // A registry login, as Container Registry hands it out: a temporary user and password. It is not the AccessKey.
     case "cr:GetAuthorizationToken":
       return { TempUsername: "cr_temp_user", AuthorizationToken: MOCK_ALIBABA_REGISTRY_PASSWORD, ExpireTime: Date.now() + 3600_000 };

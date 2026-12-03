@@ -2,14 +2,15 @@
 // containers: which images a scan looks at, running Trivy over each, and reducing
 // its report to what Keelson keeps.
 //
-// A registry can hold thousands of images, so a scan picks the ones that matter:
-// every image a workload in the entity runs, images pulled lately (something runs
-// them that Keelson can't see, such as a Kubernetes cluster), and the newest image
-// of each repository. Images that run from a public registry (Docker Hub and the
-// like) are scanned by the account that runs them. Each image is scanned by its
-// digest, and its reduced result is kept in the account's cache
-// (`img:<registry>/<repository>@<digest>`), so the Images page can show every
-// package without the snapshot carrying them.
+// Every image a registry holds is scanned, nothing sampled: an old build nobody
+// pulls can still hold a credential, and something may run it that Keelson can't
+// see. What matters most comes first: every image a workload in the entity runs,
+// images pulled lately (something runs them, such as a Kubernetes cluster Keelson
+// isn't let into), and the newest image of each repository. Images that run from a
+// public registry (Docker Hub and the like) are scanned by the account that runs
+// them. Each image is scanned by its digest, and its reduced result is kept in the
+// account's cache (`img:<registry>/<repository>@<digest>`), so the Images page can
+// show every package without the snapshot carrying them.
 //
 // An image named by its digest never changes, so it is pulled and read once.
 // Beside its result Keelson keeps Trivy's own bill of materials for it
@@ -19,9 +20,13 @@
 //
 // Reading an image for the first time takes about half a minute, so a scan reads
 // what matters most itself, however long that takes: the images workloads run and
-// each repository's latest. The others get what is left of the scan's time, and
-// the ones it doesn't reach are handed back as a backlog (`later`), which the
-// scanner reads in the background once no scan is running.
+// each repository's latest. Images pulled lately (each repository's newest few) get
+// what is left of the scan's time. Every other build, and what the scan's time
+// didn't reach, is handed back as a backlog (`later`), which the scanner reads in
+// the background once no scan is running: a scan never pulls an old build nothing
+// uses, so a registry of thousands takes no longer to scan than its images in use.
+// Each is pulled once: after that a scan only matches what was read of it against
+// the current database.
 //
 // Of Trivy's report only packages, vulnerabilities and a few facts of the image's
 // configuration are kept. A credential found in a file keeps its kind and the
@@ -74,12 +79,10 @@ const LOGIN_MS = 30 * 60_000;
 export const INDEX_KEY = "imgindex";
 /** An image pulled within this many days is in use by something, even when Keelson can't see what. */
 export const PULLED_DAYS = 30;
-/** Images one scan looks at; the rest of a registry is listed by its repositories only. */
-export const MAX_IMAGES = 400;
 /**
- * Images of one repository kept for having been pulled lately, the newest first. Every deployment pushes a new image
- * and the registry remembers a pull for a month: on a real registry one repository had 86 "pulled lately", of which
- * the last few are what runs.
+ * Images of one repository a scan pulls itself for having been pulled lately, the newest first; the older ones are
+ * pulled in the background. Every deployment pushes a new image and the registry remembers a pull for a month: on a
+ * real registry one repository had 86 "pulled lately", of which the last few are what runs.
  */
 export const PULLED_PER_REPOSITORY = 3;
 const MAX_PACKAGES = 8000;
@@ -106,10 +109,12 @@ export interface RegistryImage {
 
 /** An image to scan, with how to sign in to its registry. */
 export interface ImageTarget extends Omit<ImageEntry, "summary" | "error" | "key"> {
-  /** Higher is scanned first, so the images that matter most are done when time runs out. */
+  /** Higher is scanned first, so the images that matter most are done before the ones that can wait. */
   priority: number;
   /** The newest image of its repository. */
   latest: boolean;
+  /** Pulled only in the background, never by a scan: an older build that nothing runs and that wasn't pulled lately. */
+  background?: boolean;
   /** The registry login, asked for once per registry; null to pull without one (a public image). */
   login: (() => Promise<RegistryLogin | null>) | null;
   /** Set instead of scanning: why Keelson can't pull it (a private registry no connected account holds). */
@@ -149,9 +154,10 @@ export function usageOf(image: Pick<ImageEntry, "pulledAt">, uses: { workload: W
 }
 
 /**
- * The images a scan looks at. From the account's own registries: the ones workloads run (the account's and the
- * entity's others), the ones pulled lately, and the newest of each repository. From elsewhere: the ones the account's
- * own workloads run, when no connected account holds their registry.
+ * The images a scan looks at: every image the account's own registries list, none left out, each with why it matters
+ * (a workload of the account or the entity's others runs it, it was pulled lately, it is its repository's newest) and
+ * ranked by that. From elsewhere: the ones the account's own workloads run, when no connected account holds their
+ * registry.
  */
 export function pickImages(o: {
   registry: RegistryImage[];
@@ -173,25 +179,33 @@ export function pickImages(o: {
     const better = !prev || Number(img.tags.length > 0) - Number(prev.tags.length > 0) || (img.pushedAt ?? "").localeCompare(prev.pushedAt ?? "");
     if (better === true || (typeof better === "number" && better > 0)) newest.set(name, img);
   }
-  // Of the images only known for a recent pull, each repository's newest few.
+  // Of the images only known for a recent pull, each repository's newest few are the scan's; the older ones wait.
   const pulled = new Map<string, RegistryImage[]>();
   for (const img of o.registry)
     if (usageOf(img, runningIn(img, o.workloads), o.now) === "pulled") pulled.set(imageName(img), [...(pulled.get(imageName(img)) ?? []), img]);
-  const old = new Set<RegistryImage>();
+  const older = new Set<RegistryImage>();
   for (const list of pulled.values())
-    for (const img of list.sort((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? "")).slice(PULLED_PER_REPOSITORY)) old.add(img);
+    for (const img of list.sort((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? "")).slice(PULLED_PER_REPOSITORY)) older.add(img);
   for (const img of o.registry) {
-    if (old.has(img) && newest.get(imageName(img)) !== img) continue;
     const uses = runningIn(img, o.workloads);
     const use = usageOf(img, uses, o.now);
+    const latest = newest.get(imageName(img)) === img;
     const why = [
       uses.length && (use === "internet" ? "runs in a workload the internet reaches" : "runs in a workload"),
       use === "pulled" && "pulled lately",
-      newest.get(imageName(img)) === img && "newest in its repository",
+      latest && "newest in its repository",
     ].filter((x): x is string => !!x);
-    if (!why.length) continue;
-    const priority = use === "internet" ? 120 : use === "running" ? 100 : use === "pulled" ? 60 : 40;
-    const t: ImageTarget = { ...img, own: true, why, priority, latest: newest.get(imageName(img)) === img, login: o.login(img), reach: o.reach?.(img) ?? null };
+    const priority = use === "internet" ? 120 : use === "running" ? 100 : use === "pulled" ? 60 : latest ? 40 : 20;
+    const t: ImageTarget = {
+      ...img,
+      own: true,
+      why: why.length ? why : ["kept in its registry"],
+      priority,
+      latest,
+      background: !latest && (!why.length || older.has(img)),
+      login: o.login(img),
+      reach: o.reach?.(img) ?? null,
+    };
     out.set(imageCacheKey(t), t);
   }
   for (const w of o.ownWorkloads)
@@ -221,15 +235,15 @@ export function pickImages(o: {
       const prev = out.get(key);
       if (!prev || prev.priority < t.priority) out.set(key, t);
     }
-  // When a registry has more than one scan looks at, what a scan reads itself is kept before a repository's older images.
-  return [...out.values()]
-    .sort((a, b) => Number(readInScan(b)) - Number(readInScan(a)) || b.priority - a.priority || (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""))
-    .slice(0, MAX_IMAGES);
+  return [...out.values()].sort(
+    (a, b) => Number(readInScan(b)) - Number(readInScan(a)) || b.priority - a.priority || (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""),
+  );
 }
 
 /**
- * The images a scan reads itself, whatever time it takes: the ones workloads run and each repository's latest. The
- * others (a repository's older images that were pulled lately) can wait for the background.
+ * The images a scan reads itself, whatever time it takes: the ones workloads run and each repository's latest. Of the
+ * others, a repository's newest images that were pulled lately get what is left of the scan's time, and the rest
+ * (`background`) are read only in the background.
  */
 export const readInScan = (t: Pick<ImageTarget, "priority" | "latest">): boolean => t.priority >= 100 || t.latest;
 
@@ -273,7 +287,9 @@ export interface ImageScanOutput {
 
 /**
  * Scans the picked images with Trivy, most important first. The images workloads run and each repository's latest are
- * always read; the others until the time for one scan runs out, and the rest are handed back as `later`. `note` records
+ * always read; images pulled lately until the time for one scan runs out; and the rest, with every image marked
+ * `background`, are handed back as `later` without being pulled. One already read is matched again by the scan, whatever
+ * it is. `note` records
  * whether Trivy ran, whether CISA's list was read and whether the registry let Keelson pull, as the provider's coverage.
  */
 export async function scanImages(
@@ -418,7 +434,7 @@ export async function scanImages(
   let done = 0;
   let ran = false;
   for (const t of targets) {
-    const { priority: _p, latest: _l, login: _login, reach: _reach, unreadable, ...entry } = t;
+    const { priority: _p, latest: _l, background: _b, login: _login, reach: _reach, unreadable, ...entry } = t;
     const key = imageCacheKey(t);
     const cached = o.cache.get<ImageScan & { skip?: string }>(key);
     // What a reference named last time wasn't an image (a build attestation): it isn't asked for again, or listed.
@@ -451,8 +467,8 @@ export async function scanImages(
     }
     if (current) checked++;
     if (bin && ready && !unreadable && !current) {
-      // Only the images that can wait give way to the clock.
-      if (!readInScan(t) && (Date.now() - started) / 1000 > trivyLimits.totalSeconds) rest.push(t);
+      // An old build nothing uses waits for the background; the other images that can wait give way to the clock.
+      if (t.background || (!readInScan(t) && (Date.now() - started) / 1000 > trivyLimits.totalSeconds)) rest.push(t);
       else {
         o.onProgress({ phase: "Scanning images with Trivy", done, total: targets.length });
         const r = await read(t, key, now);

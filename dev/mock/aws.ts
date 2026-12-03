@@ -296,6 +296,11 @@ export const mockAws = {
   cloudflareOnly: false,
   /** The web repository's build before the current one was pulled two days ago: something still runs it that Keelson can't see. */
   oldBuildPulled: false,
+  /**
+   * A registry bigger than one page: this many more repositories in eu-west-1 ("bulk-0"…), the first holding this many
+   * images, half of them untagged and none pulled, the rest one each. ECR answers a thousand images a page.
+   */
+  registry: null as { repositories: number; images: number } | null,
 };
 const LB_IP = "198.51.100.60";
 const DB_IP = "198.51.100.70";
@@ -756,6 +761,11 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
         { repositoryName: "web", imageTagMutability: "MUTABLE", imageScanningConfiguration: { scanOnPush: false } },
         { repositoryName: "api", imageTagMutability: "IMMUTABLE", imageScanningConfiguration: { scanOnPush: true } },
         { repositoryName: "tools", imageTagMutability: "IMMUTABLE", imageScanningConfiguration: { scanOnPush: true } },
+        ...Array.from({ length: mockAws.registry?.repositories ?? 0 }, (_, n) => ({
+          repositoryName: `bulk-${n}`,
+          imageTagMutability: "IMMUTABLE",
+          imageScanningConfiguration: { scanOnPush: true },
+        })),
       ]);
     case "ecr:GetRepositoryPolicy":
       return body.repositoryName === "web" ? { policyText: OPEN_POLICY("ecr:BatchGetImage") } : notFound("RepositoryPolicyNotFoundException");
@@ -770,6 +780,17 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
         imageSizeInBytes: 80_000_000,
         imageManifestMediaType: index ? "application/vnd.oci.image.index.v1+json" : "application/vnd.oci.image.manifest.v1+json",
       });
+      const bulk = /^bulk-(\d+)$/.exec(String(body.repositoryName));
+      if (bulk && work && mockAws.registry) {
+        const repo = Number(bulk[1]);
+        const total = repo === 0 ? mockAws.registry.images : 1;
+        const from = Number(body.nextToken ?? 0);
+        const page = Array.from({ length: Math.max(0, Math.min(1000, total - from)) }, (_, i) => {
+          const n = from + i;
+          return image(`sha256:${repo.toString(16).padStart(8, "0")}${n.toString(16).padStart(56, "0")}`, n % 2 ? [] : [`b${n}`], 30 + (n % 300), null);
+        });
+        return { imageDetails: page, ...(from + 1000 < total ? { nextToken: String(from + 1000) } : {}) };
+      }
       const images: Record<string, unknown[]> = {
         web: [
           // Pushed as an index, as BuildKit does: the arm64 image and its build attestation are listed beside it, untagged.
@@ -778,7 +799,7 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
           image(MOCK_DIGEST.webAttestation, [], 20, 0),
           image(MOCK_DIGEST.webOld, ["1.4.1"], 60, mockAws.oldBuildPulled ? 2 : 45),
           // Left behind by a build: untagged and never pulled.
-          image(`sha256:${"09".repeat(32)}`, [], 90, null),
+          image(MOCK_DIGEST.webLeftover, [], 90, null),
         ],
         api: [image(MOCK_DIGEST.api, ["2026.11.1"], 6, 0)],
         tools: [image(MOCK_DIGEST.tools, ["latest"], 420, 300)],

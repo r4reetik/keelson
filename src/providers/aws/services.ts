@@ -7,10 +7,11 @@
 //
 // Each source is read on its own: one the key can't read is a coverage gap for its
 // checks only, and a service AWS doesn't offer in the region reads as empty. Lists
-// that cost a request per item stop at MAX_ITEMS. Secrets never enter the
-// inventory: policies are reduced to conclusions, environment variables and
-// start-up scripts are scanned in memory and only the kind found is kept, and SNS
-// endpoints keep only their host.
+// that cost a request per item stop at MAX_ITEMS, except ECR's repositories and
+// their images, which are read in full because every image is scanned. Secrets
+// never enter the inventory: policies are reduced to conclusions, environment
+// variables and start-up scripts are scanned in memory and only the kind found is
+// kept, and SNS endpoints keep only their host.
 
 import type { AwsClient, Json } from "./client.ts";
 import { secretInUserData } from "./inventory.ts";
@@ -264,9 +265,9 @@ async function ec2All(client: AwsClient, region: string, action: string, list: s
   return out;
 }
 
-/** Runs `fn` over the first MAX_ITEMS items, a few at a time. */
-async function each<T, R>(list: T[], fn: (item: T) => Promise<R>): Promise<R[]> {
-  const todo = list.slice(0, MAX_ITEMS);
+/** Runs `fn` over the first `limit` items (MAX_ITEMS unless said), a few at a time. */
+async function each<T, R>(list: T[], fn: (item: T) => Promise<R>, limit = MAX_ITEMS): Promise<R[]> {
+  const todo = list.slice(0, limit);
   const out: R[] = new Array(todo.length);
   let next = 0;
   await Promise.all(
@@ -393,39 +394,42 @@ async function readRepositories(client: AwsClient, region: string) {
   ]);
   // Registry rules scan matching repositories on push or continuously, whatever each repository says.
   const rules = arr(registry?.scanningConfiguration?.rules).filter((r) => r?.scanFrequency === "SCAN_ON_PUSH" || r?.scanFrequency === "CONTINUOUS_SCAN");
-  return each(repos, async (r) => {
-    const name = String(r.repositoryName ?? "");
-    let publicPolicy: boolean | null = false;
-    try {
-      publicPolicy = allowsAnyone((await client.rpc("ecr", region, "GetRepositoryPolicy", { repositoryName: name }))?.policyText);
-    } catch (e) {
-      // No policy is the usual case: nothing public.
-      publicPolicy = (e as { notFound?: boolean }).notFound ? false : null;
-    }
-    return {
-      name,
-      scanned:
-        r.imageScanningConfiguration?.scanOnPush === true ||
-        rules.some((rule) => arr(rule.repositoryFilters).some((f) => wildcard(String(f?.filter ?? ""), name))),
-      immutableTags: String(r.imageTagMutability ?? "").startsWith("IMMUTABLE"),
-      publicPolicy,
-      images: await client.read("ecrImages", () => readImages(client, region, name)),
-    };
-  });
+  // Every repository, however many: a repository left out is images nobody scans.
+  return each(
+    repos,
+    async (r) => {
+      const name = String(r.repositoryName ?? "");
+      let publicPolicy: boolean | null = false;
+      try {
+        publicPolicy = allowsAnyone((await client.rpc("ecr", region, "GetRepositoryPolicy", { repositoryName: name }))?.policyText);
+      } catch (e) {
+        // No policy is the usual case: nothing public.
+        publicPolicy = (e as { notFound?: boolean }).notFound ? false : null;
+      }
+      return {
+        name,
+        scanned:
+          r.imageScanningConfiguration?.scanOnPush === true ||
+          rules.some((rule) => arr(rule.repositoryFilters).some((f) => wildcard(String(f?.filter ?? ""), name))),
+        immutableTags: String(r.imageTagMutability ?? "").startsWith("IMMUTABLE"),
+        publicPolicy,
+        images: await client.read("ecrImages", () => readImages(client, region, name)),
+      };
+    },
+    Number.POSITIVE_INFINITY,
+  );
 }
 
-/** Pages of a repository's images that are read: a repository with more keeps the ones the first pages list. */
-const IMAGE_PAGES = 5;
-const PULLED_MS = 30 * 86_400_000;
-
 /**
- * A repository's images worth knowing: the tagged ones and those pulled in the last 30 days. Untagged images nobody
- * pulls are what a build leaves behind.
+ * Every image a repository holds, every page of it, untagged ones included: an untagged image is an earlier build whose
+ * tag moved on, which something may still run by its digest. The parts of an index are folded into it later
+ * (./images.ts), so they aren't scanned on their own.
  */
 async function readImages(client: AwsClient, region: string, repositoryName: string): Promise<AwsRepoImage[]> {
   const out: AwsRepoImage[] = [];
+  const asked = new Set<string>();
   let next: string | undefined;
-  for (let page = 0; page < IMAGE_PAGES; page++) {
+  do {
     const body = await client.rpc("ecr", region, "DescribeImages", { repositoryName, maxResults: 1000, ...(next ? { nextToken: next } : {}) });
     for (const d of arr(body?.imageDetails)) {
       const iso = (v: unknown) => (ms(v) != null ? new Date(ms(v)!).toISOString() : null);
@@ -436,12 +440,13 @@ async function readImages(client: AwsClient, region: string, repositoryName: str
         pulledAt: iso(d.lastRecordedPullTime),
         ...(/image\.index|manifest\.list/.test(String(d.imageManifestMediaType ?? "")) ? { index: true } : {}),
       };
-      const pulled = image.pulledAt ? Date.now() - Date.parse(image.pulledAt) < PULLED_MS : false;
-      if (image.digest && (image.tags.length || pulled)) out.push(image);
+      if (image.digest) out.push(image);
     }
     next = str(body?.nextToken) ?? undefined;
-    if (!next) break;
-  }
+    // A page asked for twice would be read forever: the list is unread rather than cut short.
+    if (next && asked.has(next)) throw new Error(`ECR gave the same page of ${repositoryName}'s images twice.`);
+    if (next) asked.add(next);
+  } while (next);
   return out;
 }
 
