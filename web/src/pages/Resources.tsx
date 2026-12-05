@@ -1,5 +1,6 @@
-// A cloud's resources, in its own words: Alibaba Cloud's ECS instances, CLBs, ALBs
-// and NLBs, OSS buckets, RDS, Tair and MongoDB, functions, RAM users and roles.
+// A cloud's resources, in its own words: AWS's EC2 instances, load balancers, RDS
+// instances, S3 buckets and IAM users; Alibaba Cloud's ECS instances, CLBs, OSS
+// buckets, Tair and RAM users; Google Cloud's and Google Workspace's likewise.
 // Each row says where it is, how the internet reaches it, and its open findings,
 // so the question "what of ours is public, and what's wrong with it" has one
 // answer. Regions are a filter, not the page's rows: in a cloud with thirty regions

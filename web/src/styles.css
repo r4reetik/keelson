@@ -38,6 +38,45 @@ td[class*="sticky"] + td {
   padding-left: 2rem;
 }
 
+/*
+ * The map (web/src/pages/Map.tsx). Its "who can reach" lines wear these: the
+ * internet in red, addresses nobody named in amber, and Cloudflare and the tags
+ * people gave in a fixed order of hues. Each line sits beside the next, and the
+ * order is the one where every neighbouring pair stays apart for colour-blind
+ * readers in both themes (checked pair by pair), so don't reorder or swap them.
+ * A line is always named by its chip too, never by colour alone.
+ */
+.keelson-map {
+  --map-internet: #e7000b;
+  --map-cloudflare: #257de0;
+  --map-tag-0: #00b894;
+  --map-tag-1: #6a4ce2;
+  --map-tag-2: #008a17;
+  --map-tag-3: #ee7fac;
+  --map-other: #737373;
+  --map-unknown: #db6809;
+}
+[data-mode="dark"] .keelson-map {
+  --map-internet: #fb2c36;
+  --map-cloudflare: #338ced;
+  --map-tag-0: #00a888;
+  --map-tag-1: #9887ef;
+  --map-tag-2: #0aac23;
+  --map-tag-3: #e24d8b;
+  --map-other: #8a8a8a;
+  --map-unknown: #e07a10;
+}
+/* While something is pointed at or picked, everything off its path steps back. */
+.keelson-map [data-dim] {
+  transition: opacity 120ms;
+}
+.keelson-map[data-focus] [data-dim]:not([data-on]) {
+  opacity: 0.16;
+}
+.keelson-map [data-cell][data-picked] {
+  box-shadow: 0 0 0 2px var(--color-kumo-brand);
+}
+
 /* Print: the report renders on white with no app chrome. */
 @media print {
   html {

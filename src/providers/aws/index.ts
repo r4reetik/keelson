@@ -11,7 +11,7 @@ import { evaluateAws } from "./engine.ts";
 import { AWS_CHECKS } from "./catalog.ts";
 import { awsMachineIdentity, awsTrust, clientFor, lenientRole, listAwsAccounts, probeAws, verifyAws } from "./permissions.ts";
 import { bindAwsCredential, parseAwsCredential, requiresExternalId } from "./credentials.ts";
-import { addressHistory, awsLinks, hostedDomains, ownAddresses, regionRows } from "./views.ts";
+import { addressHistory, awsLinks, hostedDomains, ownAddresses, regionRows, resourceView } from "./views.ts";
 import { PROVIDER_INFO } from "../../shared/providers.ts";
 import type { Provider, ScanInput } from "../types.ts";
 import { createHash } from "node:crypto";
@@ -46,6 +46,7 @@ export const aws: Provider = {
         evaluation,
         snapshot: {
           regions: regionRows(inv, failures),
+          resources: resourceView(inv, failures),
           links: awsLinks(inv),
           ownedDomains: hostedDomains(inv),
           addressHistory: history,

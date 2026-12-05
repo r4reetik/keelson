@@ -1,15 +1,37 @@
 // What an AWS scan stores for the dashboard: one row per region (and one for the
-// account's global resources) for the Regions page, the endpoints, addresses and
-// origins other providers' checks compare against, and the domains the account owns.
+// account's global resources) for the Regions page, one row per resource for the
+// Resources page, the map and where a finding is in the entity, the endpoints,
+// addresses and origins other providers' checks compare against, and the domains
+// the account owns.
 
 import { countBySeverity } from "../../shared/severity.ts";
-import type { AwsExposureLink, AwsLoadBalancerLink, AwsOrigin, AwsTargetLink, ProviderLinks, RegionRow } from "../../shared/api.ts";
+import {
+  namedById,
+  type AwsExposureLink,
+  type AwsLoadBalancerLink,
+  type AwsOrigin,
+  type AwsTargetLink,
+  type ProviderLinks,
+  type RegionRow,
+  type ResourceRow,
+  type ResourcesView,
+} from "../../shared/api.ts";
 import type { Result } from "../../core/types.ts";
 import type { WorkloadLink } from "../../shared/images.ts";
 import type { RegistryImage } from "../../core/images.ts";
-import { admitsOn, opens, opensWeb, ruleText } from "./checks/define.ts";
+import { admitsOn, dash, opens, opensWeb, roleOfProfile, ruleText, usedBy } from "./checks/define.ts";
+import { publicThrough } from "./checks/storage.ts";
 import { originRanges, rangesField } from "../../core/admits.ts";
-import { GLOBAL, type AwsInventory, type AwsRegion, type AwsSecurityGroup } from "./types.ts";
+import {
+  GLOBAL,
+  type AwsDatabase,
+  type AwsInventory,
+  type AwsLoadBalancer,
+  type AwsRegion,
+  type AwsRole,
+  type AwsSecurityGroup,
+  type AwsService,
+} from "./types.ts";
 import { kubeExposure, workloadKey } from "./kubernetes.ts";
 
 export { addressHistory } from "../../core/addresses.ts";
@@ -50,6 +72,374 @@ export function regionRows(inv: AwsInventory, failures: Result[]): RegionRow[] {
     })),
     ...inv.skippedRegions.map((name) => ({ name, resources: [], guardDuty: null, skipped: true, findings: findings(name) })),
   ];
+}
+
+/**
+ * Severity counts of the open findings on one resource, in its zone. AWS's findings name a thing by its ID, alone or
+ * as "name (ID)", and one AWS knows by its name by that name (`namedById`): a name beside an ID is a tag anything
+ * else can share, and a group called "web" isn't the image repository called "web". Every row says so (`byId`), so
+ * the map counts a row's findings by the same rule.
+ */
+function findingsOn(failures: Result[]) {
+  const byZone = new Map<string, Result[]>();
+  for (const f of failures) byZone.set(f.zone ?? GLOBAL, [...(byZone.get(f.zone ?? GLOBAL) ?? []), f]);
+  return (zone: string, id: string) => countBySeverity((byZone.get(zone) ?? []).filter((f) => namedById(f.resource ?? "", id)));
+}
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** A load balancer's kind in AWS's words, by its type. */
+const LOAD_BALANCER_KIND: Record<string, string> = {
+  application: "Application load balancer",
+  network: "Network load balancer",
+  gateway: "Gateway load balancer",
+  classic: "Classic load balancer",
+};
+
+const sameGroups = (a: string[], b: string[]) => a.length === b.length && a.every((g) => b.includes(g));
+
+/**
+ * A public database's address, when the region's interfaces say which it is: AWS names a database's interface only
+ * "RDSNetworkInterface", so it is told by its security groups, and only when one public database and one such
+ * interface with a public address share them. Null when it can't be told, never a guess.
+ */
+function addressOfDatabase(r: AwsRegion, db: AwsDatabase): string | null {
+  if (!db.public || !db.securityGroups.length) return null;
+  const nics = (r.interfaces ?? []).filter((i) => i.kind === "database" && i.publicIp && sameGroups(i.securityGroups, db.securityGroups));
+  const peers = (r.databases ?? []).filter((x) => x.public && sameGroups(x.securityGroups, db.securityGroups));
+  return nics.length === 1 && peers.length === 1 ? nics[0].publicIp : null;
+}
+
+/** The load balancers in front of an ECS service: the ones whose rules forward to its target groups, and its classic ones. */
+function frontOf(r: AwsRegion, s: AwsService): AwsLoadBalancer[] {
+  const lbs = r.loadBalancers ?? [];
+  const forwardsTo = (arn: string) => lbs.filter((lb) => lb.listeners?.some((l) => l.rules?.some((rule) => rule.targetGroups.includes(arn))));
+  const front = new Set([...s.targetGroups.flatMap(forwardsTo), ...lbs.filter((lb) => s.classicLoadBalancers.includes(lb.name))]);
+  // A network load balancer can pass requests on to an application load balancer: what reaches it reaches the service.
+  for (const lb of [...front])
+    for (const g of r.targetGroups ?? [])
+      if (g.type === "alb" && lb.arn && g.targets?.some((t) => t.id === lb.arn)) for (const outer of forwardsTo(g.arn)) front.add(outer);
+  return [...front];
+}
+
+const serviceLink = (region: string, s: AwsService) =>
+  `https://${region}.console.aws.amazon.com/ecs/v2/clusters/${encodeURIComponent(s.cluster)}/services/${encodeURIComponent(s.name)}?region=${region}`;
+
+/** Who a role's trust policy names, in a word: never the ARN or the account ID itself. */
+function trusted(inv: AwsInventory, t: AwsRole["trust"][number]): string {
+  if (t.github) return "GitHub Actions";
+  if (t.oidc) return t.oidc.host;
+  if (t.kind === "service") return t.principal.replace(/\.amazonaws\.com(\.cn)?$/, "");
+  if (t.kind === "account") return t.principal.includes(inv.accountId) ? "this account" : "another account";
+  return t.kind === "anyone" ? "anyone" : "a federated provider";
+}
+
+/**
+ * One row per resource, in AWS's words: what it is, where it is, how the internet reaches it and the ranges its
+ * security groups let in. Made from what the scan already read for its checks, so nothing here is a policy document,
+ * a variable's value or a start-up script. Kinds that couldn't be read are left out.
+ *
+ * The Resources page lists the rows, and the map and "In your infrastructure" read them. The Regions page counts
+ * the same things region by region.
+ */
+export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesView {
+  const on = findingsOn(failures);
+  const rows: ResourceRow[] = [];
+  const add = (r: Omit<ResourceRow, "findings" | "byId">) => rows.push({ ...r, facts: r.facts.filter(Boolean), findings: on(r.region, r.id), byId: true });
+
+  const admins = new Set((inv.admins ?? []).map((a) => a.user));
+  for (const u of inv.users ?? []) {
+    const keys = (u.keys ?? []).filter((k) => k.active).length;
+    add({
+      kind: "IAM user",
+      group: "Identity",
+      id: u.name,
+      name: u.name,
+      region: GLOBAL,
+      exposure: null,
+      facts: [
+        u.console ? (u.mfa === false ? "Console, no MFA" : "Console") : "",
+        keys ? plural(keys, "access key") : "",
+        admins.has(u.name) ? "Administrator" : "",
+      ],
+      link: dash.user(u.name),
+    });
+  }
+  for (const role of inv.roles ?? []) {
+    // The roles AWS makes for its own services aren't the account's to manage.
+    if (role.serviceLinked) continue;
+    const trusts = [...new Set(role.trust.map((t) => trusted(inv, t)))];
+    add({
+      kind: "IAM role",
+      group: "Identity",
+      id: role.name,
+      name: role.name,
+      region: GLOBAL,
+      exposure: null,
+      facts: [trusts.length ? `Trusts ${trusts.join(", ")}` : "", role.admin ? "Administrator" : ""],
+      link: dash.role(role.name),
+    });
+  }
+  for (const b of inv.buckets ?? []) {
+    // A bucket whose settings couldn't be read, or an account block that couldn't, says nothing about who reads it.
+    const readable = b.block !== undefined && b.policyPublic !== undefined && b.aclPublic !== undefined && inv.s3Block !== undefined;
+    const through = readable ? publicThrough(b, inv.s3Block ?? null) : [];
+    const blocked = (["blockPublicAcls", "ignorePublicAcls", "blockPublicPolicy", "restrictPublicBuckets"] as const).every(
+      (k) => b.block?.[k] || inv.s3Block?.[k],
+    );
+    add({
+      kind: "S3 bucket",
+      group: "Storage",
+      id: b.name,
+      name: b.name,
+      // Findings on a bucket carry its region.
+      region: b.region,
+      exposure: through.length ? `Public through ${through.join(" and ")}` : null,
+      facts: [
+        readable && blocked ? "Blocks public access" : "",
+        b.policy?.otherAccounts.length ? `Its policy names ${plural(b.policy.otherAccounts.length, "other account")}` : "",
+      ],
+      link: dash.bucket(b.name),
+    });
+  }
+  for (const x of inv.distributions ?? [])
+    add({
+      kind: "CloudFront distribution",
+      group: "Edge",
+      id: x.id,
+      // The name DNS records point at; the hostnames it answers for are facts.
+      name: x.domainName,
+      region: GLOBAL,
+      exposure: x.enabled ? (x.viewerPolicies.includes("allow-all") ? "Serves HTTP and HTTPS" : "Serves HTTPS") : null,
+      facts: [x.enabled ? "" : "Disabled", ...x.aliases.slice(0, 2), ...x.origins.slice(0, 2).map((o) => `From ${o.domain}`), x.waf ? "Web ACL" : ""],
+      link: dash.distribution(x.id),
+    });
+
+  for (const r of inv.regions) {
+    const zone = r.name;
+    const before = rows.length;
+    const groupsOf = (ids: string[]) => (r.securityGroups ?? []).filter((g) => ids.includes(g.id));
+    for (const i of r.instances ?? []) {
+      const nics = (r.interfaces ?? []).filter((n) => n.kind === "instance" && n.owner === i.id);
+      const addresses = [...new Set([i.publicIp, ...nics.map((n) => n.publicIp)].flatMap((ip) => ip ?? []))];
+      const role = roleOfProfile(inv, i.profile);
+      add({
+        kind: "EC2 instance",
+        group: "Compute",
+        id: i.id,
+        name: i.name ?? i.id,
+        region: zone,
+        exposure: addresses.length ? `Public address ${addresses.join(", ")}` : null,
+        // Who its security groups let in, on any port, for known addresses.
+        ...rangesField(admitsOn(groupsOf([...i.securityGroups, ...nics.flatMap((n) => n.securityGroups)]), "any")),
+        facts: [
+          i.running ? "" : "Stopped",
+          role ? `Runs as ${role.name}` : i.profile ? `Instance profile ${i.profile}` : "",
+          i.imdsV2 === false ? "Metadata without a token" : "",
+          i.cluster ? `Node of EKS cluster ${i.cluster}` : "",
+        ],
+        link: dash.instance(zone, i.id),
+      });
+    }
+    for (const lb of r.loadBalancers ?? []) {
+      const ports = (lb.listeners ?? []).map((l) => `${l.protocol} ${l.port ?? ""}`.trim());
+      add({
+        kind: LOAD_BALANCER_KIND[lb.type] ?? "Load balancer",
+        group: "Networking",
+        // Findings name a load balancer by its name; AWS gives it no shorter ID.
+        id: lb.name,
+        name: lb.name,
+        region: zone,
+        exposure: lb.internetFacing ? `Internet-facing at ${lb.dnsName}` : null,
+        // A network load balancer without groups of its own names no ranges: its targets' groups decide.
+        ...rangesField(admitsOn(groupsOf(lb.securityGroups), "any")),
+        facts: [
+          lb.listeners
+            ? ports.length
+              ? `Listens on ${ports.slice(0, 4).join(", ")}${ports.length > 4 ? ` and ${ports.length - 4} more` : ""}`
+              : "No listeners"
+            : "",
+        ],
+        link: dash.loadBalancers(zone),
+      });
+    }
+    for (const db of r.databases ?? []) {
+      const address = addressOfDatabase(r, db);
+      add({
+        kind: "RDS instance",
+        group: "Databases",
+        id: db.id,
+        name: db.id,
+        region: zone,
+        exposure: db.public ? (address ? `Public address ${address}` : "Public endpoint") : null,
+        // Who its security groups let in on its port, as ADB-001 judges it.
+        ...rangesField(admitsOn(groupsOf(db.securityGroups), db.port != null ? [db.port] : "any")),
+        facts: [db.engine, db.cluster ? `In cluster ${db.cluster}` : "", db.replica ? "Read replica" : "", db.encrypted ? "" : "Not encrypted"],
+        link: dash.database(zone, db.id),
+      });
+    }
+    for (const c of r.caches ?? [])
+      add({
+        kind: "ElastiCache cluster",
+        group: "Databases",
+        id: c.id,
+        name: c.id,
+        region: zone,
+        exposure: null,
+        facts: [c.engine, c.transit ? "" : "No TLS", c.atRest ? "" : "Not encrypted at rest"],
+        link: dash.console(zone, "elasticache", `/${c.engine === "memcached" ? "memcached" : "redis"}-cluster-details/${c.id}`),
+      });
+    for (const w of r.warehouses ?? [])
+      add({
+        kind: "Redshift cluster",
+        group: "Databases",
+        id: w.id,
+        name: w.id,
+        region: zone,
+        exposure: w.public ? "Public endpoint" : null,
+        ...rangesField(admitsOn(groupsOf(w.securityGroups ?? []), w.port != null ? [w.port] : "any")),
+        facts: [w.encrypted ? "" : "Not encrypted"],
+        link: dash.console(zone, "redshiftv2", `cluster-details?cluster=${encodeURIComponent(w.id)}`),
+      });
+    for (const s of r.searchDomains ?? [])
+      add({
+        kind: "OpenSearch domain",
+        group: "Databases",
+        id: s.name,
+        name: s.name,
+        region: zone,
+        // Outside a VPC its access policy decides who gets in: one open to anyone lets every address in.
+        exposure: s.vpc ? null : s.openPolicy ? "Public endpoint open to anyone" : "Public endpoint",
+        ...rangesField(!s.vpc && s.openPolicy ? ["0.0.0.0/0", "::/0"] : []),
+        facts: [
+          s.vpc ? "In a VPC" : s.openPolicy ? "" : "Its access policy limits who gets in",
+          s.fineGrained ? "Fine-grained access control" : "",
+          s.encryptedAtRest ? "" : "Not encrypted at rest",
+        ],
+        link: dash.console(zone, "aos", `opensearch/domains/${encodeURIComponent(s.name)}`),
+      });
+    for (const t of r.tables ?? [])
+      add({
+        kind: "DynamoDB table",
+        group: "Databases",
+        id: t.name,
+        name: t.name,
+        region: zone,
+        exposure: null,
+        facts: [t.pitr === false ? "No point-in-time recovery" : t.pitr ? "Point-in-time recovery" : ""],
+        link: dash.console(zone, "dynamodbv2", `table?name=${encodeURIComponent(t.name)}`),
+      });
+    for (const f of r.functions ?? [])
+      add({
+        kind: "Lambda function",
+        group: "Compute",
+        id: f.name,
+        name: f.name,
+        region: zone,
+        exposure: f.urls?.some((u) => u.authType === "NONE") ? "Anyone can call its function URL" : f.publicPolicy ? "Anyone can invoke it" : null,
+        facts: [f.runtime ?? "", f.role ? `Runs as ${f.role}` : ""],
+        link: dash.lambda(zone, f.name),
+      });
+    for (const s of r.services ?? []) {
+      const front = frontOf(r, s);
+      add({
+        kind: "ECS service",
+        group: "Compute",
+        // Two clusters can each run a service of one name.
+        id: `${s.cluster}/${s.name}`,
+        name: s.name,
+        region: zone,
+        // Its own addresses only: what reaches it through a load balancer is the load balancer's to say.
+        exposure: s.publicIp ? "Public address on each task" : null,
+        ...rangesField(admitsOn(groupsOf(s.securityGroups), "any")),
+        facts: [
+          `Cluster ${s.cluster}`,
+          s.running != null ? `${s.running} running` : "",
+          front.length ? `Behind load balancer${front.length === 1 ? "" : "s"} ${front.map((lb) => lb.name).join(", ")}` : "",
+        ],
+        link: serviceLink(zone, s),
+      });
+    }
+    for (const k of r.kubernetes ?? []) {
+      const cidrs = k.publicEndpoint ? (k.publicAccessCidrs ?? (k.openToAll ? ["0.0.0.0/0"] : [])) : [];
+      add({
+        kind: "EKS cluster",
+        group: "Compute",
+        id: k.name,
+        name: k.name,
+        region: zone,
+        exposure: k.publicEndpoint ? (k.openToAll ? "Public endpoint open to anyone" : `Public endpoint, ${plural(cidrs.length, "allowed range")}`) : null,
+        ...rangesField(cidrs),
+        facts: [
+          k.version ? `Kubernetes ${k.version}` : "",
+          k.versionStatus === "EXTENDED_SUPPORT" ? "Extended support" : k.versionStatus === "UNSUPPORTED" ? "Unsupported version" : "",
+          k.inside?.workloads.length ? `${plural(k.inside.workloads.length, "workload")} read` : "",
+        ],
+        link: dash.console(zone, "eks", `/clusters/${encodeURIComponent(k.name)}`),
+      });
+    }
+    // The CloudFront distributions AWS runs for API Gateway's edge-optimised custom domains: DNS points at them, and
+    // they aren't among the account's own distributions.
+    for (const name of r.apiDomains ?? [])
+      add({
+        kind: "API Gateway custom domain",
+        group: "Edge",
+        id: name,
+        name,
+        region: zone,
+        exposure: "Serves HTTPS",
+        facts: ["Edge-optimised: a CloudFront distribution AWS runs"],
+        link: `https://${zone}.console.aws.amazon.com/apigateway/main/publish/domain?region=${zone}`,
+      });
+    // Networks last: every enabled region has a default VPC and its default security group, and in a region that holds
+    // nothing else they would only make the region look in use. Any other VPC or group is listed wherever it is.
+    const busy = rows.length > before;
+    for (const g of r.securityGroups ?? []) {
+      const attached = usedBy(r, g.id);
+      if (!busy && g.name === "default" && !attached.length) continue;
+      const reachable = attached.filter((n) => n.publicIp).length;
+      const open = [...new Set(g.open.map((x) => (x.protocol === "-1" ? "all traffic" : `${x.protocol} ${x.from === x.to ? x.from : `${x.from}-${x.to}`}`)))];
+      add({
+        kind: "Security group",
+        group: "Networking",
+        id: g.id,
+        name: g.name,
+        region: zone,
+        ...rangesField(admitsOn([g], "any")),
+        exposure:
+          open.length && reachable ? `Open to anyone on ${open.slice(0, 4).join(", ")}, on ${plural(reachable, "public address", "public addresses")}` : null,
+        facts: [
+          r.interfaces ? (attached.length ? `Attached to ${plural(attached.length, "network interface")}` : "Not attached") : "",
+          open.length && !reachable ? `Open to anyone on ${open.slice(0, 3).join(", ")}` : "",
+        ],
+        link: dash.securityGroup(zone, g.id),
+      });
+    }
+    for (const v of r.vpcs ?? []) {
+      if (!busy && v.isDefault) continue;
+      add({
+        kind: "VPC",
+        group: "Networking",
+        id: v.id,
+        name: v.id,
+        region: zone,
+        exposure: null,
+        facts: [v.isDefault ? "Default VPC" : "", v.flowLogs === false ? "No flow logs" : v.flowLogs ? "Flow logs" : ""],
+        link: dash.vpc(zone, v.id),
+      });
+    }
+  }
+
+  const count = new Map<string, number>();
+  for (const row of rows) if (row.region !== GLOBAL) count.set(row.region, (count.get(row.region) ?? 0) + 1);
+  return {
+    rows,
+    regions: [...count]
+      .map(([name, resources]) => ({ name, label: null, resources }))
+      .sort((a, b) => b.resources - a.resources || a.name.localeCompare(b.name)),
+    emptyRegions: inv.regions.filter((r) => !count.has(r.name)).length,
+    skippedRegions: inv.skippedRegions,
+  };
 }
 
 /**
@@ -275,14 +665,8 @@ function eksWorkloads(inv: AwsInventory, account: string): WorkloadLink[] {
 function ecsWorkloads(inv: AwsInventory, account: string): WorkloadLink[] {
   return inv.regions.flatMap((r) =>
     (r.services ?? []).map((s): WorkloadLink => {
-      const lbs = r.loadBalancers ?? [];
-      const forwardsTo = (arn: string) => lbs.filter((lb) => lb.listeners?.some((l) => l.rules?.some((rule) => rule.targetGroups.includes(arn))));
-      const front = new Set([...s.targetGroups.flatMap(forwardsTo), ...lbs.filter((lb) => s.classicLoadBalancers.includes(lb.name))]);
-      // A network load balancer can pass requests on to an application load balancer: what reaches it reaches the service.
-      for (const lb of [...front])
-        for (const g of r.targetGroups ?? [])
-          if (g.type === "alb" && lb.arn && g.targets?.some((t) => t.id === lb.arn)) for (const outer of forwardsTo(g.arn)) front.add(outer);
-      const via = [...front].filter((lb) => lb.internetFacing).map((lb) => `load balancer ${lb.name}`);
+      const front = frontOf(r, s);
+      const via = front.filter((lb) => lb.internetFacing).map((lb) => `load balancer ${lb.name}`);
       if (s.publicIp) {
         const open = (r.securityGroups ?? []).filter((g) => s.securityGroups.includes(g.id) && g.open.length);
         for (const g of open) via.push(`a public address, with ${ruleText(g.open[0])} in ${g.name || g.id}`);
@@ -299,12 +683,12 @@ function ecsWorkloads(inv: AwsInventory, account: string): WorkloadLink[] {
         group: s.cluster,
         account,
         region: r.name,
-        link: `https://${r.name}.console.aws.amazon.com/ecs/v2/clusters/${encodeURIComponent(s.cluster)}/services/${encodeURIComponent(s.name)}?region=${r.name}`,
+        link: serviceLink(r.name, s),
         containers: r.taskDefinitions?.find((t) => t.name === s.taskDefinition)?.containers ?? [],
         running: s.running,
         internet: via.length ? true : unknown ? null : false,
         via,
-        loadBalancers: [...front].map((lb) => lb.dnsName),
+        loadBalancers: front.map((lb) => lb.dnsName),
       };
     }),
   );

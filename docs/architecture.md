@@ -395,6 +395,38 @@ exposure and load balancer links carry theirs (`ranges`, any port, at most 50), 
 and load balancer rows. `resources()` and `surface()` in `src/server/scope.ts` replace `ranges` with `admits` for each
 row's entity when a page asks, and Sonar's address rows get `known`, the tags of the entries that hold the address.
 
+## The map: one entity as a picture
+
+The Map page asks `GET /api/map` for the scope on screen and draws one entity: entities are different companies,
+nothing links them, and `?entity=<id>` picks which of the entities in view. No request is sent for it and it stores
+nothing of its own: it reads what the latest scans kept. AWS's, Alibaba Cloud's and Google Cloud's scans keep a row
+per resource, which the Resources page lists and the map draws. What a scan also publishes for other platforms'
+checks (a load balancer's routing, a public address and what is open on it, a workload and its images) is joined to
+the row it is about, so each thing is drawn once.
+
+It is made in two steps (`src/server/map.ts`). **The structure** is what a scan decides: the things (a cloud's
+resource rows, load balancers with their routing, public addresses and what is open on them, the endpoints DNS can
+name, hosted projects, Pages sites, container workloads from the Images view, repositories something is built from,
+and every hostname the entity's DNS, projects or Sonar know), the lines between them (a name leads to what serves
+it, followed through other names for up to five hops; a load balancer forwards to its targets; what runs is built
+from a repository), and the address ranges each thing's own rules name. It is made once per entity and set of scans
+and kept in memory. **The reading** is joined on every request: who those ranges are, by the entity's known addresses
+(the internet, Cloudflare, a tag, or Unknown; private ranges aren't a way in from outside), and the open findings on
+each thing, matched by its ID or name in its account and location (by its ID alone where its platform's findings
+carry it, as AWS's do), by its name for a hostname, or by its location for a project or a repository. So an edit to the known addresses or to triage shows on the map at once.
+
+A thing lets a source in only when the outside reaches it at all: a rule open to anyone on a server without a public
+address reaches nobody. A view narrower than the entity (one account, one platform) draws what those accounts hold,
+with what leads to it and what it leads to in the entity's other accounts.
+
+Where every box and line goes is plain geometry in `src/shared/map-layout.ts`, with no DOM, so the same map always
+draws the same picture and a test can check it: columns for names, entry points, compute, data and code; inside a
+column a box per account and region (or DNS zone); more than six things of one kind in one place folded into one
+box until it is opened; and for who can reach what, one line per source across the top, a line dropping from it
+beside each column, and a short arrow from that line into each thing it reaches, instead of one arrow per pair. The
+page (`web/src/pages/Map.tsx`) draws that layout, pans and zooms it by a CSS transform, and lights a path by
+setting attributes on the elements already drawn, so pointing at a box redraws nothing.
+
 ## Search across the app
 
 The palette in the top bar (Ctrl+K, ⌘K or "/") asks `GET /api/search?q=…&part=quick|deep` for the scope on screen,

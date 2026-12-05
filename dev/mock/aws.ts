@@ -38,6 +38,8 @@ interface MockOptions {
   deny?: RegExp[];
   /** Extra enabled regions that refuse every request, like a region closed by a service control policy. */
   refuseRegions?: string[];
+  /** Extra enabled regions that hold only what AWS puts in every region: a default VPC and its security group. */
+  quietRegions?: string[];
   /** Options for the mock Trivy (dev/mock/trivy.ts), installed with the API. */
   trivy?: MockTrivyOptions;
 }
@@ -1088,8 +1090,21 @@ function queryMock(service: string, action: string, region: string): string | nu
       );
     case "elasticache:DescribeCacheClusters":
       return x("CacheClusters", "");
+    // A public warehouse in the group that lets anyone in on every port.
     case "redshift:DescribeClusters":
-      return x("Clusters", work ? x("Cluster", x("ClusterIdentifier", "analytics"), x("PubliclyAccessible", true), x("Encrypted", false)) : "");
+      return x(
+        "Clusters",
+        work
+          ? x(
+              "Cluster",
+              x("ClusterIdentifier", "analytics"),
+              x("PubliclyAccessible", true),
+              x("Encrypted", false),
+              x("Endpoint", x("Address", `analytics.mock.${WORK}.redshift.amazonaws.com`), x("Port", 5439)),
+              x("VpcSecurityGroups", x("VpcSecurityGroup", x("VpcSecurityGroupId", SG.legacy), x("Status", "active"))),
+            )
+          : "",
+      );
     case "sns:ListTopics":
       return x("Topics", work ? x("member", x("TopicArn", ARN("sns", "alerts"))) : "");
     case "sns:GetTopicAttributes":
@@ -1136,7 +1151,7 @@ export function installMockAws(o: MockOptions = {}): () => void {
   const real = globalThis.fetch;
   const restoreTrivy = installMockTrivy(o.trivy);
   const restoreKube = installMockKubernetes(keyLookup);
-  const regions = ["us-east-1", WORK, ...(o.refuseRegions ?? [])];
+  const regions = ["us-east-1", WORK, ...(o.quietRegions ?? []), ...(o.refuseRegions ?? [])];
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     // The metadata services of the machine Keelson runs on, when the mock says it runs on a cloud.

@@ -104,6 +104,9 @@ export async function readServices(client: AwsClient, region: string, databases:
         id: text(c, "ClusterIdentifier") ?? "",
         public: bool(c, "PubliclyAccessible") === true,
         encrypted: bool(c, "Encrypted") === true,
+        // Who its endpoint lets in is its security groups' to say, on its port.
+        securityGroups: items(c, "VpcSecurityGroups").flatMap((g) => text(g, "VpcSecurityGroupId") ?? []),
+        port: Number(text(c, "Endpoint", "Port")) || null,
       })),
     ),
     client.readIn("sns", { topics: [], httpSubscriptions: [] }, () => readSns(client, region)),

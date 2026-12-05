@@ -781,7 +781,10 @@ export interface ScanSnapshot {
   projects?: ProjectRow[];
   /** AWS: regions and the account's global resources. (Alibaba Cloud scans before Keelson listed its resources carry these too.) */
   regions?: RegionRow[];
-  /** Alibaba Cloud: every resource the checks read, and the regions that hold them. */
+  /**
+   * Every resource the checks read, and the regions (or organizational units) that hold them: the Resources page's
+   * rows, which the map and "In your infrastructure" read too. AWS, Alibaba Cloud, Google Cloud and Google Workspace.
+   */
   resources?: ResourcesView;
   /** GitHub: repositories. */
   repos?: RepoRow[];
@@ -1174,8 +1177,8 @@ export interface RegionsResponse {
 }
 
 /**
- * One cloud resource, as the Resources page lists it (Alibaba Cloud): what it is in the cloud's own words, where it
- * is, whether and how the internet reaches it, and its open findings. Only what the checks already read is shown.
+ * One cloud resource, as the Resources page lists it and the map draws it: what it is in the cloud's own words, where
+ * it is, whether and how the internet reaches it, and its open findings. Only what the checks already read is shown.
  */
 export interface ResourceRow {
   /** The product's own name for it: "ECS instance", "CLB", "OSS bucket", "Tair (Redis)". */
@@ -1201,7 +1204,19 @@ export interface ResourceRow {
   ranges?: string[];
   /** Whose addresses those ranges are, by the known addresses of the row's entity; joined on read, never stored. */
   admits?: AdmitsView | null;
+  /**
+   * Set when the platform's findings name this row by its `id` and nothing else (`namedById`): its name, where it
+   * has another, is one anything else in the same place can share. Absent: a finding may name it by its name too.
+   */
+  byId?: true;
 }
+
+/**
+ * Whether a finding's resource names the thing with this ID, on a platform whose findings carry the ID: the ID
+ * alone, "ID (…)" or "… (ID)". Never the ID as a word of a longer text: a table called "orders" isn't the key
+ * described as "orders data". The rule a `byId` row's findings are counted by, wherever they are counted.
+ */
+export const namedById = (resource: string, id: string): boolean => resource === id || resource.startsWith(`${id} (`) || resource.includes(`(${id})`);
 
 export type ResourceGroup = "Compute" | "Networking" | "Storage" | "Databases" | "Identity" | "Edge";
 export const RESOURCE_GROUPS: ResourceGroup[] = ["Compute", "Networking", "Storage", "Databases", "Identity", "Edge"];

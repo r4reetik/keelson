@@ -30,7 +30,9 @@ import { PROVIDER } from "../src/providers/index.ts";
 import { ACCOUNT_ID_PATTERN, PROVIDERS, PROVIDER_INFO, providerForId, providerList, providerOfUrl, zoneWord } from "../src/shared/providers.ts";
 import { makeApp } from "./helpers/app.ts";
 import { filterFindings } from "../src/shared/filters.ts";
-import type { Finding, ScanSnapshot } from "../src/shared/api.ts";
+import type { Finding, ResourceRow, ResourcesResponse, ScanSnapshot } from "../src/shared/api.ts";
+import type { SearchResponse } from "../src/shared/search.ts";
+import { MOCK_KNOWN } from "../dev/mock/addresses.ts";
 import { CHECKS } from "../src/providers/catalog.ts";
 
 function setup(o: { cloudflare?: boolean; vercel?: boolean } = {}) {
@@ -113,6 +115,197 @@ describe("AWS scan against the mocked API", () => {
       assert.ok(!stored.includes(secret), `a credential found in configuration is reported by kind, never stored: ${secret}`);
     assert.ok(!stored.includes("mock-secret-value"), "a listener rule's header condition keeps the header's name, never its value");
     assert.equal(repo.accounts.get(MOCK_AWS_ACCOUNT)!.name, "mock-aws", "the account takes its alias as its name");
+
+    // The row kept for each resource holds what it is, how it is reached and a few facts, and nothing a policy,
+    // a variable or a script said.
+    const rows = (snapshotOf(repo) as ScanSnapshot).resources!.rows;
+    assert.ok(rows.length > 0);
+    assert.deepEqual(
+      [...new Set(rows.flatMap((r) => Object.keys(r)))].sort(),
+      ["byId", "exposure", "facts", "findings", "group", "id", "kind", "link", "name", "ranges", "region"],
+      "a row has no place for anything else",
+    );
+    const kept = JSON.stringify(rows);
+    assert.ok(!/Statement|Principal|Effect|arn:aws/.test(kept), "a row says what a policy amounts to, never the policy or the ARNs it names");
+    for (const secret of [MOCK_AWS_SECRET_VALUE, MOCK_AWS_USER_DATA_KEY, MOCK_AWS_TASK_TOKEN, MOCK_AWS_BUILD_PASSWORD, MOCK_AWS_SNS_SECRET, MOCK_AWS_KEY_ID])
+      assert.ok(!kept.includes(secret), `a row never holds a credential: ${secret}`);
+    assert.ok(!/SECRET|TOKEN|PASSWORD|API_KEY/.test(kept), "nor a variable's name");
+  });
+
+  test("every resource is kept as a row, with how the internet reaches it and who its security groups let in", async () => {
+    const { repo, scanner } = setup();
+    await scanner.start("test").done;
+    const view = (snapshotOf(repo) as ScanSnapshot).resources!;
+    const one = (kind: string, name: string): ResourceRow => {
+      const found = view.rows.filter((r) => r.kind === kind && r.name === name);
+      assert.equal(found.length, 1, `one ${kind} named ${name}`);
+      return found[0];
+    };
+    assert.deepEqual(
+      [...new Set(view.rows.map((r) => r.kind))].sort(),
+      [
+        "API Gateway custom domain",
+        "Application load balancer",
+        "Classic load balancer",
+        "CloudFront distribution",
+        "DynamoDB table",
+        "EC2 instance",
+        "ECS service",
+        "EKS cluster",
+        "ElastiCache cluster",
+        "IAM role",
+        "IAM user",
+        "Lambda function",
+        "OpenSearch domain",
+        "RDS instance",
+        "Redshift cluster",
+        "S3 bucket",
+        "Security group",
+        "VPC",
+      ],
+      "each in AWS's own words",
+    );
+    assert.deepEqual(
+      view.regions.map((r) => r.name),
+      ["eu-west-1", "us-east-1"],
+    );
+
+    // Instances: one with a public address, one without. Each keeps the ranges of its groups, on any port.
+    const web = one("EC2 instance", "web-1");
+    assert.deepEqual([web.id, web.region, web.group, web.exposure], ["i-0web00000000000001", "eu-west-1", "Compute", "Public address 198.51.100.50"]);
+    assert.ok(web.ranges!.includes("0.0.0.0/0") && web.ranges!.includes(MOCK_KNOWN.netskope) && web.ranges!.includes(MOCK_KNOWN.office));
+    assert.ok(web.facts.includes("Runs as web-admin-role") && web.facts.includes("Metadata without a token"));
+    assert.match(web.link!, /console\.aws\.amazon\.com\/ec2\/.*i-0web00000000000001/);
+    assert.ok(web.findings.critical + web.findings.high > 0, "its open findings are counted on it");
+    const worker = one("EC2 instance", "worker-1");
+    assert.equal(worker.exposure, null, "nothing outside reaches an instance without a public address");
+    assert.ok(worker.facts.includes("Node of EKS cluster prod"));
+
+    // Load balancers, in AWS's words for each kind.
+    assert.match(one("Application load balancer", "web-alb").exposure!, /^Internet-facing at web-alb-\d+\.eu-west-1\.elb\.amazonaws\.com$/);
+    assert.deepEqual(one("Application load balancer", "web-alb").facts, ["Listens on HTTP 80, HTTPS 443"]);
+    assert.equal(one("Classic load balancer", "legacy-elb").exposure, null, "an internal one answers nobody outside");
+
+    // Databases: a public one is named by its interface's address, and lets in who its groups admit on its own port.
+    const orders = one("RDS instance", "orders-db");
+    assert.equal(orders.exposure, "Public address 198.51.100.70");
+    assert.deepEqual(orders.ranges, ["0.0.0.0/0", MOCK_KNOWN.bank, MOCK_KNOWN.otherOffice]);
+    assert.ok(!orders.ranges!.includes(MOCK_KNOWN.netskope), "a range another group admits on SSH isn't a way into the database");
+    const warehouse = one("Redshift cluster", "analytics");
+    assert.deepEqual([warehouse.exposure, warehouse.ranges], ["Public endpoint", ["0.0.0.0/0"]]);
+    assert.equal(one("ElastiCache cluster", "sessions").exposure, null);
+    assert.equal(one("DynamoDB table", "orders").exposure, null);
+    assert.equal(one("OpenSearch domain", "logs").exposure, "Public endpoint open to anyone");
+
+    // Storage and what answers visitors.
+    assert.equal(one("S3 bucket", "mock-public-assets").exposure, "Public through its bucket policy");
+    assert.equal(one("S3 bucket", "mock-backups").exposure, null);
+    assert.deepEqual(one("S3 bucket", "mock-logs").facts, ["Its policy names 1 other account"]);
+    const distribution = view.rows.find((r) => r.kind === "CloudFront distribution")!;
+    assert.deepEqual([distribution.region, distribution.exposure, distribution.facts[0]], ["Global", "Serves HTTP and HTTPS", "cdn.mock.example"]);
+    assert.ok(distribution.findings.high + distribution.findings.medium + distribution.findings.low > 0, "found by the ID its findings carry");
+
+    // Compute that isn't a server.
+    assert.equal(one("Lambda function", "thumbnailer").exposure, "Anyone can call its function URL");
+    assert.equal(one("Lambda function", "billing-export").exposure, null);
+    const service = one("ECS service", "web");
+    assert.deepEqual([service.id, service.exposure, service.facts], ["main/web", null, ["Cluster main", "2 running", "Behind load balancer web-alb"]]);
+    assert.equal(one("EKS cluster", "prod").exposure, "Public endpoint open to anyone");
+    const narrowed = one("EKS cluster", "legacy");
+    assert.deepEqual([narrowed.region, narrowed.exposure, narrowed.ranges], ["us-east-1", "Public endpoint, 1 allowed range", ["203.0.113.0/24"]]);
+
+    // Who can do what, and the rules that decide who gets in.
+    assert.deepEqual(
+      [one("IAM user", "alex").region, one("IAM user", "alex").group, one("IAM user", "alex").facts],
+      ["Global", "Identity", ["Console, no MFA", "1 access key", "Administrator"]],
+    );
+    assert.deepEqual(one("IAM role", "partner-access").facts, ["Trusts anyone", "Administrator"]);
+    assert.deepEqual(one("IAM role", "vendor-monitoring").facts, ["Trusts another account"], "in a word, never the account's ID");
+    assert.deepEqual(one("IAM role", "github-deploy").facts, ["Trusts GitHub Actions"]);
+    assert.ok(!view.rows.some((r) => r.kind === "IAM role" && r.name.startsWith("AWSServiceRoleFor")), "AWS's own roles for its services aren't listed");
+    const admin = one("Security group", "admin-access");
+    assert.deepEqual(
+      [admin.group, admin.exposure, admin.facts, admin.ranges],
+      [
+        "Networking",
+        "Open to anyone on tcp 22, on 1 public address",
+        ["Attached to 1 network interface"],
+        ["0.0.0.0/0", MOCK_KNOWN.netskope, MOCK_KNOWN.office],
+      ],
+    );
+    assert.ok(admin.findings.critical + admin.findings.high + admin.findings.medium > 0, "found by the ID in its findings' resource");
+    // A name is a tag anything can share: the group and the ECS service called "web" aren't the image repository
+    // called "web", whose findings stay its own.
+    assert.ok(findingsOf(repo).some((f) => f.zone === "eu-west-1" && f.resource === "web"));
+    for (const shared of [one("Security group", "web"), one("ECS service", "web")])
+      assert.deepEqual(Object.values(shared.findings).filter(Boolean), [], `${shared.kind} ${shared.name}`);
+    // Nor is a name a word of a longer one: the table "orders" isn't the KMS key described as "orders data".
+    const inWork = findingsOf(repo).filter((f) => f.zone === "eu-west-1");
+    assert.ok(inWork.some((f) => f.resource.startsWith("orders data (")));
+    const table = Object.values(one("DynamoDB table", "orders").findings).reduce((a, b) => a + b, 0);
+    assert.equal(table, inWork.filter((f) => f.resource === "orders").length, "the table's own findings and no others");
+    assert.ok(table > 0);
+    assert.ok(
+      view.rows.every((r) => r.byId === true),
+      "every row says its findings carry its ID, so the map counts them the same way",
+    );
+    const unused = one("Security group", "legacy-open");
+    assert.deepEqual([unused.exposure, unused.facts], [null, ["Not attached", "Open to anyone on all traffic"]], "open, but on nothing: not exposed");
+    assert.deepEqual(view.rows.find((r) => r.kind === "VPC" && r.region === "eu-west-1")!.facts, ["No flow logs"]);
+  });
+
+  test("a region that holds nothing else isn't made to look in use by its default VPC and security group", async () => {
+    restore();
+    install({ quietRegions: ["ap-south-1"], refuseRegions: ["me-south-1"] });
+    try {
+      const { repo, scanner } = setup();
+      await scanner.start("test").done;
+      const view = (snapshotOf(repo) as ScanSnapshot).resources!;
+      assert.ok(!view.rows.some((r) => r.region === "ap-south-1"), "nothing of the quiet region is a row");
+      assert.deepEqual(
+        view.regions.map((r) => r.name),
+        ["eu-west-1", "us-east-1"],
+      );
+      assert.deepEqual([view.emptyRegions, view.skippedRegions], [1, ["me-south-1"]]);
+      assert.ok(
+        view.rows.some((r) => r.kind === "VPC" && r.region === "us-east-1" && r.facts.includes("Default VPC")),
+        "where something else is, the default network is listed with it",
+      );
+      // Rows don't wait for the lists a scan shares with other platforms, which a skipped region withholds.
+      assert.equal((snapshotOf(repo) as ScanSnapshot).links!.awsLoadBalancers, undefined);
+      assert.ok(view.rows.some((r) => r.kind === "Application load balancer"));
+    } finally {
+      restore();
+      install();
+    }
+  });
+
+  test("the Resources page, the report and the search list AWS's rows, with whose addresses each lets in", async () => {
+    const t = makeApp({ configured: true });
+    try {
+      seedAws(t.repo, t.vault, { entity: "Mock Group" });
+      await t.scanner.start("manual").done;
+      const snap = JSON.parse(t.repo.scans.latest(MOCK_AWS_ACCOUNT)!.snapshot as string) as ScanSnapshot;
+      assert.ok(snap.regions!.length > 0, "the Regions page still has its rows");
+      const listed = ((await t.json(`/api/resources?scope=a:${MOCK_AWS_ACCOUNT}`)) as ResourcesResponse).resources!;
+      assert.equal(listed.rows.length, snap.resources!.rows.length);
+      assert.equal(listed.place, undefined, "its rows are in regions");
+      const web = listed.rows.find((r) => r.kind === "EC2 instance" && r.name === "web-1")!;
+      assert.deepEqual([web.accountId, web.account, "ranges" in web], [MOCK_AWS_ACCOUNT, "mock-aws", false]);
+      assert.ok(web.admits!.labels.includes("Internet"), "ranges are read as whose they are when the page asks");
+      // A view of every account lists AWS's rows beside the other clouds'.
+      const all = ((await t.json("/api/resources?scope=all")) as ResourcesResponse).resources!;
+      assert.ok(all.rows.some((r) => r.accountId === MOCK_AWS_ACCOUNT));
+
+      const found = (await t.json("/api/search?q=worker-1&scope=all")) as SearchResponse;
+      const hit = found.groups.find((g) => g.kind === "resource")!.hits.find((h) => h.title === "worker-1")!;
+      assert.equal(hit.href, "/resources?q=i-0worker0000000001", "a result opens the page that lists it");
+      const report = (await t.json("/api/report?scope=all")) as { resources: ResourceRow[] | null; regions: unknown[] | null };
+      assert.ok(report.resources!.some((r) => r.id === "i-0worker0000000001"));
+      assert.ok(report.regions!.length > 0);
+    } finally {
+      t.cleanup();
+    }
   });
 
   test("load balancers are published with their routing down to the targets, and public addresses with what anyone can reach", async () => {

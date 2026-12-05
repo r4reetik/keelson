@@ -20,6 +20,7 @@ import {
   ShareNetworkIcon,
   AddressBookIcon,
   GlobeIcon,
+  GraphIcon,
   ListChecksIcon,
   StackIcon,
   ShieldWarningIcon,
@@ -72,6 +73,13 @@ export const ROUTES: RouteDef[] = [
     parent: "/findings",
     page: page(() => import("./pages/Finding.tsx"), "FindingPage"),
   },
+  {
+    path: "/map",
+    label: "Map",
+    group: "Posture",
+    icon: GraphIcon,
+    page: page(() => import("./pages/Map.tsx"), "MapPage"),
+  },
   { path: "/triaged", label: "Triaged", group: "Posture", icon: ClipboardTextIcon, page: page(() => import("./pages/Triaged.tsx"), "TriagedPage") },
   {
     path: "/compliance",
@@ -109,7 +117,7 @@ export const ROUTES: RouteDef[] = [
     label: "Resources",
     group: "Inventory",
     icon: CubeIcon,
-    providers: ["alibaba", "gcp", "googleworkspace"],
+    providers: ["aws", "alibaba", "gcp", "googleworkspace"],
     page: page(() => import("./pages/Resources.tsx"), "ResourcesPage"),
   },
   {

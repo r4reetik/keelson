@@ -27,6 +27,7 @@ import { dependencyRoutes, sbomRoutes } from "./routes/dependencies.ts";
 import { complianceRoutes } from "./routes/compliance.ts";
 import { imageBuildRoutes, imageRoutes } from "./routes/images.ts";
 import { searchRoutes } from "./routes/search.ts";
+import { mapRoutes } from "./routes/map.ts";
 import { passwordRefusal, ssoRoutes } from "./routes/sso.ts";
 import { SingleSignOn } from "./sso.ts";
 
@@ -68,6 +69,7 @@ export function createApp(ctx: AppContext) {
   complianceRoutes(scoped, ctx);
   imageRoutes(scoped, ctx);
   searchRoutes(scoped, ctx);
+  mapRoutes(scoped, ctx);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
   app.get("*", (c) => serveWeb(c, ctx.webDir));

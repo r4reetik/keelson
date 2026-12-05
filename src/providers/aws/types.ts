@@ -589,7 +589,8 @@ export interface AwsRegion {
   notebooks?: { name: string; internet: boolean }[] | null;
   searchDomains?: AwsSearchDomain[] | null;
   caches?: { id: string; engine: string; transit: boolean; atRest: boolean }[] | null;
-  warehouses?: { id: string; public: boolean; encrypted: boolean }[] | null;
+  /** Redshift clusters. `securityGroups` and `port` say who its public endpoint lets in; absent in an inventory read before they were kept. */
+  warehouses?: { id: string; public: boolean; encrypted: boolean; securityGroups?: string[]; port?: number | null }[] | null;
   topics?: { name: string; public: boolean }[] | null;
   /** SNS subscriptions that deliver over plain HTTP: the topic and the endpoint's host, never its path. */
   httpSubscriptions?: { topic: string; host: string }[] | null;

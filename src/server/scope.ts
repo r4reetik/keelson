@@ -248,7 +248,6 @@ export function regions(scans: AccountScan[]): RegionRow[] | null {
   return scans.flatMap(({ account, scan }) => tag(scan.snap.regions, account).map((r) => ({ ...r, provider: account.provider })));
 }
 
-/** Every account's cloud resources (Alibaba Cloud), rows and regions tagged with their account. */
 /** Gives the address book an entity's rows are labelled with: the known addresses for every entity and its own. */
 export type BookFor = (entityId: number) => AddressBook;
 
@@ -259,6 +258,7 @@ function labelled<T extends { ranges?: string[]; admits?: AdmitsView | null }>(r
   return { ...rest, admits: book.admits(ranges) } as T;
 }
 
+/** Every account's cloud resources, rows and regions tagged with their account. */
 export function resources(scans: AccountScan[], bookFor?: BookFor): ResourcesView | null {
   const views = scans.filter((s) => s.scan.snap.resources);
   if (!views.length) return null;

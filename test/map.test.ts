@@ -1,0 +1,974 @@
+// The map (src/shared/map.ts): what a scan decides (src/server/map.ts), who each
+// thing lets in and its open findings joined when it is read, how it is laid out
+// (src/shared/map-layout.ts), and the route, with entities staying apart. Fixtures
+// are made-up names and documentation addresses (203.0.113.0/24, 198.51.100.0/24,
+// 192.0.2.0/24).
+
+import { test, describe } from "node:test";
+import assert from "node:assert/strict";
+import { mapStructure, mapView } from "../src/server/map.ts";
+import type { EntityScan } from "../src/server/locate.ts";
+import { AddressBook, BUILT_IN, type KnownAddressRow } from "../src/shared/known-addresses.ts";
+import {
+  FOLD_OVER,
+  groupKey,
+  layoutMap,
+  MAX_TAG_RAILS,
+  OTHER_TAGS,
+  pathThrough,
+  railIndex,
+  railsOf,
+  shownIds,
+  type MapFilter,
+} from "../src/shared/map-layout.ts";
+import type { MapNode, MapResponse, MapSource, MapView } from "../src/shared/map.ts";
+import { emptyCounts, totalScored } from "../src/shared/severity.ts";
+import type { Finding, ProjectRow, RepoRow, ResourceRow } from "../src/shared/api.ts";
+import type { WorkloadRow } from "../src/shared/images.ts";
+import { makeApp } from "./helpers/app.ts";
+import { installMockCloudflare, MOCK_ACCOUNT, MOCK_ACCOUNT_2, MOCK_TOKEN, MOCK_TOKEN_2 } from "../dev/mock/cloudflare.ts";
+import { installMockAws, MOCK_AWS_ACCOUNT, MOCK_AWS_TOKEN } from "../dev/mock/aws.ts";
+import { seedAccount, seedAws } from "../dev/mock/accounts.ts";
+import { seedKnownAddresses } from "../dev/mock/addresses.ts";
+
+const LB = "web-alb-123.eu-west-1.elb.amazonaws.com";
+const CDN = "d111abcdef8.cloudfront.net";
+const WEB_IP = "203.0.113.10";
+const API_IP = "203.0.113.20";
+const OFFICE = "198.51.100.0/24";
+const STRANGER = "192.0.2.0/24";
+const AWS = "111122223333";
+const ALI = "5000000000000001";
+
+const record = (name: string, type: string, target: string, proxied = false) => ({ host: `${name}.example.com`, zone: "example.com", type, target, proxied });
+
+const dns: EntityScan = {
+  provider: "cloudflare",
+  accountId: "cf1",
+  account: "Example DNS",
+  snap: {
+    links: {
+      cloudflareDns: [
+        record("app", "CNAME", LB, true),
+        record("www", "CNAME", "app.example.com"),
+        record("direct", "A", WEB_IP),
+        record("mail", "CNAME", "mx.vendor.example"),
+        record("_acme-challenge", "CNAME", "token.vendor.example"),
+        record("static", "CNAME", CDN),
+        record("site", "CNAME", "cname.hosting.example"),
+      ],
+    },
+  },
+};
+
+const aws: EntityScan = {
+  provider: "aws",
+  accountId: AWS,
+  account: "example-aws",
+  snap: {
+    links: {
+      awsLoadBalancers: [
+        {
+          name: "web-alb",
+          dnsName: LB,
+          account: "example-aws",
+          region: "eu-west-1",
+          type: "application",
+          internetFacing: true,
+          web: "open",
+          waf: false,
+          ranges: ["0.0.0.0/0"],
+          listeners: [
+            {
+              port: 443,
+              protocol: "HTTPS",
+              routes: [
+                {
+                  rule: "default",
+                  hosts: [],
+                  paths: [],
+                  conditions: [],
+                  action: "forward",
+                  authenticates: false,
+                  detail: null,
+                  targets: [
+                    { kind: "instance", id: "i-0aaa", name: "web-1", group: "web", port: 8080, health: "healthy", publicIp: WEB_IP, openOnPort: true },
+                    { kind: "instance", id: "i-0bbb", name: "web-2", group: "web", port: 8080, health: "healthy", publicIp: null, openOnPort: null },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      awsExposure: [
+        {
+          ip: WEB_IP,
+          account: "example-aws",
+          region: "eu-west-1",
+          resource: "instance web-1 (i-0aaa)",
+          open: [{ protocol: "tcp", from: 22, to: 22, groups: ["sg-1"] }],
+          ranges: ["0.0.0.0/0", OFFICE, STRANGER, "10.0.0.0/8"],
+        },
+        { ip: "203.0.113.30", account: "example-aws", region: "eu-west-1", resource: "NAT gateway eni-1", open: [], ranges: [] },
+      ],
+      awsEndpoints: [
+        { kind: "cloudfront", name: CDN },
+        { kind: "s3", name: "example-assets" },
+      ],
+    },
+  },
+};
+
+const row = (o: Partial<ResourceRow> & Pick<ResourceRow, "kind" | "group" | "id" | "name">): ResourceRow => ({
+  region: "cn-hangzhou",
+  exposure: null,
+  facts: [],
+  link: null,
+  findings: emptyCounts(),
+  ...o,
+});
+
+const alibaba: EntityScan = {
+  provider: "alibaba",
+  accountId: ALI,
+  account: "example-alibaba",
+  snap: {
+    resources: {
+      regions: [{ name: "cn-hangzhou", label: "China (Hangzhou)", resources: 5 }],
+      emptyRegions: 0,
+      skippedRegions: [],
+      rows: [
+        row({ kind: "ECS instance", group: "Compute", id: "i-ali1", name: "api-1", exposure: `Public address ${API_IP}`, ranges: [OFFICE] }),
+        // Its group lets anyone in, but it has no public address: nobody outside reaches it.
+        row({ kind: "ECS instance", group: "Compute", id: "i-ali2", name: "batch-1", ranges: ["0.0.0.0/0"] }),
+        row({ kind: "RDS", group: "Databases", id: "rm-1", name: "orders", exposure: "Public endpoint", ranges: [STRANGER] }),
+        row({ kind: "OSS bucket", group: "Storage", id: "example-public", name: "example-public", region: "Global", exposure: "Anyone can read it" }),
+        row({ kind: "Security group", group: "Networking", id: "sg-ali", name: "web", ranges: ["0.0.0.0/0"] }),
+        row({ kind: "RAM user", group: "Identity", id: "u-1", name: "deploy", region: "Global" }),
+      ],
+    } as EntityScan["snap"]["resources"],
+  },
+};
+
+const github: EntityScan = {
+  provider: "github",
+  accountId: "gh_1",
+  account: "example-org",
+  snap: {
+    links: { githubOrgs: ["example-org"] },
+    repos: [
+      { name: "web", owner: "example-org", url: "https://code.example/example-org/web", visibility: "private", archived: false },
+      { name: "unused", owner: "example-org", url: "https://code.example/example-org/unused", visibility: "private", archived: false },
+    ] as unknown as RepoRow[],
+  },
+};
+
+const hosting: EntityScan = {
+  provider: "vercel",
+  accountId: "team_1",
+  account: "Example Web",
+  snap: {
+    projects: [
+      {
+        id: "prj_1",
+        name: "site",
+        domains: ["site.example.com"],
+        productionUrls: "Public",
+        previews: "Protected",
+        framework: "nextjs",
+        firewall: true,
+        git: "example-org/web",
+      },
+    ] as unknown as ProjectRow[],
+  },
+};
+
+const workloads = [
+  {
+    provider: "aws",
+    kind: "ECS service",
+    name: "checkout",
+    group: "main",
+    account: "example-aws",
+    accountId: AWS,
+    region: "eu-west-1",
+    link: null,
+    running: 2,
+    internet: true,
+    via: ["load balancer web-alb"],
+    loadBalancers: [LB],
+    hosts: [],
+    containers: [
+      {
+        name: "app",
+        image: "registry.example/checkout@sha256:abc",
+        imageId: "img1",
+        unscanned: null,
+        vulns: { critical: 2, high: 3, medium: 1, low: 0 },
+        exploited: 1,
+      },
+    ],
+  },
+] as unknown as WorkloadRow[];
+
+const scans = [dns, aws, alibaba, github, hosting];
+const structure = () =>
+  mapStructure({
+    scans,
+    workloads,
+    buildersOf: (id) => (id === "img1" ? [{ repo: "example-org/web", accountId: "gh_1", how: "workflow", workflow: "build.yml", revision: null }] : []),
+  });
+
+const entry = (cidr: string, tags: string[]): KnownAddressRow => ({
+  id: 1,
+  cidr,
+  tags,
+  note: null,
+  entityId: null,
+  updatedAt: "2026-12-01T00:00:00Z",
+  updatedBy: null,
+});
+const NOBODY = new AddressBook([]);
+const OFFICE_KNOWN = new AddressBook([entry(OFFICE, ["Office"])]);
+
+const finding = (o: Partial<Finding>): Finding =>
+  ({ fingerprint: `fp-${o.checkId}-${o.accountId}-${o.resource}`, settled: false, severity: "medium", title: o.checkId, zone: null, ...o }) as Finding;
+const FINDINGS = [
+  finding({ checkId: "ANW-001", accountId: AWS, zone: "eu-west-1", resource: "web-1 (i-0aaa)", severity: "low", title: "Something small" }),
+  finding({ checkId: "ANW-002", accountId: AWS, zone: "eu-west-1", resource: "web-1 (i-0aaa)", severity: "critical", title: "SSH open to anyone" }),
+  finding({ checkId: "ANW-003", accountId: AWS, zone: "eu-west-1", resource: "web-1 (i-0aaa)", severity: "high", settled: true }),
+  // The same name in another account is another thing.
+  finding({ checkId: "LNW-001", accountId: ALI, zone: "cn-hangzhou", resource: "web-1 (i-0aaa)", severity: "high" }),
+  finding({ checkId: "DNS-001", accountId: "cf1", zone: "example.com", resource: "app.example.com CNAME", severity: "high" }),
+  finding({ checkId: "GBR-001", accountId: "gh_1", zone: "web", resource: "main", severity: "medium" }),
+  finding({ checkId: "VFW-001", accountId: "team_1", zone: "site", resource: "site", severity: "low" }),
+];
+
+const view = (book = OFFICE_KNOWN, inView: Set<string> | null = null) => mapView(structure(), book, FINDINGS, inView);
+const by = (v: MapView, name: string, kind?: string) => {
+  const found = v.nodes.filter((n) => n.name === name && (!kind || n.kind === kind));
+  assert.equal(found.length, 1, `one ${kind ?? "thing"} named ${name}, found ${found.length}`);
+  return found[0];
+};
+const edge = (v: MapView, from: MapNode, to: MapNode) => v.edges.find((e) => e.from === from.id && e.to === to.id);
+const names = (v: MapView) => v.nodes.map((n) => n.name).sort();
+const sourcesOf = (n: MapNode) => n.reach.map((r) => r.source);
+
+describe("what a scan decides", () => {
+  test("a name is followed to what serves it: a load balancer, through another name, an address, a distribution, a project", () => {
+    const v = view();
+    const lb = by(v, "web-alb");
+    assert.equal(lb.column, "edge");
+    assert.equal(lb.kind, "Application load balancer");
+    assert.deepEqual(edge(v, by(v, "app.example.com"), lb), { from: "host:app.example.com", to: lb.id, kind: "dns", label: "CNAME record", proxied: true });
+    const through = edge(v, by(v, "www.example.com"), lb)!;
+    assert.equal(through.label, "CNAME record, through app.example.com");
+    assert.equal(through.proxied, true, "what it goes through is proxied, so it is");
+    assert.equal(edge(v, by(v, "direct.example.com"), by(v, "web-1"))?.label, "A record");
+    assert.equal(edge(v, by(v, "static.example.com"), by(v, CDN))?.kind, "dns");
+    assert.equal(edge(v, by(v, "site.example.com"), by(v, "site", "Project"))?.label, "Served by the project");
+
+    const mail = by(v, "mail.example.com");
+    assert.equal(mail.outside, true, "it leads to nothing in the connected accounts");
+    assert.ok(!v.edges.some((e) => e.from === mail.id));
+    assert.ok(!names(v).some((n) => n.startsWith("_")), "a certificate validation record isn't a hostname");
+    assert.ok(v.nodes.filter((n) => n.column === "names").every((n) => n.section === "zone:example.com" && n.sectionLabel === "example.com"));
+  });
+
+  test("a load balancer forwards to its targets, and one with an open public address can be reached past it", () => {
+    const v = view();
+    const lb = by(v, "web-alb");
+    const web1 = by(v, "web-1");
+    assert.equal(web1.kind, "EC2 instance");
+    assert.equal(web1.detail, "i-0aaa", "the address list and the target group name one instance, drawn once");
+    assert.deepEqual(edge(v, lb, web1), { from: lb.id, to: web1.id, kind: "route", label: "443 HTTPS to port 8080", bypass: true });
+    const web2 = by(v, "web-2");
+    assert.equal(edge(v, lb, web2)?.bypass, undefined);
+    assert.deepEqual(web2.reach, [], "only the load balancer reaches it");
+    assert.ok(!names(v).some((n) => /NAT gateway/.test(n)), "a NAT gateway takes nothing in");
+    assert.ok(lb.facts.includes("Listens on 443 HTTPS") && lb.facts.includes("No WAF web ACL"));
+  });
+
+  test("a cloud's rows are things, except identities, networks and rules; a row keeps its region's name for people", () => {
+    const v = view();
+    assert.equal(by(v, "api-1").sectionLabel, "example-alibaba · China (Hangzhou)");
+    assert.equal(by(v, "orders").column, "data");
+    assert.equal(by(v, "example-public").column, "data");
+    assert.ok(!v.nodes.some((n) => n.kind === "Security group" || n.kind === "RAM user"));
+    assert.match(v.notes.join(" "), /^AWS: the map shows what has a public address/, "a cloud without rows says what it leaves out");
+    assert.equal(v.notes.length, 1);
+  });
+
+  test("a workload is drawn with what its images hold and the repository that builds it; a repository nothing is built from isn't", () => {
+    const v = view();
+    const checkout = by(v, "checkout");
+    assert.deepEqual(checkout.vulns, { images: 1, scanned: 1, critical: 2, high: 3, exploited: 1 });
+    assert.deepEqual(checkout.reach, [], "it is reached through its load balancer, not on its own");
+    assert.equal(edge(v, by(v, "web-alb"), checkout)?.kind, "route");
+    const repo = by(v, "web", "Repository");
+    assert.equal(repo.column, "code");
+    assert.equal(repo.page, "/repositories/gh_1/web");
+    assert.equal(edge(v, checkout, repo)?.label, "Built from");
+    assert.equal(edge(v, by(v, "site", "Project"), repo)?.label, "Deploys from");
+    assert.ok(!names(v).includes("unused"));
+  });
+});
+
+describe("a cloud that lists its resources row by row and also publishes them for other platforms' checks", () => {
+  const WEB_IP_2 = "203.0.113.11";
+  const DB_IP = "203.0.113.40";
+  const INTERNAL = "internal-legacy-elb-9.eu-west-1.elb.amazonaws.com";
+  const at = (o: Partial<ResourceRow> & Pick<ResourceRow, "kind" | "group" | "id" | "name">) => row({ region: "eu-west-1", ...o });
+  const rows: ResourceRow[] = [
+    at({ kind: "S3 bucket", group: "Storage", id: "example-assets", name: "example-assets" }),
+    at({ kind: "S3 bucket", group: "Storage", id: "example-private", name: "example-private" }),
+    at({ kind: "CloudFront distribution", group: "Edge", id: "E1EXAMPLE", name: CDN, region: "Global", exposure: "Serves HTTPS" }),
+    // Two public addresses, one instance.
+    at({
+      kind: "EC2 instance",
+      group: "Compute",
+      id: "i-0aaa",
+      name: "web-1",
+      exposure: `Public address ${WEB_IP}, ${WEB_IP_2}`,
+      ranges: ["0.0.0.0/0", OFFICE],
+    }),
+    at({ kind: "EC2 instance", group: "Compute", id: "i-0bbb", name: "web-2" }),
+    // Nothing outside reaches these: only a row says they exist.
+    at({ kind: "EC2 instance", group: "Compute", id: "i-0ccc", name: "batch-9", ranges: ["0.0.0.0/0"] }),
+    at({ kind: "RDS instance", group: "Databases", id: "ledger-db", name: "ledger-db", facts: ["postgres"] }),
+    at({ kind: "DynamoDB table", group: "Databases", id: "sessions", name: "sessions" }),
+    at({
+      kind: "Application load balancer",
+      group: "Networking",
+      id: "web-alb",
+      name: "web-alb",
+      exposure: `Internet-facing at ${LB}`,
+      facts: ["Listens on HTTPS 443"],
+    }),
+    at({ kind: "Classic load balancer", group: "Networking", id: "legacy-elb", name: "legacy-elb", facts: ["Listens on TCP 8443"] }),
+    // A public database whose interface the scan could name, and one it couldn't.
+    at({ kind: "RDS instance", group: "Databases", id: "orders-db", name: "orders-db", exposure: `Public address ${DB_IP}`, ranges: ["0.0.0.0/0", STRANGER] }),
+    at({ kind: "RDS instance", group: "Databases", id: "reports-db", name: "reports-db", exposure: "Public endpoint", ranges: [OFFICE] }),
+    at({ kind: "Lambda function", group: "Compute", id: "resize", name: "resize" }),
+    // A service of one name in each of two clusters.
+    at({ kind: "ECS service", group: "Compute", id: "main/checkout", name: "checkout", facts: ["Cluster main", "2 running"] }),
+    at({ kind: "ECS service", group: "Compute", id: "spare/checkout", name: "checkout", facts: ["Cluster spare"] }),
+    at({ kind: "EKS cluster", group: "Compute", id: "prod", name: "prod", exposure: "Public endpoint, 1 allowed range", ranges: [OFFICE] }),
+    at({ kind: "Security group", group: "Networking", id: "sg-1", name: "web", ranges: ["0.0.0.0/0"] }),
+  ];
+  const links = aws.snap.links!;
+  const target = (kind: string, id: string) => ({ kind, id, name: null, group: "web", port: null, health: null, publicIp: null, openOnPort: null });
+  const both: EntityScan = {
+    ...aws,
+    snap: {
+      resources: { rows, regions: [{ name: "eu-west-1", label: null, resources: rows.length }], emptyRegions: 0, skippedRegions: [] },
+      links: {
+        ...links,
+        awsLoadBalancers: [
+          {
+            ...links.awsLoadBalancers![0],
+            listeners: [
+              {
+                ...links.awsLoadBalancers![0].listeners[0],
+                routes: [
+                  {
+                    ...links.awsLoadBalancers![0].listeners[0].routes![0],
+                    targets: [...links.awsLoadBalancers![0].listeners[0].routes![0].targets!, target("lambda", "resize")],
+                  },
+                ],
+              },
+            ],
+          },
+          {
+            ...links.awsLoadBalancers![0],
+            name: "legacy-elb",
+            dnsName: INTERNAL,
+            type: "classic",
+            internetFacing: false,
+            web: null,
+            waf: null,
+            ranges: [],
+            listeners: [
+              { port: 8443, protocol: "TCP", routes: [{ ...links.awsLoadBalancers![0].listeners[0].routes![0], targets: [target("instance", "i-0bbb")] }] },
+            ],
+          },
+        ],
+        awsExposure: [
+          ...links.awsExposure!,
+          { ip: WEB_IP_2, account: "example-aws", region: "eu-west-1", resource: "instance web-1 (i-0aaa)", open: [], ranges: [] },
+          {
+            ip: DB_IP,
+            account: "example-aws",
+            region: "eu-west-1",
+            resource: "database eni-0db1",
+            open: [{ protocol: "tcp", from: 5432, to: 5432, groups: ["sg-2"] }],
+            ranges: ["0.0.0.0/0"],
+          },
+          {
+            ip: "203.0.113.41",
+            account: "example-aws",
+            region: "eu-west-1",
+            resource: "database eni-0db2",
+            open: [{ protocol: "tcp", from: 5432, to: 5432, groups: ["sg-2"] }],
+            ranges: ["0.0.0.0/0"],
+          },
+        ],
+        awsEndpoints: [...links.awsEndpoints!, { kind: "elb", name: LB }, { kind: "s3", name: "example-private" }],
+      } as EntityScan["snap"]["links"],
+    },
+  };
+  const cloudflare: EntityScan = {
+    ...dns,
+    snap: { links: { cloudflareDns: [...dns.snap.links!.cloudflareDns!, record("assets", "CNAME", "example-assets.s3.eu-west-1.amazonaws.com")] } },
+  };
+  const drawn = (inView: Set<string> | null = null) =>
+    mapView(mapStructure({ scans: [cloudflare, both, alibaba, github, hosting], workloads, buildersOf: () => [] }), OFFICE_KNOWN, FINDINGS, inView);
+
+  test("each thing is drawn once: a row is also the load balancer, address, endpoint, target and workload its scan publishes", () => {
+    const v = drawn();
+    const own = v.nodes.filter((n) => n.accountId === AWS);
+    assert.deepEqual(
+      own.filter((n) => !n.id.startsWith("res:")).map((n) => `${n.kind} ${n.name}`),
+      [],
+      "everything of the account comes from a row",
+    );
+    assert.deepEqual(
+      own.map((n) => `${n.kind} ${n.name}${n.detail ? ` (${n.detail})` : ""}`).sort(),
+      rows
+        .filter((r) => r.kind !== "Security group")
+        .map((r) => `${r.kind} ${r.name}${r.id !== r.name ? ` (${r.id})` : ""}`)
+        .sort(),
+    );
+    assert.deepEqual(v.notes, [], "a cloud with rows leaves nothing out to explain");
+
+    // The load balancer's row carries what its routing says, and leads to the rows it forwards to.
+    const lb = by(v, "web-alb");
+    assert.equal(lb.kind, "Application load balancer");
+    assert.deepEqual(lb.facts, ["Listens on 443 HTTPS", "No WAF web ACL"], "the routing's own words for its listeners replace the row's");
+    assert.deepEqual(lb.reach, [{ source: BUILT_IN.internet, how: ["443 HTTPS"] }]);
+    const web1 = by(v, "web-1");
+    assert.equal(edge(v, lb, web1)?.bypass, true);
+    assert.equal(edge(v, lb, by(v, "web-2"))?.kind, "route");
+    assert.equal(edge(v, lb, by(v, "resize"))?.kind, "route", "a function it forwards to is the function's row");
+    const internal = by(v, "legacy-elb");
+    assert.ok(internal.facts.includes("Internal: answers only inside its network"), "found by its name and region, having no public name");
+    assert.deepEqual(internal.reach, []);
+    assert.equal(edge(v, internal, by(v, "web-2"))?.label, "8443 TCP");
+
+    // An instance with two addresses is one instance, open where its addresses are.
+    assert.deepEqual(web1.open, ["tcp 22"]);
+    assert.deepEqual(sourcesOf(web1), ["Office", BUILT_IN.internet]);
+    assert.equal(edge(v, by(v, "direct.example.com"), web1)?.label, "A record");
+
+    // Names lead to the rows: the distribution by its domain name, the bucket by its own.
+    assert.equal(edge(v, by(v, "static.example.com"), by(v, CDN))?.kind, "dns");
+    assert.equal(by(v, CDN).detail, "E1EXAMPLE");
+    assert.equal(edge(v, by(v, "assets.example.com"), by(v, "example-assets"))?.label, "CNAME record");
+
+    // A workload is the service's row in its own cluster, with what its images hold.
+    const [main, spare] = ["main/checkout", "spare/checkout"].map((id) => v.nodes.find((n) => n.detail === id)!);
+    assert.deepEqual(main.vulns, { images: 1, scanned: 1, critical: 2, high: 3, exploited: 1 });
+    assert.ok(!spare.vulns, "the other cluster's service of the same name runs something else");
+    assert.deepEqual(main.facts, ["Cluster main", "2 running", "Runs checkout"]);
+    assert.equal(edge(v, lb, main)?.kind, "route");
+    assert.equal(edge(v, lb, spare), undefined);
+  });
+
+  test("what nothing outside reaches is drawn too, and a public database once, with who its own groups let in", () => {
+    const v = drawn();
+    const batch = by(v, "batch-9");
+    assert.equal(batch.column, "compute");
+    assert.deepEqual(batch.reach, [], "a rule open to anyone on an instance without a public address lets nobody in");
+    for (const name of ["ledger-db", "sessions", "example-private"]) {
+      assert.equal(by(v, name).column, "data");
+      assert.deepEqual(by(v, name).reach, []);
+    }
+    const orders = by(v, "orders-db");
+    assert.deepEqual(orders.open, ["tcp 5432"], "its interface's address is the database's");
+    assert.deepEqual(orders.reach, [
+      { source: BUILT_IN.unknown, how: [STRANGER] },
+      { source: BUILT_IN.internet, how: ["tcp 5432"] },
+    ]);
+    assert.deepEqual(sourcesOf(by(v, "reports-db")), ["Office"]);
+    assert.ok(!v.nodes.some((n) => /^database /.test(n.name)), "an interface the scan couldn't name isn't a thing of its own");
+    assert.deepEqual(sourcesOf(by(v, "prod")), ["Office"], "a cluster's API is reached from the ranges it allows");
+
+    // Findings are found on a row as on anything else, and the link filters to it.
+    assert.equal(totalScored(by(v, "web-1").findings), 2);
+    assert.equal(by(v, "web-1").findingsHref, `/findings?account=${AWS}&zone=eu-west-1&q=i-0aaa`);
+  });
+
+  test("a row whose platform's findings carry its ID is found by that ID alone; one that doesn't say so, by its name too", () => {
+    const named = (byId: boolean): EntityScan => ({
+      ...aws,
+      snap: {
+        resources: {
+          rows: [
+            at({ kind: "ECS service", group: "Compute", id: "main/web", name: "web" }),
+            at({ kind: "EC2 instance", group: "Compute", id: "i-0aaa", name: "web" }),
+            at({ kind: "DynamoDB table", group: "Databases", id: "orders", name: "orders" }),
+          ].map((r) => (byId ? { ...r, byId: true as const } : r)),
+          regions: [],
+          emptyRegions: 0,
+          skippedRegions: [],
+        },
+      },
+    });
+    const here = (checkId: string, resource: string) => finding({ checkId, accountId: AWS, zone: "eu-west-1", resource });
+    const found = [
+      // An image repository, a security group and a key: none of them is the service, the instance or the table.
+      here("AIM-001", "web"),
+      here("ANW-001", "web (sg-1)"),
+      here("ASC-004", "orders data (k-1)"),
+      // The instance's and the table's own.
+      here("AEC-001", "web (i-0aaa)"),
+      here("ADB-013", "orders"),
+    ];
+    const on = (byId: boolean) => {
+      const v = mapView(mapStructure({ scans: [named(byId)], workloads: [], buildersOf: () => [] }), NOBODY, found);
+      return [by(v, "web", "ECS service"), by(v, "web", "EC2 instance"), by(v, "orders")];
+    };
+    const checks = (nodes: MapNode[]) => nodes.map((n) => n.top.map((f) => f.checkId).sort());
+    const [service, instance, table] = on(true);
+    assert.deepEqual(checks([service, instance, table]), [[], ["AEC-001"], ["ADB-013"]]);
+    assert.equal(service.findingsHref, null, "nothing of its own to open");
+    assert.equal(instance.findingsHref, `/findings?account=${AWS}&zone=eu-west-1&q=i-0aaa`);
+    // A platform whose findings name a thing by its name alone leaves the mark off, and every way of naming it counts.
+    assert.deepEqual(checks(on(false)), [
+      ["AEC-001", "AIM-001", "ANW-001"],
+      ["AEC-001", "AIM-001", "ANW-001"],
+      ["ADB-013", "ASC-004"],
+    ]);
+  });
+
+  test("a view of the account alone draws its rows with what leads to them", () => {
+    const v = drawn(new Set([AWS]));
+    assert.ok(names(v).includes("batch-9") && names(v).includes("ledger-db"), "what stands alone is still the account's");
+    assert.ok(names(v).includes("static.example.com") && !names(v).includes("api-1"));
+  });
+});
+
+describe("who can reach it, and what is wrong with it", () => {
+  test("a thing lets in whoever its ranges name, by the known addresses: the internet, a tag, and public ranges nobody named", () => {
+    const v = view();
+    const web1 = by(v, "web-1");
+    assert.deepEqual(web1.reach, [
+      { source: "Office", how: [OFFICE] },
+      { source: BUILT_IN.unknown, how: [STRANGER] },
+      { source: BUILT_IN.internet, how: ["tcp 22"] },
+    ]);
+    assert.deepEqual(web1.open, ["tcp 22"]);
+    assert.ok(!sourcesOf(web1).includes(BUILT_IN.private), "private ranges aren't a way in from outside");
+    assert.deepEqual(by(v, "web-alb").reach, [{ source: BUILT_IN.internet, how: ["443 HTTPS"] }]);
+    assert.deepEqual(sourcesOf(by(v, "api-1")), ["Office"], "a public address with only the office's range in its group isn't open to the internet");
+    assert.deepEqual(sourcesOf(by(v, "orders")), [BUILT_IN.unknown]);
+    assert.deepEqual(by(v, "example-public").reach, [{ source: BUILT_IN.internet, how: ["Anyone can read it"] }]);
+    const batch = by(v, "batch-1");
+    assert.deepEqual(batch.reach, [], "a rule open to anyone on something without a public address lets nobody in");
+    assert.deepEqual(batch.open, []);
+
+    assert.deepEqual(v.sources, [
+      { label: BUILT_IN.internet, kind: "internet", reaches: 5 },
+      { label: "Office", kind: "known", reaches: 2 },
+      { label: BUILT_IN.unknown, kind: "unknown", reaches: 2 },
+    ] satisfies MapSource[]);
+  });
+
+  test("the known addresses are joined when the map is read: the same structure reads differently as the list changes", () => {
+    const s = structure();
+    const before = mapView(s, NOBODY, []);
+    assert.deepEqual(sourcesOf(by(before, "api-1")), [BUILT_IN.unknown]);
+    assert.ok(!before.sources.some((x) => x.kind === "known"));
+    const after = mapView(s, new AddressBook([entry(OFFICE, ["Office", "VPN"]), entry(STRANGER, ["Partner"])]), []);
+    assert.deepEqual(sourcesOf(by(after, "api-1")), ["Office", "VPN"]);
+    assert.deepEqual(sourcesOf(by(after, "orders")), ["Partner"]);
+    assert.ok(!after.sources.some((x) => x.kind === "unknown"), "every public range has a name now");
+    assert.deepEqual(sourcesOf(by(mapView(s, NOBODY, []), "api-1")), [BUILT_IN.unknown], "nothing of a reading stays in the structure");
+  });
+
+  test("open findings are found by the thing's ID in its account and location, a hostname's by its name, a project's or repository's by its location", () => {
+    const v = view();
+    const web1 = by(v, "web-1");
+    assert.equal(totalScored(web1.findings), 2, "the settled one and the other account's aren't its");
+    assert.deepEqual(
+      web1.top.map((f) => [f.severity, f.title]),
+      [
+        ["critical", "SSH open to anyone"],
+        ["low", "Something small"],
+      ],
+    );
+    assert.equal(web1.findingsHref, `/findings?account=${AWS}&zone=eu-west-1&q=i-0aaa`);
+    const app = by(v, "app.example.com");
+    assert.equal(app.findings.high, 1);
+    assert.equal(app.findingsHref, "/findings?q=app.example.com");
+    assert.equal(by(v, "web", "Repository").findingsHref, "/findings?account=gh_1&zone=web");
+    assert.equal(by(v, "site", "Project").findings.low, 1);
+    const clean = by(v, "web-2");
+    assert.equal(totalScored(clean.findings), 0);
+    assert.equal(clean.findingsHref, null);
+    assert.deepEqual(clean.top, []);
+    assert.equal(totalScored(by(mapView(structure(), NOBODY, []), "web-1").findings), 0);
+  });
+
+  test("a view of some accounts draws what they hold, what leads to it and what it leads to, and nothing that only shares a repository with it", () => {
+    const v = view(OFFICE_KNOWN, new Set([AWS]));
+    assert.deepEqual(
+      names(v),
+      [
+        CDN,
+        "app.example.com",
+        "checkout",
+        "direct.example.com",
+        "example-assets",
+        "static.example.com",
+        "web",
+        "web-1",
+        "web-2",
+        "web-alb",
+        "www.example.com",
+      ].sort(),
+    );
+    assert.ok(v.edges.every((e) => v.nodes.some((n) => n.id === e.from) && v.nodes.some((n) => n.id === e.to)));
+    assert.deepEqual(
+      v.sources.map((s) => `${s.label} ${s.reaches}`),
+      ["Internet 3", "Office 1", "Unknown 1"],
+      "sources count what is drawn",
+    );
+    assert.deepEqual(names(view(OFFICE_KNOWN, new Set(["team_1"]))), ["site", "site.example.com", "web"]);
+  });
+});
+
+describe("how the map is laid out", () => {
+  const source = (label: string, reaches: number, kind: MapSource["kind"] = "known"): MapSource => ({ label, kind, reaches });
+  const NONE: MapFilter = { q: "", from: null, issues: false, outside: false };
+
+  test("each source has a line of its own, in an order no count changes; tags past the fourth share one", () => {
+    const rails = railsOf([
+      source("Internet", 9, "internet"),
+      source("Zed", 5),
+      source("Alpha", 1),
+      source("Unknown", 2, "unknown"),
+      source("Cloudflare", 1, "cloudflare"),
+    ]);
+    assert.deepEqual(
+      rails.map((r) => [r.label, r.slot]),
+      [
+        ["Internet", null],
+        ["Cloudflare", null],
+        ["Alpha", 0],
+        ["Zed", 1],
+        ["Unknown", null],
+      ],
+    );
+    const many = railsOf([source("B", 5), source("A", 5), source("C", 4), source("D", 3), source("F", 1), source("E", 2), source("Internet", 1, "internet")]);
+    assert.deepEqual(
+      many.map((r) => r.label),
+      ["Internet", "A", "B", "C", "D", OTHER_TAGS],
+    );
+    assert.equal(many.filter((r) => r.slot != null).length, MAX_TAG_RAILS);
+    assert.deepEqual(many.at(-1), { label: OTHER_TAGS, kind: "known", slot: null, reaches: 3, folded: ["E", "F"] });
+    assert.equal(railIndex(many, "F"), 5, "a tag without a line of its own is on the shared one");
+    assert.equal(railIndex(many, "Nobody"), -1);
+  });
+
+  test("a filter leaves what matches with what leads to it and what it leads to, and nothing that only shares a target", () => {
+    const v = view();
+    const shown = (f: Partial<MapFilter>) =>
+      [...(shownIds(v, { ...NONE, ...f }) ?? v.nodes.map((n) => n.id))].map((id) => v.nodes.find((n) => n.id === id)!.name).sort();
+    assert.ok(!shown({}).includes("mail.example.com"), "names that lead elsewhere are left out until asked for");
+    assert.equal(shownIds(v, { ...NONE, outside: true }), null, "nothing narrows it");
+    // web-alb, the name that points at it and the service behind it match; direct.example.com only shares web-1 with them.
+    assert.deepEqual(shown({ q: "web-alb" }), ["app.example.com", "checkout", "web", "web-1", "web-2", "web-alb", "www.example.com"]);
+    assert.deepEqual(shown({ q: "nothing-is-called-this" }), []);
+    assert.deepEqual(shown({ from: "Office" }), ["api-1", "app.example.com", "direct.example.com", "web-1", "web-alb", "www.example.com"]);
+    assert.deepEqual(shown({ from: "Office", q: "api" }), ["api-1"]);
+    const withIssues = shown({ issues: true });
+    for (const name of ["web-1", "checkout", "app.example.com", "site"]) assert.ok(withIssues.includes(name), name);
+    assert.ok(!withIssues.includes("api-1") && !withIssues.includes("orders"));
+  });
+
+  // Eight hostnames that lead to one load balancer, which forwards to seven servers of one kind.
+  const thing = (o: Partial<MapNode> & Pick<MapNode, "id" | "column" | "kind" | "name" | "section">): MapNode => ({
+    detail: null,
+    provider: null,
+    accountId: "a1",
+    account: "Example",
+    sectionLabel: o.section,
+    link: null,
+    page: null,
+    exposure: null,
+    open: [],
+    reach: [],
+    facts: [],
+    findings: emptyCounts(),
+    top: [],
+    findingsHref: null,
+    ...o,
+  });
+  const many = (): MapView => {
+    const hosts = Array.from({ length: 8 }, (_, i) =>
+      thing({ id: `h${i}`, column: "names", kind: "Hostname", name: `h${i}.example.com`, section: "zone:example.com" }),
+    );
+    const lb = thing({ id: "lb", column: "edge", kind: "Load balancer", name: "front", section: "a1|r1", reach: [{ source: "Internet", how: ["443 HTTPS"] }] });
+    const servers = Array.from({ length: 7 }, (_, i) =>
+      thing({
+        id: `s${i}`,
+        column: "compute",
+        kind: "Server",
+        name: `server-${i}`,
+        section: "a1|r1",
+        reach: i === 0 ? [{ source: "Office", how: [OFFICE] }] : [],
+        findings: { ...emptyCounts(), high: i === 0 ? 2 : 0, low: 1 },
+      }),
+    );
+    return {
+      sources: [source("Internet", 1, "internet"), source("Office", 1)],
+      nodes: [...hosts, lb, ...servers],
+      edges: [
+        ...hosts.map((h, i) => ({ from: h.id, to: "lb", kind: "dns" as const, label: "CNAME record", ...(i < 3 ? { proxied: true } : {}) })),
+        ...servers.map((s, i) => ({ from: "lb", to: s.id, kind: "route" as const, label: "443 HTTPS", ...(i === 0 ? { bypass: true } : {}) })),
+      ],
+      notes: [],
+    };
+  };
+
+  test("more than a few things of one kind in one place fold into one box, with their findings, reach and lines added up", () => {
+    const v = many();
+    const rails = railsOf(v.sources);
+    const folded = layoutMap(v, rails, new Set(), null);
+    assert.equal(folded.things, 16);
+    assert.deepEqual(
+      folded.cells.map((c) => c.id).sort(),
+      [`group:${groupKey("a1|r1", "compute", "Server")}`, `group:${groupKey("zone:example.com", "names", "Hostname")}`, "lb"].sort(),
+    );
+    const servers = folded.cells.find((c) => c.kind === "Server")!;
+    assert.equal(servers.node, null);
+    assert.equal(servers.members.length, 7);
+    assert.ok(servers.members.length > FOLD_OVER);
+    assert.equal(servers.members[0].name, "server-0", "what is reached from outside and has the worst findings comes first");
+    assert.deepEqual([servers.findings.high, servers.findings.low], [2, 7]);
+    assert.deepEqual(servers.reach, [{ rail: railIndex(rails, "Office"), members: 1 }]);
+    assert.deepEqual(
+      folded.wires.map((w) => [w.from, w.to, w.kind, w.count, w.bypass]),
+      [
+        [`group:${groupKey("zone:example.com", "names", "Hostname")}`, "lb", "dns", 8, false],
+        ["lb", servers.id, "route", 7, true],
+      ],
+    );
+    assert.equal(folded.wires[0].proxied, false, "dashed only when every link it stands for goes through the proxy");
+    assert.deepEqual(folded.heads, []);
+
+    const one = layoutMap(v, rails, new Set([servers.group!]), null);
+    assert.equal(one.cells.filter((c) => c.kind === "Server").length, 7);
+    assert.deepEqual(
+      one.heads.map((h) => h.group),
+      [servers.group],
+      "an opened group has a strip that folds it again",
+    );
+    assert.equal(one.cells.filter((c) => c.kind === "Hostname").length, 1, "the other group stays folded");
+    const all = layoutMap(v, rails, "all", null);
+    assert.equal(all.cells.length, 16);
+    assert.equal(all.wires.length, 15);
+    assert.equal(layoutMap(v, rails, "all", new Set(["lb", "s0", "s1"])).cells.length, 3, "a filter's things only");
+  });
+
+  test("the same map always draws the same picture: boxes inside their sections, none on another, every line and arrow with both ends", () => {
+    for (const v of [view(), many()]) {
+      const rails = railsOf(v.sources);
+      for (const opened of [new Set<string>(), "all"] as const) {
+        const l = layoutMap(v, rails, opened, null);
+        assert.deepEqual(layoutMap(v, rails, opened, null), l);
+        const ids = new Set(l.cells.map((c) => c.id));
+        assert.equal(ids.size, l.cells.length);
+        for (const [i, a] of l.cells.entries()) {
+          assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= l.width && a.y + a.h <= l.height, `${a.id} is on the map`);
+          const s = l.sections.find((x) => x.id === `${a.column}|${a.section}`)!;
+          assert.ok(a.x >= s.x && a.x + a.w <= s.x + s.w && a.y >= s.y && a.y + a.h <= s.y + s.h, `${a.id} is inside its section`);
+          for (const b of l.cells.slice(i + 1))
+            assert.ok(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.id} and ${b.id} overlap`);
+        }
+        for (const w of l.wires) assert.ok(ids.has(w.from) && ids.has(w.to) && w.d.startsWith("M"), w.id);
+        assert.equal(l.rails.length, rails.length, "every source keeps its line, reached or not");
+        for (const r of l.rails)
+          for (const d of r.drops)
+            for (const stub of d.stubs) {
+              const cell = l.cells.find((c) => c.id === stub.cell)!;
+              assert.ok(
+                cell.reach.some((x) => x.rail === r.index),
+                `${r.source.label} has an arrow into ${stub.cell}`,
+              );
+              assert.ok(stub.y > cell.y && stub.y < cell.y + cell.h && d.x < cell.x, "the arrow enters the box from its left");
+            }
+        const reached = l.cells.reduce((n, c) => n + c.reach.length, 0);
+        assert.equal(
+          l.rails.reduce((n, r) => n + r.drops.reduce((m, d) => m + d.stubs.length, 0), 0),
+          reached,
+          "one arrow for each source a box lets in",
+        );
+      }
+    }
+  });
+
+  test("a thing's path is what leads to it, what it leads to, and whoever reaches it or anything on the way", () => {
+    const v = view();
+    const rails = railsOf(v.sources);
+    const l = layoutMap(v, rails, "all", shownIds(v, NONE));
+    const id = (name: string, kind?: string) => by(v, name, kind).id;
+    const path = pathThrough(l, { cell: id("web-2") });
+    assert.deepEqual([...path.cells].sort(), [id("web-2"), id("web-alb"), id("app.example.com"), id("www.example.com")].sort());
+    assert.equal(path.wires.size, 3);
+    assert.deepEqual([...path.rails], [railIndex(rails, "Internet")], "nobody reaches it directly; the internet reaches the load balancer in front");
+
+    const through = pathThrough(l, { cell: id("web-alb") });
+    for (const name of ["app.example.com", "www.example.com", "web-1", "web-2", "checkout"]) assert.ok(through.cells.has(id(name)), name);
+    assert.ok(through.cells.has(id("web", "Repository")), "and on to the repository the service is built from");
+    assert.ok(!through.cells.has(id("direct.example.com")) && !through.cells.has(id("api-1")));
+
+    const office = pathThrough(l, { rail: railIndex(rails, "Office") });
+    assert.deepEqual([...office.cells].sort(), [id("api-1"), id("web-1")].sort());
+    assert.deepEqual([...office.rails], [railIndex(rails, "Office")]);
+    assert.equal(office.wires.size, 0);
+  });
+});
+
+describe("GET /api/map", () => {
+  /** Mock Group (a Cloudflare and an AWS account) and Other Ltd (a Cloudflare account), all scanned. */
+  async function twoEntities() {
+    const restore = [installMockCloudflare(), installMockAws()];
+    const t = makeApp({ configured: true });
+    const other = seedAccount(t.repo, t.vault, { id: MOCK_ACCOUNT_2, token: MOCK_TOKEN_2, name: "Other Ltd", entity: "Other Ltd" });
+    seedAws(t.repo, t.vault, { entity: "Mock Group" });
+    await t.scanner.start("manual").done;
+    const own = t.repo.accounts.get(MOCK_ACCOUNT)!.entityId;
+    const done = () => {
+      t.cleanup();
+      for (const r of restore) r();
+    };
+    return { t, own, other: other.entityId, done };
+  }
+  const OTHER = /Other Ltd|other\.example/;
+
+  test("one entity is drawn, with names followed across its accounts, labels and triage joined when read, and no credential", async () => {
+    const { t, own, other, done } = await twoEntities();
+    try {
+      const res = await t.call("/api/map?scope=all");
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      for (const secret of [MOCK_TOKEN, MOCK_TOKEN_2, ...MOCK_AWS_TOKEN.split(":")]) assert.ok(!body.includes(secret));
+      const r = JSON.parse(body) as MapResponse;
+      assert.deepEqual(r.entities.map((e) => e.id).sort(), [own, other].sort());
+      assert.equal(r.entityId, own);
+      assert.doesNotMatch(JSON.stringify(r.map), OTHER, "nothing of another entity is on it");
+      const map = r.map!;
+      const at = new Map(map.nodes.map((n) => [n.id, n]));
+      assert.ok(map.edges.every((e) => at.has(e.from) && at.has(e.to)));
+      const crossing = map.edges.filter((e) => e.kind === "dns" && at.get(e.from)!.accountId === MOCK_ACCOUNT && at.get(e.to)!.accountId === MOCK_AWS_ACCOUNT);
+      assert.ok(crossing.length > 0, "a Cloudflare record is followed into the AWS account");
+      assert.ok(map.edges.some((e) => e.kind === "route"));
+      assert.ok(
+        map.edges.some((e) => e.bypass),
+        "the mock has a target that can be reached past its load balancer",
+      );
+      assert.ok(
+        map.nodes.some((n) => n.column === "names" && n.outside),
+        "and names that lead elsewhere",
+      );
+      assert.equal(map.sources[0].label, BUILT_IN.internet);
+      assert.ok(!map.sources.some((s) => s.kind === "known"), "nobody has named an address yet");
+      assert.ok(r.coverage.length > 0 && r.scan);
+
+      // The known addresses change: the map says so at once, without a scan.
+      seedKnownAddresses(t.repo);
+      const named = ((await t.json("/api/map?scope=all")) as MapResponse).map!;
+      const tags = named.sources.filter((s) => s.kind === "known").map((s) => s.label);
+      assert.ok(tags.includes("Netskope") && tags.includes("Head office"), tags.join(", "));
+      assert.ok(!tags.includes("Other Ltd office"), "another entity's entry labels nothing here");
+      assert.deepEqual(
+        named.nodes.map((n) => n.id),
+        map.nodes.map((n) => n.id),
+      );
+
+      // So does triage.
+      const flagged = named.nodes.find((n) => n.top.length > 0)!;
+      const count = totalScored(flagged.findings);
+      await t.json(`/api/triage/${flagged.top[0].fingerprint}`, "PUT", { status: "false_positive" });
+      const after = ((await t.json("/api/map?scope=all")) as MapResponse).map!.nodes.find((n) => n.id === flagged.id)!;
+      assert.equal(totalScored(after.findings), count - 1);
+      assert.ok(!after.top.some((f) => f.fingerprint === flagged.top[0].fingerprint));
+
+      // One account's view: what it holds, with what leads to it from the entity's other accounts.
+      const narrow = ((await t.json(`/api/map?scope=a:${MOCK_AWS_ACCOUNT}`)) as MapResponse).map!;
+      assert.ok(narrow.nodes.length < map.nodes.length);
+      assert.ok(
+        narrow.nodes.some((n) => n.accountId === MOCK_ACCOUNT && n.column === "names"),
+        "the names that lead into it",
+      );
+      assert.ok(
+        narrow.nodes.every((n) => !n.outside || n.accountId === MOCK_AWS_ACCOUNT),
+        "and none of another account that lead nowhere in it",
+      );
+
+      // A new name for an account is on its things at once.
+      await t.json(`/api/accounts/${MOCK_AWS_ACCOUNT}`, "PATCH", { alias: "Renamed AWS" });
+      const renamed = ((await t.json("/api/map?scope=all")) as MapResponse).map!;
+      assert.ok(renamed.nodes.some((n) => n.account === "Renamed AWS") && !renamed.nodes.some((n) => n.account === "mock-aws"));
+    } finally {
+      done();
+    }
+  });
+
+  test("entities stay apart: the entity asked for is one in view, and another is unknown to someone limited to theirs", async () => {
+    const { t, own, other, done } = await twoEntities();
+    try {
+      const theirs = (await t.json(`/api/map?scope=all&entity=${other}`)) as MapResponse;
+      assert.equal(theirs.entityId, other);
+      assert.match(JSON.stringify(theirs.map), /other\.example/);
+      assert.doesNotMatch(JSON.stringify(theirs.map), /mock\.example|mock-aws/);
+      assert.equal(((await t.json(`/api/map?scope=e:${own}&entity=${other}`)) as MapResponse).entityId, own, "an entity outside the view isn't drawn");
+      assert.equal(((await t.json("/api/map?scope=all&entity=nope")) as MapResponse).entityId, own);
+
+      // An entity kept out of All accounts is drawn only from its own view.
+      await t.json(`/api/entities/${other}`, "PATCH", { includeInAll: false });
+      const all = (await t.json(`/api/map?scope=all&entity=${other}`)) as MapResponse;
+      assert.deepEqual(
+        all.entities.map((e) => e.id),
+        [own],
+      );
+      assert.equal(all.entityId, own);
+      assert.equal(((await t.json(`/api/map?scope=e:${other}`)) as MapResponse).entityId, other);
+      await t.json(`/api/entities/${other}`, "PATCH", { includeInAll: true });
+
+      const as = t.limitedAs("viewer", [own]);
+      const mine = await as.call(`/api/map?scope=all&entity=${other}`);
+      const text = await mine.text();
+      assert.equal((JSON.parse(text) as MapResponse).entityId, own);
+      assert.doesNotMatch(text, OTHER);
+      assert.equal((await as.call(`/api/map?scope=e:${other}`)).status, 404);
+      assert.equal((await as.call(`/api/map?scope=a:${MOCK_ACCOUNT_2}`)).status, 404);
+
+      assert.equal((await t.call("/api/map?scope=all", { anonymous: true })).status, 401);
+      assert.equal((await t.as("viewer").call("/api/map?scope=all")).status, 200, "every role reads it");
+    } finally {
+      done();
+    }
+  });
+
+  test("with nothing scanned there is nothing to draw, and with nothing connected it answers as every view does", async () => {
+    const restore = installMockCloudflare();
+    const t = makeApp({ configured: true });
+    try {
+      const r = (await t.json("/api/map?scope=all")) as MapResponse;
+      assert.equal(r.map?.nodes.length ?? 0, 0);
+      assert.equal(r.scan, null);
+      const empty = makeApp();
+      const none = await empty.call("/api/map?scope=all");
+      assert.equal(none.status, 409);
+      assert.equal(((await none.json()) as { code: string }).code, "setup");
+      empty.cleanup();
+    } finally {
+      t.cleanup();
+      restore();
+    }
+  });
+});
