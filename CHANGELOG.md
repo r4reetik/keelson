@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.24.0
+
 - **Vendors' address ranges on Known addresses.** Besides Cloudflare's, Keelson now knows the ranges vendors publish about themselves, so a rule that lets in one of them says whose it is ("open to GitHub webhooks, Zscaler and the internet") without anyone typing it in: AWS (with CloudFront, Route 53 health checks and EC2 Instance Connect), Google (with Google Cloud and Googlebot), Oracle Cloud, DigitalOcean, Linode, Fastly, Zscaler, Netskope (NewEdge's shared ranges, from its documentation; dedicated egress addresses are still yours to add), GitHub and its webhooks, Atlassian, Okta, Microsoft 365, Datadog's synthetic tests and webhooks, Stripe's webhooks, UptimeRobot, Pingdom, Bingbot, OpenAI's crawlers and Applebot. Each list is read once a day from the vendor's own file, with no credential and nothing about you, and checked before it is used: a file that is broken, too short, or names private or very wide ranges is set aside and its last good copy stays. The narrowest list names a range (a GitHub webhooks address isn't also called GitHub's), your own entries still come first, and as with every label a vendor's name never changes a finding's severity: most of these ranges are shared by all the vendor's customers. The Known addresses page lists each with where it comes from, how many ranges it holds (open them to copy or download), and when it was last read. Turn the reads off with `KEELSON_ADDRESS_LISTS=off`.
 - **Full width.** Pages now use the whole width of the window, so wide tables keep their columns on a large screen; descriptions keep a comfortable reading width.
 
