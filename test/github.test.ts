@@ -228,6 +228,13 @@ describe("GitHub scan against the mocked API", () => {
       assert.equal(any?.resource, "github-deploy");
       assert.match(any?.detail ?? "", /any branch or pull request of mock-org\//);
       assert.ok(!found.some((f) => f.checkId === "XP-010"), "the role names the entity's own organization");
+      // A pull request from anyone builds its code with an OIDC token this role trusts (dev/mock/github.ts, preview.yml).
+      const outsider = found.find((f) => f.checkId === "XP-052");
+      assert.equal(outsider?.resource, "github-deploy");
+      assert.equal(outsider?.severity, "critical");
+      assert.equal(outsider?.confidence, "likely");
+      assert.match(outsider?.detail ?? "", /mock-org\/web \.github\/workflows\/preview\.yml \(job build, pull_request_target\)/);
+      assert.deepEqual(outsider?.spans, ["github"]);
       assert.deepEqual(
         found.filter((f) => f.checkId === "AID-012").map((f) => f.resource),
         ["github-legacy"],

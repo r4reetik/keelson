@@ -3,7 +3,7 @@
 // from the internet or without authentication, and EventBridge buses that accept
 // events from any account.
 
-import { defineChecks } from "./define.ts";
+import { defineChecks, perimeterOf } from "./define.ts";
 
 export default defineChecks(
   {
@@ -39,7 +39,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/amazon-mq-security.html",
       requires: ["mq"],
-      attackPath: true,
       title: "Amazon MQ broker is publicly accessible",
       why: "The broker and its web console have public addresses, so only its users' passwords keep the internet from your messages.",
       fix: "Public accessibility can't be changed in place: create a private broker in your VPC, move producers and consumers to it, and delete the public one.",
@@ -82,14 +81,16 @@ export default defineChecks(
           link: d.console(r.name, "sns/v3", "/subscriptions"),
         });
       if (r.httpSubscriptions && r.topics?.length) report.passIfNone("AMQ-002", "subscriptions", r.name);
-      for (const q of r.queues ?? [])
+      for (const q of r.queues ?? []) {
+        const perimeter = q.public ? perimeterOf(inv, "sqs") : null;
         report("AMQ-003", {
           zone: r.name,
           resource: q.name,
-          pass: !q.public,
-          detail: q.public ? 'The queue policy allows "*"' : "",
+          pass: !q.public || !!perimeter,
+          detail: q.public ? `The queue policy allows "*"${perimeter ?? ""}` : "",
           link: d.console(r.name, "sqs/v3", `/queues/${encodeURIComponent(`https://sqs.${r.name}.amazonaws.com/${inv.accountId}/${q.name}`)}`),
         });
+      }
       for (const b of r.brokers ?? [])
         report("AMQ-004", {
           zone: r.name,

@@ -24,7 +24,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://cloud.google.com/sql/docs/mysql/authorize-networks",
       requires: ["sql"],
-      attackPath: true,
       title: "Cloud SQL instance accepts connections from anywhere",
       why: "The instance has a public address and an authorized network of 0.0.0.0/0, so anyone on the internet can reach the database's login. Databases are scanned for constantly; a weak or reused password, or a default user, is all it takes.",
       fix: "1. Remove 0.0.0.0/0 from Connections → Networking → Authorized networks. 2. Connect applications through the Cloud SQL Auth Proxy or a private address instead. 3. Enforce sql.restrictAuthorizedNetworks on the organization.",

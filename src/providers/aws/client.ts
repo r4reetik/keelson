@@ -2,10 +2,10 @@
 // Query APIs (IAM, STS, EC2, RDS, load balancers, ElastiCache, Redshift, SNS) take
 // their action in the query string, and the REST APIs (S3, CloudFront, Route 53,
 // Lambda, GuardDuty, EKS, OpenSearch…) are read with GET by design. Services whose
-// APIs answer only POST (CloudTrail, KMS, Config, ECS…) are read with a signed POST,
-// and only for the read actions named in READ_ACTIONS: rpc() refuses any other, and
+// APIs answer only POST (CloudTrail, KMS, Config, ECS, Inspector…) are read with a signed
+// POST, and only for the read actions named in READ_ACTIONS: rpc() and restPost() refuse any other, and
 // test/aws.test.ts fails on a POST for an action that isn't Describe…, List…,
-// Get… or BatchGet…. Every call is recorded under a coverage label, like the other
+// Get… or BatchGet…, or CloudTrail's LookupEvents, named in NAMED_READS. Every call is recorded under a coverage label, like the other
 // providers' clients.
 //
 // Limits: at most 8 requests in flight. Throttling answers and 5xx are retried
@@ -36,6 +36,8 @@ const QUERY_VERSION: Record<string, string> = {
   elasticache: "2015-02-02",
   redshift: "2012-12-01",
   sns: "2010-03-31",
+  cloudformation: "2010-05-15",
+  elasticbeanstalk: "2010-12-01",
 };
 
 /** APIs that answer only POST (AWS's JSON protocol): their target prefix, JSON version and endpoint. */
@@ -58,6 +60,9 @@ const RPC: Record<string, { target: string; json: "1.0" | "1.1"; host?: string; 
   sqs: { target: "AmazonSQS", json: "1.0" },
   // One endpoint for the whole partition, signed for us-east-1: rpc("organizations", "us-east-1", …).
   organizations: { target: "AWSOrganizationsV20161128", json: "1.1" },
+  states: { target: "AWSStepFunctions", json: "1.0" },
+  glue: { target: "AWSGlue", json: "1.1" },
+  apprunner: { target: "AppRunner", json: "1.0" },
 };
 
 /**
@@ -65,7 +70,9 @@ const RPC: Record<string, { target: string; json: "1.0" | "1.1"; host?: string; 
  * sent by mistake, and test/aws.test.ts checks every POST a scan sends against this list.
  */
 export const READ_ACTIONS: Record<string, readonly string[]> = {
-  cloudtrail: ["DescribeTrails", "GetTrailStatus"],
+  // LookupEvents reads CloudTrail's event history (who changed a failing finding's resource, ./changes.ts). It is in
+  // SecurityAudit, and is the one read whose name doesn't start like the others (NAMED_READS).
+  cloudtrail: ["DescribeTrails", "GetTrailStatus", "LookupEvents"],
   kms: ["ListKeys", "DescribeKey", "GetKeyRotationStatus", "GetKeyPolicy"],
   config: ["DescribeConfigurationRecorderStatus"],
   acm: ["ListCertificates"],
@@ -79,16 +86,73 @@ export const READ_ACTIONS: Record<string, readonly string[]> = {
   "cognito-idp": ["ListUserPools", "DescribeUserPool"],
   "cognito-identity": ["ListIdentityPools", "DescribeIdentityPool", "GetIdentityPoolRoles"],
   wafv2: ["ListWebACLs", "GetWebACL", "GetLoggingConfiguration", "ListResourcesForWebACL"],
-  ssm: ["ListDocuments", "DescribeDocumentPermission"],
+  // DescribeInstanceInformation lists the instances Systems Manager manages, with their operating system; ListInventoryEntries
+  // reads one instance's AWS:Application inventory (the packages installed: name, version, release, architecture). Both are
+  // in SecurityAudit. GetInventory, which isn't, is never asked for.
+  // DescribeParameters lists Parameter Store parameters' names and types, never their values (GetParameter* is never sent).
+  ssm: ["ListDocuments", "DescribeDocumentPermission", "DescribeInstanceInformation", "ListInventoryEntries", "DescribeParameters"],
   codebuild: ["ListProjects", "BatchGetProjects"],
   events: ["ListEventBuses"],
   sagemaker: ["ListNotebookInstances", "DescribeNotebookInstance"],
   sqs: ["ListQueues", "GetQueueAttributes"],
-  // The accounts of an organization, read from its management account or a delegated administrator, to offer them all.
-  organizations: ["ListAccounts"],
+  // The accounts of an organization, read from its management account or a delegated administrator, to offer them all;
+  // which organization an account is in (any account may ask); and, from the management account or a delegated
+  // administrator, its service control and resource control policies and where they are attached. All in SecurityAudit
+  // (organizations:Describe*, organizations:List*).
+  organizations: [
+    "ListAccounts",
+    "DescribeOrganization",
+    "ListRoots",
+    "ListPolicies",
+    "DescribePolicy",
+    "ListTargetsForPolicy",
+    "ListOrganizationalUnitsForParent",
+    "ListAccountsForParent",
+  ],
+  // Amazon Inspector: whether EC2 scanning is on, which instances it covers and when it last scanned them, and its active
+  // package vulnerability findings. All three are in SecurityAudit. Its REST-JSON API answers only POST (restPost()).
+  inspector2: ["BatchGetAccountStatus", "ListCoverage", "ListFindings"],
+  // Configuration scanned in memory for credentials, and dropped as it is read: state machines' definitions, Glue jobs'
+  // arguments, App Runner services' environment variables, Batch job definitions' container environment. All in
+  // SecurityAudit. Batch's REST-JSON API answers only POST (restPost()).
+  states: ["ListStateMachines", "DescribeStateMachine"],
+  glue: ["GetJobs"],
+  apprunner: ["ListServices", "DescribeService"],
+  batch: ["DescribeJobDefinitions"],
+  // GuardDuty's own findings, active and not archived: which ones (ListFindings) and what each is (GetFindings). Both
+  // in SecurityAudit (guardduty:List*, guardduty:Get*). Its REST-JSON API answers these only as POST (restPost()).
+  guardduty: ["ListFindings", "GetFindings"],
+  // IAM Access Analyzer's findings, from the analyzers the account already has: external access (ListFindings) and
+  // unused access (ListFindingsV2, authorized by access-analyzer:ListFindings). Both in SecurityAudit. Never an
+  // analyzer created, nor an access check run (CheckNoPublicAccess and its kind), nor a finding archived.
+  "access-analyzer": ["ListFindings", "ListFindingsV2"],
 };
+
+/**
+ * REST-JSON APIs that answer only POST, by path: what restPost() sends, and how test/aws.test.ts tells which action a
+ * POST without an X-Amz-Target header is. Every action here is also in READ_ACTIONS.
+ */
+export const REST_POSTS: Record<string, Record<string, string>> = {
+  inspector2: { BatchGetAccountStatus: "/status/batch/get", ListCoverage: "/coverage/list", ListFindings: "/findings/list" },
+  batch: { DescribeJobDefinitions: "/v1/describejobdefinitions" },
+  // A {name} is filled from restPost()'s `at`, one path segment each.
+  guardduty: { ListFindings: "/detector/{detectorId}/findings", GetFindings: "/detector/{detectorId}/findings/get" },
+  "access-analyzer": { ListFindings: "/finding", ListFindingsV2: "/findingv2" },
+};
+
+/** Which REST_POSTS action a POST to this path is, or null: a {name} stands for any one segment. */
+export function restPostAction(service: string, pathname: string): string | null {
+  for (const [action, template] of Object.entries(REST_POSTS[service] ?? {}))
+    if (new RegExp(`^${template.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\{[^/]+\}/g, "[^/]+")}$`).test(pathname)) return action;
+  return null;
+}
 /** What every read action's name starts with. */
 export const READ_ACTION = /^(Describe|List|Get|BatchGet)[A-Z]/;
+/** Reads whose names don't start that way, by name: each one checked in AWS's API reference to change nothing. */
+export const NAMED_READS: Record<string, readonly string[]> = { cloudtrail: ["LookupEvents"] };
+/** Whether Keelson sends this action of a POST-only API: a read it names, never anything else. */
+export const isReadAction = (service: string, action: string): boolean =>
+  !!READ_ACTIONS[service]?.includes(action) && (READ_ACTION.test(action) || !!NAMED_READS[service]?.includes(action));
 /** Services with one endpoint for every region. */
 const GLOBAL_HOST: Record<string, string> = { iam: "iam.amazonaws.com", sts: "sts.amazonaws.com" };
 const THROTTLED = /^(Throttling|ThrottlingException|RequestLimitExceeded|TooManyRequestsException|SlowDown|RequestThrottled)$/;
@@ -139,7 +203,7 @@ interface Request {
   path: string;
   query: Record<string, string>;
   headers?: Record<string, string>;
-  /** A JSON body: only rpc() sets one, for a read action of a POST-only API. */
+  /** A JSON body: only rpc() and restPost() set one, for a read action of a POST-only API. */
   body?: string;
   /** `path` is already percent-encoded. */
   encoded?: boolean;
@@ -188,7 +252,7 @@ export class AwsClient {
   }
 
   /**
-   * A REST-JSON read: Lambda, GuardDuty, EKS, OpenSearch ("es"), EFS ("elasticfilesystem"), MQ, MSK ("kafka"). Each
+   * A REST-JSON read: Lambda, GuardDuty, EKS, OpenSearch ("es"), EFS ("elasticfilesystem"), MQ, MSK ("kafka"), Amplify. Each
    * segment of `path` is encoded, unless `encoded` says the caller did (a segment holding an ARN, whose "/" is part of it).
    */
   async json(service: string, region: string, path: string, query: Record<string, string> = {}, encoded = false): Promise<Json> {
@@ -210,8 +274,7 @@ export class AwsClient {
    */
   async rpc(service: string, region: string, action: string, params: Json = {}): Promise<Json> {
     const api = RPC[service];
-    if (!api || !READ_ACTIONS[service]?.includes(action) || !READ_ACTION.test(action))
-      throw new Error(`${service}:${action} isn't a read action Keelson sends`);
+    if (!api || !isReadAction(service, action)) throw new Error(`${service}:${action} isn't a read action Keelson sends`);
     const host = `${api.host ?? service}.${region}.amazonaws.com`;
     const body = await this.#send({
       service: api.signing ?? (api.host ? api.host.split(".").pop()! : service),
@@ -220,6 +283,31 @@ export class AwsClient {
       path: "/",
       query: {},
       headers: { "content-type": `application/x-amz-json-${api.json}`, "x-amz-target": `${api.target}.${action}` },
+      body: JSON.stringify(params),
+    });
+    return body ? JSON.parse(body) : null;
+  }
+
+  /**
+   * A read action of a REST-JSON API that answers only POST (Inspector, Batch, GuardDuty's findings, Access Analyzer's).
+   * Refuses any action not in READ_ACTIONS and REST_POSTS, like rpc(); the body holds the action's parameters, and `at`
+   * the parts of its path (GuardDuty's detector ID).
+   */
+  async restPost(service: string, region: string, action: string, params: Json = {}, at: Record<string, string> = {}): Promise<Json> {
+    const template = REST_POSTS[service]?.[action];
+    if (!template || !isReadAction(service, action)) throw new Error(`${service}:${action} isn't a read action Keelson sends`);
+    const path = template.replace(/\{([^/]+)\}/g, (_, name: string) => {
+      const v = at[name];
+      if (!v || v.includes("/")) throw new Error(`${service}:${action} needs a ${name}`);
+      return v;
+    });
+    const body = await this.#send({
+      service,
+      region,
+      host: `${service}.${region}.amazonaws.com`,
+      path,
+      query: {},
+      headers: { "content-type": "application/json" },
       body: JSON.stringify(params),
     });
     return body ? JSON.parse(body) : null;
@@ -303,7 +391,7 @@ export class AwsClient {
     );
   }
 
-  /** Sends one signed request (GET, or POST for an rpc() read) and returns the body. Throws AwsError. */
+  /** Sends one signed request (GET, or POST for an rpc() or restPost() read) and returns the body. Throws AwsError. */
   async #send(req: Request): Promise<string> {
     await this.#acquire();
     try {

@@ -24,7 +24,7 @@ import {
 import { alibabaEndpointOf, awsEndpointOf } from "../core/links.ts";
 import { inCloudflare, isInternal } from "../core/cloudflare-ranges.ts";
 import { DATABASE_PORTS } from "../core/ports.ts";
-import { admitsText, BUILT_IN, type AddressBook } from "../shared/known-addresses.ts";
+import { admitsText, type AddressBook } from "../shared/known-addresses.ts";
 
 /** One account's latest scan in the entity. */
 export interface EntityScan {
@@ -72,7 +72,7 @@ interface DnsRecord {
 
 /** The lists each kind of thing is published in. A new cloud adds its keys here. */
 const ADDRESS_LISTS: LinkKey[] = ["awsAddresses", "alibabaAddresses", "gcpAddresses"];
-const EXPOSURE: LinkKey[] = ["awsExposure", "alibabaExposure", "gcpExposure"];
+export const EXPOSURE: LinkKey[] = ["awsExposure", "alibabaExposure", "gcpExposure"];
 const RELEASED: LinkKey[] = ["awsReleased", "alibabaReleased", "gcpReleased"];
 const LOAD_BALANCERS: LinkKey[] = ["awsLoadBalancers", "alibabaLoadBalancers"];
 const ENDPOINTS: LinkKey[] = ["awsEndpoints", "alibabaEndpoints", "gcpEndpoints"];
@@ -112,7 +112,7 @@ const ENDPOINT_WORD: { [kind: string]: string } = {
 const MAX_HOPS = 5;
 
 /** Addresses on the internet: not 0.0.0.0 (as in 0.0.0.0/0), private, shared (100.64.0.0/10), link-local or multicast. */
-function isPublic(ip: string): boolean {
+export function isPublic(ip: string): boolean {
   const [a, b] = ip.split(".").map(Number);
   if (a === 0 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254)) return false;
   return !isInternal(`${ip}/32`);
@@ -378,13 +378,28 @@ function summary(idx: Index, t: Trail, value: string): string {
   return `Nothing the entity's accounts publish names ${value}`;
 }
 
-/** Every public address and every known hostname a finding names, followed into the entity's infrastructure. */
-export function locate(f: LocateInput, scans: EntityScan[], book: AddressBook | null = null): LocatedResponse {
-  const idx = indexOf(scans);
+/** A finding's own words, where its addresses and hostnames are looked for. */
+function textOf(f: Pick<LocateInput, "resource" | "detail" | "evidence">): string {
   // The ranges a rule lets in (`admits`) are who may connect, not hosts the finding is about: "Who it lets in" names them.
   const evidence = f.evidence && typeof f.evidence === "object" ? Object.fromEntries(Object.entries(f.evidence).filter(([k]) => k !== "admits")) : f.evidence;
   // Email addresses name a person's domain, not a host.
-  const text = [f.resource, f.detail, evidence ? JSON.stringify(evidence) : ""].join(" ").replace(/[^\s"'<>()]+@[^\s"'<>(),]+/g, " ");
+  return [f.resource, f.detail, evidence ? JSON.stringify(evidence) : ""].join(" ").replace(/[^\s"'<>()]+@[^\s"'<>(),]+/g, " ");
+}
+
+/** The public addresses a text names; a range's first address (203.0.113.0/24) isn't one. */
+export function publicAddressesIn(text: string): string[] {
+  return [...new Set([...text.matchAll(IPV4)].filter((m) => text[m.index + m[0].length] !== "/").map((m) => m[0]))].filter(isPublic);
+}
+
+/** The public addresses a finding names, outside the ranges its rule lets in. */
+export function addressesNamed(f: Pick<LocateInput, "resource" | "detail" | "evidence">): string[] {
+  return publicAddressesIn(textOf(f));
+}
+
+/** Every public address and every known hostname a finding names, followed into the entity's infrastructure. */
+export function locate(f: LocateInput, scans: EntityScan[], book: AddressBook | null = null): LocatedResponse {
+  const idx = indexOf(scans);
+  const text = textOf(f);
   const ips = [...new Set(text.match(IPV4) ?? [])].filter(isPublic);
   const known = (h: string) =>
     idx.records.has(h) || idx.served.has(h) || idx.balancers.has(h) || idx.sonar.has(h) || !!(awsEndpointOf(h) ?? alibabaEndpointOf(h));
@@ -397,8 +412,9 @@ export function locate(f: LocateInput, scans: EntityScan[], book: AddressBook | 
   const reached = new Set(hostTrails.flatMap((t) => t.trail.steps.flatMap((s) => s.value.match(IPV4) ?? [])));
   const addressTrails = ips.filter((ip) => !reached.has(ip)).map((ip) => ({ value: ip, kind: "address" as const, trail: followAddress(idx, ip) }));
   for (const { value, kind, trail } of [...hostTrails, ...addressTrails].slice(0, MAX_VALUES)) {
-    // Whose the address is by the known addresses the entity sees (Cloudflare's is already said, private ones aren't here).
-    const known = kind === "address" && book ? book.tagsOf(value).filter((t) => t !== BUILT_IN.cloudflare && t !== BUILT_IN.private) : [];
+    // Whose the address is by the entries people keep (Cloudflare's is already said, private ones aren't here, and a vendor's
+    // list names whose range it is, not who in the entity holds it).
+    const known = kind === "address" && book ? book.ownTagsOf(value) : [];
     // What the finding's own account holds, the finding already says.
     if (trail.status === "found" && trail.holders.length && trail.holders.every((h) => h.accountId === f.accountId)) continue;
     if (trail.status === "unknown" && !trail.steps.length && !known.length) continue;

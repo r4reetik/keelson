@@ -42,7 +42,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://cloud.google.com/run/docs/securing/service-identity",
       requires: ["functions", "run", "iam"],
-      attackPath: true,
       title: "Public service or function runs as an account that can take over the project",
       why: "Anyone on the internet can call it, and its service account holds Owner, Editor or a role that grants roles. A bug in its code, or in a library it uses, hands an attacker that account's token, and with it the project.",
       fix: "Give the service or function its own service account with only the roles it needs (Security → Service account), and deploy a new revision.",

@@ -6,6 +6,7 @@
 import { imageCase } from "./helpers/images.ts";
 import type { AlibabaCheckId } from "../src/providers/alibaba/checks/index.ts";
 import type { EngineOptions } from "../src/core/types.ts";
+import { OIDC_JOB } from "./aws-cases.ts";
 import type {
   AlibabaBucket,
   AlibabaInventory,
@@ -232,6 +233,7 @@ export const ALIBABA_CASES: Record<AlibabaCheckId, () => AlibabaInventory> = {
   "LID-012": () => withGithubRole([]),
   "XP-022": () => withGithubRole(["repo:other-org/app:ref:refs/heads/main"]),
   "XP-023": () => withGithubRole(["repo:example/app:*"]),
+  "XP-053": () => withGithubRole(["repo:example/app:pull_request"]),
 
   "LOS-001": () => alibabaInventory({ ossBlock: false, buckets: [bucket({ blockPublicAccess: true })] }),
   "LOS-002": () => alibabaInventory({ ossBlock: false, buckets: [bucket({ blockPublicAccess: false, acl: "public-read" })] }),
@@ -299,6 +301,20 @@ export const ALIBABA_CASES: Record<AlibabaCheckId, () => AlibabaInventory> = {
   "LDN-001": () => withRecord("files.example.com", "CNAME", "gone-bucket.oss-cn-hangzhou.aliyuncs.com"),
   // The address was the account's until an earlier scan; the record still points at it.
   "LDN-002": () => ({ ...withRecord("old.example.com", "A", "203.0.113.77"), released: [{ ip: "203.0.113.77", at: "2026-05-20T00:00:00.000Z" }] }),
+  "LDN-003": () => ({
+    ...withRecord("docs.example.com", "CNAME", "retired-docs.trafficmanager.net"),
+    dangling: { targets: { "retired-docs.trafficmanager.net": 3 }, delegations: {} },
+  }),
+  "LDN-004": () =>
+    alibabaInventory({
+      domains: [{ name: "example.com", records: [], delegations: [{ name: "lab.example.com", ns: ["ns-cloud-c1.googledomains.com"] }] }],
+      dangling: {
+        targets: {},
+        delegations: {
+          "lab.example.com": { ns: ["ns-cloud-c1.googledomains.com"], status: "lame", detail: "Delegated nameservers answer SERVFAIL for lab.example.com." },
+        },
+      },
+    }),
   "XP-019": () => withRecord("promo.example.com", "CNAME", "cname.vercel-dns.com"),
   "XP-020": () => withRecord("media.example.com", "CNAME", "d9gone.cloudfront.net"),
   "XP-024": () => withRecord("docs.example.com", "CNAME", "someone.github.io"),
@@ -311,6 +327,12 @@ export const ALIBABA_CASES: Record<AlibabaCheckId, () => AlibabaInventory> = {
   "LMO-001": () => alibabaInventory({ trails: [] }),
   "LMO-002": () => withRegion({ vpcs: [{ id: VPC, flowLogs: false }] }),
   "LMO-003": () => alibabaInventory({ protectedInstances: new Set() }),
+  "LMO-004": () =>
+    alibabaInventory({
+      securityAlerts: [
+        { name: "Reverse shell", type: "Unusual network connection", level: "serious", resource: "i-1", firstSeen: "2026-05-20T00:00:00.000Z", lastSeen: null },
+      ],
+    }),
 
   // The fixture's load balancer uses a group that lets everyone reach 443; a Cloudflare-proxied hostname points at it.
   "XP-018": () => alibabaInventory(),
@@ -330,6 +352,9 @@ const GITHUB_ENTITY: Partial<EngineOptions["related"]> = {
 export const ALIBABA_CASE_OPTS: Partial<Record<AlibabaCheckId, Partial<EngineOptions>>> = {
   "XP-022": { related: GITHUB_ENTITY },
   "XP-023": { related: GITHUB_ENTITY },
+  "XP-053": {
+    related: { ...GITHUB_ENTITY, githubOidcJobs: [{ ...OIDC_JOB, events: ["pull_request_target"], subjects: ["repo:example/app:pull_request"], assumes: [] }] },
+  },
   "XP-018": { related: { toAlibaba: [{ host: "shop.example.com", zone: "example.com", target: ALB, kind: "slb", name: ALB, proxied: true }] } },
   "XP-019": { related: { vercelDomains: [{ host: "app.example.com", project: "web", projectId: "prj_1", protectsDeploymentUrls: true }] } },
   "XP-020": { related: { awsEndpoints: [{ kind: "cloudfront", name: "d1current.cloudfront.net" }] } },

@@ -11,7 +11,9 @@ import { displayName, type Account, type DoneScan, type Entity, type Repo, type 
 import { byImportance } from "../store/findings.ts";
 import { groupBy } from "../shared/collections.ts";
 import { countBySeverity, SEVERITY_WEIGHT, type SeverityCounts } from "../shared/severity.ts";
-import { BUILT_IN, type AddressBook, type AdmitsView } from "../shared/known-addresses.ts";
+import type { AddressBook, AdmitsView } from "../shared/known-addresses.ts";
+import { sightingsFor } from "./sightings.ts";
+import { changesFor } from "./changes.ts";
 import type {
   AccountSummary,
   ActivityView,
@@ -59,11 +61,24 @@ export function admitsOf(repo: Repo, evidence: Evidence | null, entityId: number
 }
 
 export function scopeFindings(repo: Repo, scans: AccountScan[], settings: Settings): Finding[] {
-  const all = scans.flatMap(({ account, entity, scan }) =>
-    repo.findings
-      .forScan(scan.id, settings.slaDays)
-      .map((f): Finding => ({ ...f, account: displayName(account), entity: entity?.name ?? null, admits: admitsOf(repo, f.evidence, account.entityId) })),
-  );
+  const all = scans.flatMap(({ account, entity, scan }) => {
+    // What Sonar saw from outside, for findings about a rule that lets someone in (src/server/sightings.ts).
+    const seen = sightingsFor(repo, account, scan);
+    // Who last changed the finding's resource, as the scan looked it up (src/server/changes.ts).
+    const changed = changesFor(repo, account, scan);
+    return repo.findings.forScan(scan.id, settings.slaDays).map((f): Finding => {
+      const sightings = seen?.(f);
+      const lastChange = changed?.(f);
+      return {
+        ...f,
+        account: displayName(account),
+        entity: entity?.name ?? null,
+        admits: admitsOf(repo, f.evidence, account.entityId),
+        ...(sightings ? { sightings } : {}),
+        ...(lastChange ? { lastChange } : {}),
+      };
+    });
+  });
   return scans.length > 1 ? all.sort(byImportance) : all;
 }
 
@@ -292,8 +307,8 @@ export function surface(scans: AccountScan[], bookFor?: BookFor): SurfaceView | 
   const named = <T extends object>(rows: T[], { account, entity }: AccountScan) =>
     tag(rows, account).map((r) => ({ ...r, account: entity?.name ?? r.account }));
   const book = (v: AccountScan) => bookFor?.(v.account.entityId) ?? null;
-  // An address a known entry holds says whose it is; Cloudflare's and private ones are said elsewhere on the page.
-  const known = (b: AddressBook | null, ip: string) => (b ? b.tagsOf(ip).filter((t) => t !== BUILT_IN.cloudflare && t !== BUILT_IN.private) : []);
+  // An address an entry people keep holds says whose it is; built-in labels (Cloudflare's, private, a vendor's list) aren't tags.
+  const known = (b: AddressBook | null, ip: string) => (b ? b.ownTagsOf(ip) : []);
   return {
     domains: views.flatMap((v) => named(v.scan.snap.surface!.domains, v)),
     hosts: views.flatMap((v) => named(v.scan.snap.surface!.hosts, v)),

@@ -5,7 +5,7 @@ import { countBySeverity } from "../../shared/severity.ts";
 import { PROVIDER_INFO } from "../../shared/providers.ts";
 import type { Result } from "../../core/types.ts";
 import type { AwsExposureLink, AwsListenerLink, AwsRouteLink, SurfaceListener, SurfaceRouteRow, SurfaceView } from "../../shared/api.ts";
-import type { InternetInventory } from "./types.ts";
+import type { InternetInventory, ShodanView } from "./types.ts";
 import { actionText, chainOf, hostsByLoadBalancer, routesFor, targetLabel } from "./checks/routing.ts";
 
 /** "tcp 443", "tcp 8000-8100", "all traffic". */
@@ -31,6 +31,13 @@ const listenerRow = (l: AwsListenerLink, routes: AwsRouteLink[] | null): Surface
   protocol: l.protocol,
   routes: routes ? routes.map(routeRow) : null,
 });
+
+/** Every port Shodan reported, with what answered there ("OpenSSH 8.9p1") when it named it. */
+const servicesOf = (s: ShodanView) =>
+  s.ports.map((port) => {
+    const x = s.services.find((v) => v.port === port);
+    return { port, transport: x?.transport ?? null, product: x?.product ? [x.product, x.version].filter(Boolean).join(" ") : null };
+  });
 
 const DOMAIN_CHECKS = new Set(["NDS-001", "NCT-001"]);
 const FOUND = { dns: "DNS", certificates: "Certificate logs", shodan: "Shodan", loadBalancer: "Load balancer rules", amass: "Amass" } as const;
@@ -92,6 +99,9 @@ export function surfaceView(inv: InternetInventory, failures: Result[]): Surface
               products: [...new Set(a.shodan.services.flatMap((s) => (s.product ? [[s.product, s.version].filter(Boolean).join(" ")] : [])))],
               vulns: a.shodan.vulns.length,
               lastSeen: a.shodan.lastSeen,
+              // Each port with what answered, so a cloud finding about a port can say what Shodan saw there.
+              services: servicesOf(a.shodan),
+              via: a.shodan.via,
             }
           : { seen: false, ports: [], products: [], vulns: 0, lastSeen: null },
       resource: exposure.get(a.ip)?.resource ?? null,

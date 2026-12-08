@@ -7,6 +7,7 @@
 // named. Everything is read from what the latest scans already stored; nothing is
 // kept for the map itself.
 
+import type { IdentityReach } from "./attack.ts";
 import type { Coverage, ScanMeta } from "./api.ts";
 import type { ProviderId } from "./providers.ts";
 import type { Severity, SeverityCounts } from "./severity.ts";
@@ -89,6 +90,8 @@ export interface MapNode {
   /** The Findings page, filtered to it. */
   findingsHref: string | null;
   vulns?: MapVulns | null;
+  /** What the identity it runs as can do: its role's administrator access, ways to more access and data (src/shared/attack.ts). */
+  identity?: IdentityReach | null;
 }
 
 export interface MapEdge {

@@ -14,12 +14,15 @@ import gke from "./gke.ts";
 import workloads from "./workloads.ts";
 import images from "./images.ts";
 import dns from "./dns.ts";
+import dangling from "./dangling.ts";
 import cloudflareLinks from "./cloudflare-links.ts";
 import workspaceLinks from "./workspace-links.ts";
+import detectors from "./detectors.ts";
 import type { CheckModule } from "../../../core/checks/define.ts";
 
 export const GCP_MODULES = [
   identity,
+  detectors,
   federation,
   storage,
   compute,
@@ -31,6 +34,7 @@ export const GCP_MODULES = [
   workloads,
   images,
   dns,
+  dangling,
   cloudflareLinks,
   workspaceLinks,
 ] as const;

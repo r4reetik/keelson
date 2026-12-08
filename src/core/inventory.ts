@@ -7,7 +7,8 @@ import { type CloudflareClient, pool, doh, dohStats, type DohAnswer } from "./cl
 import { deepDns } from "./deep-dns.ts";
 import { probeTakeovers, takeoverCandidates } from "./probe.ts";
 import { accessLogins, dnsLookups, trafficTotals, zoneAnalytics } from "./analytics.ts";
-import { isHostRecord, unquote } from "./dns-util.ts";
+import { hostName, unquote } from "./dns-util.ts";
+import { lookupWorthy, resolveTargets } from "./dangling-dns.ts";
 import { SOURCES } from "./sources.ts";
 import { isoSeconds, DAY_MS } from "../shared/time.ts";
 import type * as CF from "./cf-types.ts";
@@ -328,18 +329,10 @@ async function securityCenter(cf: CloudflareClient): Promise<Api[] | null> {
   }
 }
 
-// CNAME targets that are not supposed to resolve (validation and DKIM delegations) are skipped.
-const NON_RESOLVING_TARGET = /(acm-validations\.aws|validate-domain\.mimecast\.com|dcv\.cloudflare\.com|\.dkim\.|domainkey|cfargotunnel\.com)\.?$/i;
-
+/** Every CNAME target worth a lookup, once (src/core/dangling-dns.ts decides which, for every DNS service). */
 async function resolveCnames(zones: ZoneInventory[]): Promise<Record<string, DohAnswer>> {
-  const targets = new Set<string>();
-  for (const z of zones)
-    for (const r of z.dns) {
-      if (r.type === "CNAME" && isHostRecord(r) && !NON_RESOLVING_TARGET.test(r.content)) targets.add(String(r.content).toLowerCase().replace(/\.$/, ""));
-    }
-  const list = [...targets];
-  const res = await pool(list, 10, (t) => doh(t, "A"));
-  return Object.fromEntries(list.map((t, i) => [t, res[i]]));
+  const targets = zones.flatMap((z) => z.dns.filter((r) => lookupWorthy({ name: r.name, type: r.type, value: r.content })).map((r) => hostName(r.content)));
+  return resolveTargets(targets);
 }
 
 /** Counts DNS-querying SPF mechanisms (include, a, mx, ptr, exists, redirect), recursively. */

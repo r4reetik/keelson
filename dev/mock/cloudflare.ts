@@ -367,6 +367,17 @@ const routes: [RegExp, Handler][] = [
                 created_on: ago(250),
                 modified_on: ago(250),
               },
+              // Proxied to the mock AWS account's partners API, at the regional name AWS gives its custom domain: anyone
+              // who calls that name, or the domain at it, skips Cloudflare (XP-055).
+              {
+                id: "r19",
+                name: "partners.mock.example",
+                type: "CNAME",
+                content: "d-p4rtn3rs00.execute-api.eu-west-1.amazonaws.com",
+                proxied: true,
+                created_on: ago(120),
+                modified_on: ago(120),
+              },
               // The same two origins published without the proxy, so their addresses are public (ATS-001).
               { id: "r17", name: "api-direct.mock.example", type: "A", content: "198.51.100.50", proxied: false, created_on: ago(250), modified_on: ago(250) },
               {

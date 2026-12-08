@@ -24,6 +24,8 @@ import type { AccountCache } from "../../store/repo.ts";
 import type { ProgressEvent } from "../types.ts";
 import type { ActionUse, DepPackage, DepUsage, DepVuln, RepoDependencies } from "../../shared/dependencies.ts";
 import { imageBuilds, type BuildRef } from "./builds.ts";
+import { readWorkflows, WORKFLOW_FORMAT } from "../workflows.ts";
+import type { WorkflowFacts } from "../../shared/workflows.ts";
 import { CI_FILE, ecosystemOfType, findParts, isWorkflowDir, MAX_FILE_BYTES, MAX_FILES, wanted, WORKFLOW_FILE, type Part } from "./manifests.ts";
 
 /** A raw API or tool payload, read field by field. */
@@ -87,6 +89,9 @@ interface Cached {
   actions: ActionUse[];
   /** Container images the workflows build and push. Absent on entries cached before Keelson read them. */
   builds?: BuildRef[];
+  /** What the workflows do that the workflow checks judge (never their text), and the reading's format. Absent on entries cached before. */
+  workflows?: WorkflowFacts[];
+  workflowFormat?: number;
   /** npm packages the lock file marks as development only ("name@version"). */
   devPackages: string[];
   languages: Record<string, number> | null;
@@ -208,8 +213,8 @@ async function readRepo(
     .slice(0, 32);
   const prev = cache.get<Cached>(`sbom:${r.name}`);
   if (prev?.format === FORMAT && prev.key === key) {
-    if (prev.builds) return prev;
-    // Cached before Keelson read which images workflows push: only the workflows are fetched again, not the SBOM remade.
+    if (prev.builds && prev.workflowFormat === WORKFLOW_FORMAT) return prev;
+    // Cached before Keelson read which images workflows push, or what they do: only the workflows are fetched again, not the SBOM remade.
     const workflows = new Map<string, string>();
     let unread = false;
     await pool(
@@ -224,7 +229,12 @@ async function readRepo(
       },
     );
     if (unread) return prev;
-    const filled = { ...prev, builds: imageBuilds(workflows, `${client.org}/${r.name}`) };
+    const filled = {
+      ...prev,
+      builds: imageBuilds(workflows, `${client.org}/${r.name}`),
+      workflows: readWorkflows(workflows),
+      workflowFormat: WORKFLOW_FORMAT,
+    };
     cache.put(`sbom:${r.name}`, filled);
     return filled;
   }
@@ -245,6 +255,7 @@ async function readRepo(
   const parts = findParts(contents);
   const actions = actionUses(contents);
   const builds = imageBuilds(contents, `${client.org}/${r.name}`);
+  const workflows = readWorkflows(contents);
   const devPackages = npmDevPackages(contents);
   const languages = await client.raw(`${base}/languages`).catch(() => null);
   let sbom: Json | null = null;
@@ -280,6 +291,8 @@ async function readRepo(
     parts,
     actions,
     builds,
+    workflows,
+    workflowFormat: WORKFLOW_FORMAT,
     devPackages,
     languages: languages && typeof languages === "object" ? languages : null,
     partial: partial || listed.partial || missed,
@@ -378,13 +391,16 @@ const identity = (a: Json) => `${a.type}|${a.purl || `${a.name}@${a.version}`}`;
 
 const sampleSchema = (cached: Map<string, Cached>) => [...cached.values()].find((c) => c.sbom?.schema)?.sbom.schema ?? null;
 
-/** A Syft document of packages only, for Grype or Grant. Each package's ID is its identity's hash. */
-function combined(artifacts: Json[], schema: Json): Json {
+/**
+ * A Syft document of packages only, for Grype or Grant. Each package's ID is its identity's hash. `distro` names the
+ * operating system installed packages are from (Syft's `id` and `versionID`), so Grype judges them by its security data.
+ */
+function combined(artifacts: Json[], schema: Json, distro: Json = {}): Json {
   return {
     artifacts: artifacts.map((a) => ({ ...a, id: idOf(a) })),
     artifactRelationships: [],
     source: { id: "keelson", name: "keelson", version: "", type: "directory", metadata: { path: "/" } },
-    distro: {},
+    distro,
     descriptor: { name: "syft", version: "" },
     schema: schema ?? { version: "16.0.0", url: "" },
   };
@@ -415,12 +431,17 @@ async function matchVulnerabilities(
   artifacts: Json[],
   toolDir: string | null,
   schema: Json,
+  distro: Json = {},
 ): Promise<{ vulns: Map<string, DepVuln[]>; dbBuilt: string | null }> {
   const byId = new Map(artifacts.map((a) => [idOf(a), identity(a)]));
   const raw = new Map<string, DepVuln[]>();
   let dbBuilt: string | null = null;
   for (let i = 0; i < artifacts.length; i += GRYPE_BATCH) {
-    const out = report(await withFile(combined(artifacts.slice(i, i + GRYPE_BATCH), schema), (f) => anchore.grype(bin, f, toolDir)), "Grype", "matches");
+    const out = report(
+      await withFile(combined(artifacts.slice(i, i + GRYPE_BATCH), schema, distro), (f) => anchore.grype(bin, f, toolDir)),
+      "Grype",
+      "matches",
+    );
     dbBuilt ??= out.descriptor?.db?.status?.built ?? null;
     for (const m of out.matches) {
       const key = byId.get(String(m.artifact?.id));
@@ -431,6 +452,27 @@ async function matchVulnerabilities(
   const vulns = new Map<string, DepVuln[]>();
   for (const [key, list] of raw) vulns.set(key, mergeAliases(list));
   return { vulns, dbBuilt };
+}
+
+/**
+ * Grype's matches for the packages installed on a server (a cloud's package inventory), judged against its distribution's
+ * own security data (`distro`: Syft's `id` and `versionID`, "ubuntu" and "22.04"), so a fix the distribution backported
+ * counts as fixed. Each artifact is Syft-shaped (`deb` or `rpm`, with its purl and the dpkg or RPM metadata that names its
+ * source package); the result is keyed by purl. Throws AnchoreError when Grype fails or prints something else.
+ */
+export async function matchInstalled(
+  bin: string,
+  artifacts: Json[],
+  distro: { id: string; versionID: string },
+  toolDir: string | null,
+): Promise<{ vulns: Map<string, DepVuln[]>; dbBuilt: string | null }> {
+  const { vulns, dbBuilt } = await matchVulnerabilities(bin, artifacts, toolDir, null, { ...distro, name: distro.id, idLike: [] });
+  const byPurl = new Map<string, DepVuln[]>();
+  for (const a of artifacts) {
+    const found = vulns.get(identity(a));
+    if (found && a.purl) byPurl.set(String(a.purl), found);
+  }
+  return { vulns: byPurl, dbBuilt };
 }
 
 function toVuln(m: Json): DepVuln {
@@ -579,7 +621,17 @@ const riskOf = (category: unknown): "permissive" | "weak" | "strong" | "other" =
 
 /** A repository's packages, each with where it's used, its vulnerabilities and its license's risk. */
 function dependenciesOf(repo: string, c: Cached, vulns: Map<string, DepVuln[]>, licenses: Map<string, LicenseClass>): RepoDependencies {
-  const base = { repo, generatedAt: c.generatedAt, languages: c.languages, parts: c.parts, actions: c.actions, builds: c.builds ?? [], partial: c.partial };
+  const base = {
+    repo,
+    generatedAt: c.generatedAt,
+    languages: c.languages,
+    parts: c.parts,
+    actions: c.actions,
+    builds: c.builds ?? [],
+    // Only a reading in the current format is judged: an older one waits for the next scan to read the workflows again.
+    ...(c.workflows && c.workflowFormat === WORKFLOW_FORMAT ? { workflows: c.workflows } : {}),
+    partial: c.partial,
+  };
   if (!c.sbom) return { ...base, packages: null };
   const artifacts: Json[] = c.sbom.artifacts ?? [];
   const byArtifact = new Map<string, Json>(artifacts.map((a) => [String(a.id), a]));
@@ -794,7 +846,9 @@ export function saveDependencyViews(deps: DependencyInventory | null, unreadable
   const seen = new Set<string>();
   for (const d of deps.repos) {
     seen.add(d.repo);
-    cache.put(`deps:${d.repo}`, { dependencies: d, tools: deps.tools, dbBuilt: deps.dbBuilt, unreadable });
+    // What workflows do is for the checks, not the repository's page: it names secrets and roles a viewer needn't see.
+    const { workflows: _, ...shown } = d;
+    cache.put(`deps:${d.repo}`, { dependencies: shown, tools: deps.tools, dbBuilt: deps.dbBuilt, unreadable });
   }
   const kept = new Set(cache.keys("sbom:").map((k) => k.slice(5)));
   for (const key of cache.keys("deps:")) if (!seen.has(key.slice(5)) && !kept.has(key.slice(5))) cache.delete(key);

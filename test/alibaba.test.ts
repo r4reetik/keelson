@@ -19,13 +19,17 @@ import {
   MOCK_ALIBABA_ALB,
   MOCK_ALIBABA_DOMAIN,
   MOCK_ALIBABA_FUNCTION_TOKEN,
+  MOCK_ALIBABA_GATE_IP,
+  MOCK_ALIBABA_IP,
   MOCK_ALIBABA_KEY_ID,
   MOCK_ALIBABA_RELEASED_IP,
+  MOCK_ALIBABA_REPORTS_IP,
   MOCK_ALIBABA_TEMPLATE_PASSWORD,
   MOCK_ALIBABA_TOKEN,
   MOCK_ALIBABA_USER_DATA_KEY,
   mockAlibaba,
 } from "../dev/mock/alibaba.ts";
+import { MOCK_KNOWN } from "../dev/mock/addresses.ts";
 import { seedAccount, seedAlibaba, seedAws, seedGithub, seedInternet, seedVercel, testRepo } from "../dev/mock/accounts.ts";
 import { pacing } from "../src/providers/internet/client.ts";
 import { ALIBABA_CHECKS } from "../src/providers/alibaba/catalog.ts";
@@ -210,6 +214,27 @@ describe("Alibaba Cloud scan against the mocked API", () => {
     assert.equal(repo.accounts.get(MOCK_ALIBABA_ACCOUNT)!.name, "mock-alibaba", "the account takes its alias as its name");
   });
 
+  test("Security Center's alerts nobody handled are listed, and keep nothing of what they saw", async () => {
+    const { repo, scanner } = setup();
+    await scanner.start("test").done;
+    const scan = repo.scans.latest(MOCK_ALIBABA_ACCOUNT)!;
+    const findings = repo.findings.forScan(scan.id, repo.settings.get().slaDays);
+    assert.deepEqual(
+      findings
+        .filter((f) => f.checkId === "LMO-004")
+        .map((f) => [f.source, f.severity, f.title])
+        .sort(),
+      [
+        ["alibaba_security_center", "critical", "Reverse shell"],
+        ["alibaba_security_center", "medium", "Unusual logon"],
+      ],
+      "both sites' answers are one list; reminders and handled alerts aren't listed",
+    );
+    const stored = JSON.stringify([scan.snapshot, findings]);
+    assert.ok(!stored.includes("198.51.100.66") && !stored.includes("/dev/tcp"), "an alert's details aren't kept");
+    assert.equal(JSON.parse(scan.snapshot as string).securityCenter.total, 2);
+  });
+
   test("an EIP released between scans makes the DNS record that still points at it dangling", async () => {
     const { repo, scanner } = setup();
     await scanner.start("test").done;
@@ -250,6 +275,78 @@ describe("Alibaba Cloud scan against the mocked API", () => {
     // The new reads are on Keelson's policy, so the scan sends them and nothing it reads goes missing.
     const coverage = snapshotOf(repo).coverage;
     for (const key of ["securityPreference", "lbAccess", "redis", "mongodb"]) assert.ok(coverage.find((c) => c.key === key)?.ok, key);
+  });
+
+  test("a vSwitch's network ACL and Cloud Firewall's internet border decide what the internet reaches", async () => {
+    const { repo, scanner } = setup();
+    await scanner.start("test").done;
+    const of = (check: string, group: string) => findingsOf(repo).find((f) => f.checkId === check && f.resource.includes(group))!;
+    // The ACL lets SSH in from the office only, and drops MySQL from anyone, though the group opens both to anyone.
+    const ssh = of("LNW-001", "sg-mockreports0001");
+    assert.equal(ssh.severity, "medium", "one step lower: the ACL keeps the internet out");
+    assert.match(
+      ssh.detail,
+      /the internet doesn't reach the one with a public address on these ports: network ACL nacl-mockreports0001 lets only some addresses in on tcp 22$/,
+    );
+    assert.deepEqual(ssh.evidence?.admits, [MOCK_KNOWN.office], "who the group lets in through the ACL: the office alone");
+    const mysql = of("LNW-002", "sg-mockreports0001");
+    assert.equal(mysql.severity, "medium");
+    assert.match(mysql.detail, /network ACL nacl-mockreports0001 denies tcp 3306$/, "each finding names only its own rules' reasons");
+    assert.equal(mysql.evidence?.admits, undefined, "nobody outside gets through to MySQL");
+    // Cloud Firewall protects the gate's address and lets RDP in from the office only; it doesn't protect the web server's.
+    const rdp = of("LNW-001", "sg-mockgate0001");
+    assert.equal(rdp.severity, "medium");
+    assert.match(rdp.detail, /Cloud Firewall's internet border lets only some addresses in on tcp 3389/);
+    const admitted = rdp.evidence?.admits ?? [];
+    assert.ok(admitted.includes(MOCK_KNOWN.office) && !admitted.includes("0.0.0.0/0"), admitted.join(", "));
+    assert.equal(of("LNW-001", "sg-mockweb0001").severity, "high", "an address Cloud Firewall doesn't protect is judged by its group");
+
+    const snap = snapshotOf(repo);
+    for (const key of ["networkAcls", "cloudFirewall"]) assert.ok(snap.coverage.find((c) => c.key === key)?.ok, key);
+    const exposure = (ip: string) => snap.links!.alibabaExposure!.find((x) => x.ip === ip)!;
+    assert.deepEqual(exposure(MOCK_ALIBABA_REPORTS_IP).open, [], "nothing is open to anyone past the ACL");
+    assert.deepEqual(exposure(MOCK_ALIBABA_REPORTS_IP).ranges, [MOCK_KNOWN.office]);
+    assert.deepEqual(exposure(MOCK_ALIBABA_GATE_IP).open, []);
+    assert.ok(exposure(MOCK_ALIBABA_IP).open!.length, "the web server's rules still reach");
+    const row = snap.resources!.rows.find((r) => r.id === "i-mockreports0001")!;
+    assert.deepEqual(row.ranges, [MOCK_KNOWN.office], "the resource row's ranges are what gets through");
+    const group = snap.resources!.rows.find((r) => r.id === "sg-mockreports0001")!;
+    assert.equal(group.exposure, null, "a group whose rules the ACL keeps out isn't open on a public address");
+  });
+
+  test("an account without Cloud Firewall isn't a gap, and a network ACL or firewall policy that can't be read leaves groups as they are", async () => {
+    mockAlibaba.cloudFirewall = false;
+    try {
+      const { repo, scanner } = setup();
+      await scanner.start("test").done;
+      assert.ok(snapshotOf(repo).coverage.find((c) => c.key === "cloudFirewall")?.ok, "not bought is nothing to read, not a gap");
+      const rdp = findingsOf(repo).find((f) => f.checkId === "LNW-001" && f.resource.includes("sg-mockgate0001"))!;
+      assert.equal(rdp.severity, "high", "judged by its group alone");
+    } finally {
+      mockAlibaba.cloudFirewall = true;
+    }
+
+    install({ deny: [/^vpc:DescribeNetworkAcls$/, /^cloudfw:DescribeControlPolicy$/] });
+    try {
+      const { repo, scanner } = setup();
+      await scanner.start("test").done;
+      const coverage = snapshotOf(repo).coverage;
+      for (const [key, permission] of [
+        ["networkAcls", /vpc:DescribeNetworkAcls/],
+        ["cloudFirewall", /yundun-cloudfirewall:DescribeControlPolicy/],
+      ] as const) {
+        const gap = coverage.find((c) => c.key === key)!;
+        assert.equal(gap.ok, false, `${key} is a gap of its own`);
+        assert.match(gap.permission ?? "", permission);
+      }
+      const of = (check: string, group: string) => findingsOf(repo).find((f) => f.checkId === check && f.resource.includes(group))!;
+      assert.equal(of("LNW-001", "sg-mockreports0001").severity, "high", "never passed on what wasn't read");
+      assert.deepEqual(of("LNW-001", "sg-mockreports0001").evidence?.admits, ["0.0.0.0/0"]);
+      assert.equal(of("LNW-002", "sg-mockreports0001").severity, "high");
+      assert.equal(of("LNW-001", "sg-mockgate0001").severity, "high");
+    } finally {
+      install();
+    }
   });
 
   test("a product's answer that the region isn't valid for it means it isn't offered there, not a gap", () => {

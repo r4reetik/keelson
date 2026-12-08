@@ -3,6 +3,7 @@
 // ElastiCache, Redshift, DynamoDB point-in-time recovery and EFS encryption.
 
 import { defineChecks } from "./define.ts";
+import { withAdmits } from "../../../core/admits.ts";
 
 export default defineChecks(
   {
@@ -11,7 +12,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ShareSnapshot.html",
       requires: ["dbSnapshots"],
-      attackPath: true,
       title: "Database snapshot is public",
       why: "Any AWS account can restore the snapshot and read the whole database as it was, with no password and nothing in your logs.",
       fix: "In RDS → Snapshots → Manual → the snapshot → Actions → Share snapshot, set DB snapshot visibility to Private. If it may already have been copied, treat its data and credentials as exposed.",
@@ -30,7 +30,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/ac.html",
       requires: ["opensearch"],
-      attackPath: true,
       title: "OpenSearch domain is open to anyone",
       why: "The domain has a public endpoint and an access policy that lets anyone in, so anyone who finds it can search, change and delete its indexes.",
       fix: "1. Replace the access policy with one that names your IAM roles or address ranges. 2. Turn on fine-grained access control. 3. Better, move the domain into a VPC: create a new one with VPC access and restore a snapshot into it.",
@@ -76,7 +75,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/redshift/latest/mgmt/managing-clusters-vpc.html",
       requires: ["redshift"],
-      attackPath: true,
       title: "Redshift cluster is publicly accessible",
       why: "The data warehouse has a public address. Only its security group and passwords stand between the internet and your data.",
       fix: "In Redshift → the cluster → Actions → Modify publicly accessible setting, turn it off, and reach the cluster from inside the VPC or through a VPN.",
@@ -142,7 +140,11 @@ export default defineChecks(
           severity: open && s.fineGrained ? "high" : undefined,
           detail: open
             ? `Public endpoint, and the access policy allows "*"${s.fineGrained ? "; fine-grained access control still asks for a sign-in" : ""}`
-            : "",
+            : !s.vpc && s.policyRanges?.length
+              ? `Public endpoint; the access policy lets "*" in only from ${s.policyRanges.length === 1 ? "one address range" : `${s.policyRanges.length} address ranges`}`
+              : "",
+          // Who the policy lets in, by address, so the known addresses can say whose they are.
+          evidence: withAdmits(null, s.vpc ? [] : (s.policyRanges ?? [])),
         });
         const plain = [!s.encryptedAtRest && "at rest", !s.nodeToNode && "between nodes"].filter(Boolean);
         report("ADB-007", { ...where, pass: !plain.length, detail: plain.length ? `Not encrypted ${plain.join(" or ")}` : "" });

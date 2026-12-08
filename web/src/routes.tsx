@@ -21,6 +21,7 @@ import {
   AddressBookIcon,
   GlobeIcon,
   GraphIcon,
+  PathIcon,
   ListChecksIcon,
   MagnifyingGlassIcon,
   StackIcon,
@@ -97,6 +98,13 @@ export const ROUTES: RouteDef[] = [
     icon: BroadcastIcon,
     // Shown for every platform, unlike inventory pages: before Sonar watches an entity, the page is how it's found.
     page: page(() => import("./pages/Surface.tsx"), "SurfacePage"),
+  },
+  {
+    path: "/attack-paths",
+    label: "Attack paths",
+    group: "Exposure",
+    icon: PathIcon,
+    page: page(() => import("./pages/AttackPaths.tsx"), "AttackPathsPage"),
   },
   {
     path: "/find",

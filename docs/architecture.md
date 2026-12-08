@@ -384,6 +384,19 @@ so coverage is computed over their union (`coveredBy` in `src/shared/cidr.ts`). 
 named reads as theirs alone ("VPN pool", not "VPN pool and private addresses"). IPv4 and IPv6 are compared as
 numbers; the two families never match each other.
 
+Vendors' own lists are built-in labels too (`src/shared/public-ranges.ts` lists them, with where each is read from).
+`PublicRanges` (`src/core/public-ranges.ts`, started by `src/main.ts`) reads each vendor's file (for Netskope, which
+publishes no file, the first table of its documentation page) a little after start
+and then once a day through `ownRequest`, with no credential and a conditional request where the vendor answers one,
+and keeps the copies in `tools/public-ranges.json`. Each file is checked before use: every range must parse, none may
+be wider than a /8 or a /16 or hold a private address, and each list must hold at least as many ranges as a whole copy
+does; a file that fails any of it, or doesn't answer, keeps its last good copy and is tried again an hour later. The
+lists reach every entity's book through `AddressRepo.setPublished`. Among built-in labels the narrowest list that
+holds a range names it, so a GitHub webhooks address isn't also GitHub's, and of a list and the one it sits inside
+(CloudFront in AWS) only one is said: the narrower when it holds the whole range, the wider when the range only holds
+parts of both. People's tags still come first, and the Attack surface page and "In your infrastructure" read only the
+tags of people's entries that hold an address (`ownTagsOf`), which say whose it is in the entity.
+
 A label never changes a finding's severity: a tag says whose addresses they are, not that they are safe (a zero
 trust service's egress ranges are shared by all its customers, as Cloudflare's are), and a list anyone with the
 permission edits shouldn't lower findings. The finding view's "Who it lets in" groups the ranges under their labels,

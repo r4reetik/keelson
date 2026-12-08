@@ -25,7 +25,11 @@ import { useShell } from "../shell.tsx";
 import { DEPENDENCY_EVIDENCE_KEYS, DependencyEvidenceView } from "./dependencies.tsx";
 import { LocatedSection } from "./located.tsx";
 import { ReachSection } from "./reach.tsx";
+import { AttackPathsSection } from "./attack-paths.tsx";
 import { AdmitsSection } from "./admits.tsx";
+import { SightingsSection } from "./sightings.tsx";
+import { LastChangeSection } from "./changes.tsx";
+import { sourceLabel } from "../../../src/shared/detectors.ts";
 import { copyText } from "./selection.tsx";
 
 type Editable = Pick<Triage, "status" | "owner" | "note" | "dueDate" | "acceptUntil">;
@@ -73,7 +77,9 @@ export function FindingHeader({ f, actions, hideTitle }: { f: Finding; actions?:
           <StatusBadge status={f.status} overdue={f.overdue} />
           <ConfidenceBadge confidence={f.confidence} />
           {f.reopened && <ReopenedBadge />}
-          <span className="font-mono text-xs text-kumo-subtle">{f.source === "security_center" ? "Cloudflare Security Center" : f.checkId}</span>
+          <span className="font-mono text-xs text-kumo-subtle">
+            {f.source === "custom" ? f.checkId : f.source === "security_center" ? sourceLabel(f.source) : `${sourceLabel(f.source)} · ${f.checkId}`}
+          </span>
           <PlatformMark provider={f.provider} spans={f.spans} always label />
         </div>
         {!hideTitle && <h2 className="text-lg font-semibold text-kumo-default">{f.title}</h2>}
@@ -97,7 +103,7 @@ export function FindingHeader({ f, actions, hideTitle }: { f: Finding; actions?:
 /** What was found, why it matters, how to fix it, and the evidence. */
 export function FindingBody({ f }: { f: Finding }) {
   const chain = f.evidence?.chain;
-  const shown = new Set(["securityCenter", "chain", "image", "admits", ...DEPENDENCY_EVIDENCE_KEYS]);
+  const shown = new Set(["securityCenter", "alsoReported", "notReported", "chain", "image", "admits", ...DEPENDENCY_EVIDENCE_KEYS]);
   // Image findings name their images: each opens on its own page, with its packages, where it runs and where to fix it.
   const images = (f.evidence?.image as { images?: { key?: string; repository: string; tag: string | null }[] } | undefined)?.images?.filter((i) => i.key) ?? [];
   const rest = f.evidence ? Object.fromEntries(Object.entries(f.evidence).filter(([k]) => !shown.has(k))) : {};
@@ -108,10 +114,16 @@ export function FindingBody({ f }: { f: Finding }) {
       {f.detail && <Section label="What we found">{f.detail}</Section>}
       {/* Whose addresses the rule lets in, from the known addresses. */}
       <AdmitsSection admits={f.admits} />
+      {/* What Sonar saw answering on the addresses the rule reaches. */}
+      <SightingsSection sightings={f.sightings} />
+      {/* Who last changed the resource, from the platform's activity log. */}
+      <LastChangeSection change={f.lastChange} />
       {/* What the finding names, found (or not) in the entity's other accounts. */}
       <LocatedSection fingerprint={f.fingerprint} />
       {/* What the finding is about on the entity's map: every way a request gets to it. */}
       <ReachSection query={`finding=${f.fingerprint}`} title="How it is reached" hideEmpty />
+      {/* What it leads to: the paths this way in starts, through the role the thing runs as. */}
+      <AttackPathsSection fingerprint={f.fingerprint} />
       {/* A dependency's upgrade and where it's used are what to act on, so they come before the explanation. */}
       <DependencyEvidenceView f={f} />
       {f.why && <Section label="Why it matters">{f.why}</Section>}
@@ -121,6 +133,17 @@ export function FindingBody({ f }: { f: Finding }) {
         </Section>
       )}
       {sc && sc.length > 0 && <p className="text-kumo-subtle">Cloudflare Security Center reports this too ({sc.join(", ")}).</p>}
+      {/* The platforms' own detectors that report the same problem, or that are on here and don't. */}
+      {f.evidence?.alsoReported?.map((a) => (
+        <p key={`${a.by} ${a.what}`} className="text-kumo-subtle [overflow-wrap:anywhere]">
+          {sourceLabel(a.by)} reports this too ({a.what}).
+        </p>
+      ))}
+      {f.evidence?.notReported?.map((a) => (
+        <p key={`${a.by} ${a.where}`} className="text-kumo-subtle">
+          {sourceLabel(a.by)} doesn't report this, though {a.where} is on. It may judge a condition differently from Keelson, or not look at this resource.
+        </p>
+      ))}
       {chain && chain.length > 0 && (
         <Section label="How we know">
           <ol className="flex flex-col gap-2">
@@ -225,19 +248,23 @@ function OwnerInput({
   onChange,
   placeholder,
   disabled,
+  suggested,
 }: {
   accountIds: string[];
   value: string;
   onChange: (v: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  /** The person who last changed the finding's resource: offered first. */
+  suggested?: string | null;
 }) {
   const ids = [...new Set(accountIds)].sort().join(",");
   const { data } = useApi<OwnersResponse>(ids ? `/api/owners?accounts=${encodeURIComponent(ids)}` : null);
+  const owners = data?.owners ?? [];
   return (
     <Autocomplete
       label="Owner"
-      items={data?.owners ?? []}
+      items={suggested ? [suggested, ...owners.filter((o) => o !== suggested)] : owners}
       value={value}
       onValueChange={(v: string) => onChange(v.slice(0, OWNER_MAX))}
       openOnInputClick
@@ -250,6 +277,7 @@ function OwnerInput({
           {(owner: string) => (
             <Autocomplete.Item key={owner} value={owner}>
               {owner}
+              {owner === suggested && <span className="ml-2 text-kumo-subtle">last changed the resource</span>}
             </Autocomplete.Item>
           )}
         </Autocomplete.List>
@@ -325,6 +353,7 @@ export function TriagePanel({ f, onSaved, onSaveNext }: { f: Finding; onSaved: (
         key={f.fingerprint}
         accountId={f.accountId}
         initial={f.triage}
+        suggested={f.lastChange?.person ?? null}
         busy={busy}
         onSubmit={(t) => save(t, false)}
         onSubmitNext={onSaveNext ? (t) => save(t, true) : undefined}
@@ -337,12 +366,15 @@ export function TriagePanel({ f, onSaved, onSaveNext }: { f: Finding; onSaved: (
 function TriageForm({
   accountId,
   initial,
+  suggested,
   onSubmit,
   onSubmitNext,
   busy,
 }: {
   accountId: string;
   initial: Triage | null;
+  /** Who to offer first as owner: the person who last changed the resource. */
+  suggested?: string | null;
   onSubmit: (t: Editable) => void;
   onSubmitNext?: (t: Editable) => void;
   busy: boolean;
@@ -370,7 +402,7 @@ function TriageForm({
     >
       <div className="grid grid-cols-1 items-start gap-4 @sm:grid-cols-2 [&>*]:min-w-0 [&_input]:min-w-0">
         <Select className="w-full" label="Status" hideLabel={false} value={status} onValueChange={(v) => setStatus(v as TriageStatus)} items={STATUS_LABEL} />
-        <OwnerInput accountIds={[accountId]} placeholder="name@company.com" value={owner} onChange={setOwner} />
+        <OwnerInput accountIds={[accountId]} placeholder="name@company.com" value={owner} onChange={setOwner} suggested={suggested} />
         {!NO_DUE.has(status) && (
           <Input
             className="w-full"

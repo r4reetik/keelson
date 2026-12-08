@@ -26,7 +26,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address",
       requires: ["dnsRecords"],
-      attackPath: true,
       title: "DNS record points at a Google Cloud address the entity released",
       why: "Keelson saw this address in one of the entity's Google Cloud projects on an earlier scan, and it is gone now: the instance was deleted or the address released. Google hands released addresses to other customers, and whoever gets this one receives your hostname's traffic, through Cloudflare's proxy too, and can obtain a certificate for it.",
       fix: "1. If the server is gone, delete the DNS record in Cloudflare. 2. If it moved, point the record at its current address, and reserve a static address so it can't change again. 3. If the address moved to a project that isn't in Keelson, add that project to this entity.",

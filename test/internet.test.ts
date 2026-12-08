@@ -10,6 +10,7 @@ import { Scanner } from "../src/scanner.ts";
 import { installMockCloudflare, MOCK_ACCOUNT } from "../dev/mock/cloudflare.ts";
 import { installMockAws, MOCK_AWS_ACCOUNT, MOCK_AWS_IP } from "../dev/mock/aws.ts";
 import { installMockInternet, MOCK_LEGACY_DOMAIN, MOCK_SHODAN_KEY } from "../dev/mock/internet.ts";
+import { MOCK_HOST_CVE } from "../dev/mock/aws.ts";
 import { seedAccount, seedAws, seedInternet, seedVercel, testRepo } from "../dev/mock/accounts.ts";
 import { installMockVercel, MOCK_VERCEL_TEAM } from "../dev/mock/vercel.ts";
 import { pacing } from "../src/providers/internet/client.ts";
@@ -105,6 +106,17 @@ describe("Sonar scan against mocked certificate logs, Shodan and DNS", () => {
     ])
       assert.ok(open.includes(expected), `${expected} in ${open.join("; ")}`);
     assert.ok(!open.some((f) => f.startsWith("NCT-001 www.")), "Let's Encrypt is allowed by CAA");
+    // What AWS knows from inside web-1 settles Shodan's guesses about PostgreSQL there: Inspector reports one, and the
+    // installed package is fixed for the other, whose CVSS 9.8 no longer makes the finding high.
+    const guessed = findings.find((f) => f.checkId === "NSV-003" && f.resource === MOCK_AWS_IP)!;
+    assert.deepEqual(
+      [guessed.status, guessed.confidence, guessed.severity, guessed.detail],
+      ["open", "confirmed", "medium", `${MOCK_HOST_CVE.both}; 1 set aside from inside the server`],
+    );
+    assert.match(
+      guessed.evidence?.chain?.find((x) => x.label === "Set aside")?.value ?? "",
+      new RegExp(`^${MOCK_HOST_CVE.shodanOnly}: the server has postgresql-14 `),
+    );
 
     const s = snap.surface!;
     assert.ok(!s.domains.some((d) => d.name === "vercel.app"), "a Vercel deployment's name doesn't make vercel.app the entity's domain");

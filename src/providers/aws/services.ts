@@ -15,7 +15,7 @@
 
 import type { AwsClient, Json } from "./client.ts";
 import { secretInUserData } from "./inventory.ts";
-import { allowsAnyone } from "./policy.ts";
+import { allowsAnyone, anyoneFrom } from "./policy.ts";
 import { HOME_REGION } from "./sources.ts";
 import { at, bool, find, items, text, type XmlNode } from "../../core/xml.ts";
 import { secretInVariables, secretKindIn } from "../../core/secret-patterns.ts";
@@ -36,8 +36,8 @@ import type {
 } from "./types.ts";
 
 /** Items read one request each (keys, secrets, tables, repositories…) stop here in a region. */
-const MAX_ITEMS = 200;
-const MAX_PAGES = 50;
+export const MAX_ITEMS = 200;
+export const MAX_PAGES = 50;
 const CONCURRENCY = 6;
 
 type Fields = Partial<AwsRegion>;
@@ -182,8 +182,8 @@ export async function readServices(client: AwsClient, region: string, databases:
 
 // ---- helpers
 
-const arr = (v: unknown): Json[] => (Array.isArray(v) ? v : []);
-const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
+export const arr = (v: unknown): Json[] => (Array.isArray(v) ? v : []);
+export const str = (v: unknown): string | null => (typeof v === "string" && v ? v : null);
 const ms = (v: unknown): number | null => {
   // JSON APIs send epoch seconds; REST ones send ISO dates.
   if (typeof v === "number") return v * 1000;
@@ -194,7 +194,7 @@ const ms = (v: unknown): number | null => {
 const tail = (arn: string) => arn.split(/[/:]/).pop() ?? arn;
 
 /** Every item of a paged rpc() list. `token` names the answer's token field and the request's, which most APIs share. */
-async function rpcAll(
+export async function rpcAll(
   client: AwsClient,
   service: string,
   region: string,
@@ -215,7 +215,7 @@ async function rpcAll(
 }
 
 /** Every item of a paged REST-JSON list. */
-async function restAll(
+export async function restAll(
   client: AwsClient,
   service: string,
   region: string,
@@ -269,7 +269,7 @@ async function ec2All(client: AwsClient, region: string, action: string, list: s
 }
 
 /** Runs `fn` over the first `limit` items (MAX_ITEMS unless said), a few at a time. */
-async function each<T, R>(list: T[], fn: (item: T) => Promise<R>, limit = MAX_ITEMS): Promise<R[]> {
+export async function each<T, R>(list: T[], fn: (item: T) => Promise<R>, limit = MAX_ITEMS): Promise<R[]> {
   const todo = list.slice(0, limit);
   const out: R[] = new Array(todo.length);
   let next = 0;
@@ -475,6 +475,7 @@ async function readContainers(client: AwsClient, region: string): Promise<{ task
           running: Number.isFinite(Number(s.runningCount)) ? Number(s.runningCount) : null,
           publicIp: vpc ? vpc.assignPublicIp === "ENABLED" : null,
           securityGroups: arr(vpc?.securityGroups).map(String),
+          subnets: arr(vpc?.subnets).map(String),
           targetGroups: arr(s.loadBalancers)
             .map((l) => str(l?.targetGroupArn))
             .filter((x): x is string => !!x),
@@ -506,6 +507,8 @@ async function readContainers(client: AwsClient, region: string): Promise<{ task
       ),
       secret,
       containers: containers.map((c) => ({ name: String(c.name ?? ""), image: String(c.image ?? "") })).filter((c) => c.image),
+      // The role's name, never its ARN: what it can do is judged from the account's identities (./limits.ts).
+      taskRole: typeof td.taskRoleArn === "string" ? td.taskRoleArn.split("/").pop() || null : null,
     };
   });
   return {
@@ -575,6 +578,7 @@ async function readSearchDomains(client: AwsClient, region: string): Promise<Aws
       name,
       vpc: !!str(d.VPCOptions?.VPCId),
       openPolicy: allowsAnyone(d.AccessPolicies),
+      policyRanges: anyoneFrom(d.AccessPolicies),
       fineGrained: d.AdvancedSecurityOptions?.Enabled === true,
       encryptedAtRest: d.EncryptionAtRestOptions?.Enabled === true,
       nodeToNode: d.NodeToNodeEncryptionOptions?.Enabled === true,
@@ -799,7 +803,7 @@ async function readSns(client: AwsClient, region: string) {
 }
 
 /** A Query list paged with NextToken (SNS). */
-async function queryAllToken(client: AwsClient, service: string, region: string, action: string, list: string): Promise<XmlNode[]> {
+export async function queryAllToken(client: AwsClient, service: string, region: string, action: string, list: string): Promise<XmlNode[]> {
   const out: XmlNode[] = [];
   let next: string | null = null;
   for (let page = 0; page < MAX_PAGES; page++) {

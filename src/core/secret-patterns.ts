@@ -1,6 +1,7 @@
 // Patterns for credentials written straight into text that should only hold
 // commands or configuration: a Vercel build command, an EC2 start-up script, a
-// Lambda function's or ECS task's environment variables. Providers share them, so
+// Lambda function's or ECS task's environment variables, a CloudFormation
+// template or a state machine's definition. Providers share them, so
 // a kind of secret found on one platform is found on the others. The text is only
 // held while it is scanned; findings carry the kind, never the value.
 
@@ -31,6 +32,59 @@ export const looksSecret = (key: string): boolean => SECRET_NAME.test(key) && !P
 
 /** A value that points at a secret kept elsewhere rather than holding one: an ARN, a parameter path, a reference. */
 const REFERENCE = /^(arn:|\/|\$|\{\{resolve:|ssm:|secretsmanager:)/i;
+
+/** A credential found in configuration: where (a variable, a parameter, a template), what kind, never the value. */
+export interface SecretFound {
+  where: string;
+  kind: string;
+  /** Only the name looks like a secret; the value matched no known credential format. */
+  likely: boolean;
+}
+
+/** Keys spelled with dashes or dots ("x-api-key", "db.password") read like environment variables' names. */
+const asVariable = (key: string) => key.replace(/[-.]+/g, "_");
+
+/**
+ * Every credential in a set of variables, at most one per variable: by its value's format (confirmed), or else by a
+ * secret-looking name holding a literal of some length (likely). `label` names each place ("parameter DbPassword").
+ */
+export function secretsInVariables(vars: Record<string, unknown>, label: (name: string) => string = (n) => n): SecretFound[] {
+  const out: SecretFound[] = [];
+  for (const [name, raw] of Object.entries(vars)) {
+    const value = typeof raw === "string" ? raw : "";
+    const kind = secretKindIn(`${name}=${value}`);
+    if (kind) out.push({ where: label(name), kind, likely: false });
+    else if (looksSecret(asVariable(name)) && value.length >= 8 && !REFERENCE.test(value))
+      out.push({ where: label(name), kind: "a secret-looking value", likely: true });
+  }
+  return out;
+}
+
+/** Keys in configuration text whose value names a thing rather than holds it: a secret's name, ARN, ID or path. */
+const NAMES_A_THING = /(name|arn|id|ids|path|prefix|type|length|policy|version|url|uri|field|header|location|rotation|description|parameter|ref)$/i;
+/** `"key": "value"` in JSON and `key: value` in YAML, where the value is one literal word. */
+const JSON_PAIR = /"([A-Za-z0-9_.$-]{2,64})"\s*:\s*"([^"\s\\]{8,})"/g;
+const YAML_PAIR = /^[ \t-]*([A-Za-z0-9_.-]{2,64})[ \t]*:[ \t]*["']?([^\s"'#!&*|>{[\]][^\s"'#]{7,}?)["']?[ \t]*$/gm;
+
+/**
+ * Every kind of credential in a piece of configuration text (a template, a state machine's definition): each format
+ * found (confirmed), else each key that looks like a secret with a literal value (likely), named `<where>: <key>`.
+ * The text is only held while it is scanned.
+ */
+export function secretsInText(text: string, where: string): SecretFound[] {
+  const out: SecretFound[] = SECRET_IN_TEXT.filter(([, re]) => re.test(text)).map(([kind]) => ({ where, kind, likely: false }));
+  if (out.length) return out;
+  const keys = new Set<string>();
+  for (const re of [JSON_PAIR, YAML_PAIR])
+    for (const [, key, value] of text.matchAll(re)) {
+      if (key.endsWith(".$") || keys.has(key)) continue;
+      if (looksSecret(asVariable(key)) && !NAMES_A_THING.test(key) && !REFERENCE.test(value)) {
+        keys.add(key);
+        out.push({ where: `${where}: ${key}`, kind: "a secret-looking value", likely: true });
+      }
+    }
+  return out;
+}
 
 /**
  * The first credential in a set of environment variables: by its value's format (confirmed), or else by a secret-looking

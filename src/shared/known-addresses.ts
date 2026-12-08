@@ -3,9 +3,11 @@
 // database whitelist, a WAF rule), it can say whose addresses those are: "open
 // to Netskope, ICICI and the internet". People keep the list on the Known
 // addresses page; each entry is an address or a CIDR range with one or more
-// tags, for every entity or for one. Keelson knows four labels without a list:
+// tags, for every entity or for one. Keelson knows these labels without a list:
 // the internet (0.0.0.0/0, ::/0), Cloudflare's published ranges, private
-// addresses, and Unknown for public addresses nobody named.
+// addresses, the ranges other vendors publish about themselves (AWS, Google
+// Cloud, GitHub's webhooks, Zscaler…, src/shared/public-ranges.ts), and Unknown
+// for public addresses nobody named.
 //
 // Scans keep the ranges a rule admits (a finding's `evidence.admits`, rows'
 // `admits`), never the labels: labels are joined when a page asks, with the
@@ -14,6 +16,7 @@
 // changes no finding's severity.
 
 import { addressesIn, contains, coveredBy, formatCidr, overlaps, parseAddress, parseCidr, type Cidr, type ParsedCidr } from "./cidr.ts";
+import { isPublicLabel, PUBLIC_LIST_BY_ID, PUBLIC_LISTS, type PublicListStatus, type PublishedList } from "./public-ranges.ts";
 
 /** Cloudflare's published ranges (cloudflare.com/ips), which proxied requests come from. It changes rarely. */
 export const CLOUDFLARE_RANGES = [
@@ -89,6 +92,8 @@ export interface BuiltInLabel {
 export interface KnownAddressesResponse {
   entries: KnownAddressRow[];
   builtIn: BuiltInLabel[];
+  /** The lists vendors publish about themselves, each a built-in label, and how each stands. */
+  published: PublicListStatus[];
   /** Where this user may add and change entries: for every entity, and the entities they may change entries of. */
   editable: { everyone: boolean; entities: number[] };
 }
@@ -152,11 +157,21 @@ export function cleanTags(tags: string[], used: string[] = []): string[] {
   return [...out.values()];
 }
 
-/** Labels in the order they read: tags people gave, then Cloudflare, private addresses, other addresses and the internet. */
+/** A label Keelson gives on its own, from no entry: the internet, Cloudflare, private addresses, a vendor's list, Unknown. */
+export const isBuiltInLabel = (label: string): boolean => BUILT_IN_ORDER.some((b) => key(b) === key(label)) || isPublicLabel(label);
+
+/**
+ * Labels in the order they read: tags people gave and the vendors' lists, by name, then Cloudflare, private addresses,
+ * other addresses and the internet. A name doesn't say whether people or a vendor gave it ("Netskope" is both), so the
+ * two share an order, and a label people already use keeps its place when a vendor's list of that name arrives.
+ */
 export function sortLabels(labels: Iterable<string>): string[] {
   const unique = new Map<string, string>();
   for (const l of labels) if (!unique.has(key(l))) unique.set(key(l), l);
-  const rank = (l: string) => BUILT_IN_ORDER.findIndex((b) => key(b) === key(l));
+  const rank = (l: string) => {
+    const b = BUILT_IN_ORDER.findIndex((x) => key(x) === key(l));
+    return b >= 0 ? 1 + b : 0;
+  };
   return [...unique.values()].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, undefined, { sensitivity: "base" }));
 }
 
@@ -192,6 +207,50 @@ interface Entry {
   builtIn: boolean;
 }
 
+/** The vendors' lists, read once and shared by every entity's book: one entry per range, labelled with its list. */
+export type PublishedEntries = readonly Entry[];
+
+/** The vendors' lists as entries, ready for every book. A range that isn't one is left out. */
+export function publishedEntries(lists: PublishedList[]): PublishedEntries {
+  const out: Entry[] = [];
+  for (const l of lists) {
+    const label = PUBLIC_LIST_BY_ID[l.id]?.label;
+    if (!label) continue;
+    for (const c of l.ranges) {
+      const range = parseCidr(c);
+      if (range && range.bits > 0) out.push({ range, tags: [label], builtIn: true });
+    }
+  }
+  return out;
+}
+
+/** Each list's label, by the label of the list it sits inside. */
+const PARENT_OF = new Map(PUBLIC_LISTS.filter((l) => l.parent).map((l) => [key(l.label), key(PUBLIC_LIST_BY_ID[l.parent!].label)]));
+
+/**
+ * The labels the built-in ranges give one range: those of the narrowest that hold it (a GitHub webhooks range inside
+ * GitHub's, an Okta address inside AWS's, reads as the narrower), and those of every one inside it. Where a list and
+ * the list it sits inside both remain, one is said: the narrower when it holds the whole range, the wider when the range
+ * only holds parts of both.
+ */
+function builtInLabels(r: Cidr, found: Entry[]): string[] {
+  let narrowest = -1;
+  for (const e of found) if (e.range.bits <= r.bits && e.range.bits > narrowest) narrowest = e.range.bits;
+  const held = new Map<string, string>();
+  const within = new Map<string, string>();
+  for (const e of found) {
+    const into = e.range.bits <= r.bits ? (e.range.bits === narrowest ? held : null) : within;
+    if (into) for (const t of e.tags) into.set(key(t), t);
+  }
+  for (const [child, parent] of PARENT_OF) {
+    if (held.has(child)) {
+      held.delete(parent);
+      within.delete(parent);
+    } else if (within.has(child) && (within.has(parent) || held.has(parent))) within.delete(child);
+  }
+  return [...held.values(), ...within.values()];
+}
+
 const familyKey = (v6: boolean, bits: number, start: bigint) => `${v6 ? 6 : 4}/${bits}/${start}`;
 
 /**
@@ -206,10 +265,11 @@ export class AddressBook {
   readonly #cache = new Map<string, RangeLabels | null>();
   readonly size: number;
 
-  constructor(entries: { cidr: string; tags: string[] }[]) {
+  constructor(entries: { cidr: string; tags: string[] }[], published: PublishedEntries = []) {
     const all: Entry[] = [
       ...CLOUDFLARE_RANGES.map((c) => ({ range: parseCidr(c)!, tags: [BUILT_IN.cloudflare], builtIn: true })),
       ...PRIVATE_RANGES.map((c) => ({ range: parseCidr(c)!, tags: [BUILT_IN.private], builtIn: true })),
+      ...published,
     ];
     let own = 0;
     for (const e of entries) {
@@ -280,7 +340,12 @@ export class AddressBook {
     );
     const labels = [
       ...own.flatMap((e) => e.tags),
-      ...(named ? [] : found.filter((e) => e.builtIn).flatMap((e) => e.tags)),
+      ...(named
+        ? []
+        : builtInLabels(
+            r,
+            found.filter((e) => e.builtIn),
+          )),
       ...(whole ? [] : [BUILT_IN.unknown]),
     ];
     return { range: r.text, labels: sortLabels(labels), whole };
@@ -299,7 +364,21 @@ export class AddressBook {
     return { labels: sortLabels(rows.flatMap((r) => r.labels)), ranges: rows };
   }
 
-  /** The tags of the entries that hold one address, built-in ones included ("Cloudflare"). Empty for an address nobody named. */
+  /**
+   * The tags of the entries people keep that hold one address, without any built-in label: whose it is in the entity
+   * ("Head office"), where a vendor's list would only say whose range it is. A tag people gave that shares a vendor's
+   * name ("Netskope", for dedicated egress addresses) is still theirs.
+   */
+  ownTagsOf(address: string): string[] {
+    const a = parseAddress(address);
+    if (!a) return [];
+    const r = { v6: a.v6, start: a.n, end: a.n, bits: a.v6 ? 128 : 32 };
+    const tags = new Map<string, string>();
+    for (const e of this.#overlapping(r)) if (!e.builtIn) for (const t of e.tags) tags.set(key(t), t);
+    return sortLabels(tags.values());
+  }
+
+  /** The labels of the entries that hold one address, built-in ones included ("Cloudflare", "AWS"). Empty for an address nobody named. */
   tagsOf(address: string): string[] {
     const a = parseAddress(address);
     if (!a) return [];

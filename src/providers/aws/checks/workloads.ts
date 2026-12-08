@@ -48,7 +48,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html",
       requires: ["functions", "functionPolicies"],
-      attackPath: true,
       title: "Lambda function's policy lets anyone invoke it",
       why: "Its resource policy allows any AWS account, or anyone, to call it without a condition. They can run it with whatever input they choose, as its role, and on your bill.",
       fix: 'In Lambda → the function → Configuration → Permissions → Resource-based policy statements, remove the statement for "*", or add a condition that names the source (aws:SourceArn or aws:SourceAccount).',

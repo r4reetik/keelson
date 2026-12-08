@@ -19,6 +19,9 @@ export * from "../../src/shared/roles.ts";
 export * from "../../src/shared/compliance.ts";
 export * from "../../src/shared/networks.ts";
 export * from "../../src/shared/known-addresses.ts";
+export * from "../../src/shared/public-ranges.ts";
+export * from "../../src/shared/sightings.ts";
+export * from "../../src/shared/changes.ts";
 export * from "../../src/shared/sso.ts";
 export { parseCidr } from "../../src/shared/cidr.ts";
 export * from "./lib/api.ts";
@@ -33,6 +36,7 @@ export * from "../../src/shared/map-layout.ts";
 export * from "../../src/shared/reach.ts";
 export * from "../../src/shared/route-layout.ts";
 export * from "../../src/shared/finder.ts";
+export * from "../../src/shared/attack.ts";
 
 import type { SeverityCounts } from "../../src/shared/severity.ts";
 export type Counts = SeverityCounts;

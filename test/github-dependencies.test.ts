@@ -144,7 +144,8 @@ describe("GitHub dependencies (SBOM) against the mocked API and tools", () => {
       "actions and lock files don't need Grype",
     );
     const web = snap.repos.find((r: any) => r.name === "web").dependencies;
-    assert.equal(web.packages, 8);
+    // Seven npm packages, and the two actions its workflows use by name (aws-actions/configure-aws-credentials and mock-actions/cache).
+    assert.equal(web.packages, 9);
     assert.equal(web.vulnerable, null);
   });
 
@@ -156,7 +157,7 @@ describe("GitHub dependencies (SBOM) against the mocked API and tools", () => {
       await t.scanner.start("test").done;
       const repos = await t.json(`/api/repos?scope=a:${MOCK_GITHUB_ACCOUNT}`);
       const web = repos.repos.find((r: any) => r.name === "web").dependencies;
-      assert.deepEqual([web.parts, web.packages, web.exploited, web.copyleft], [3, 8, 1, 1]);
+      assert.deepEqual([web.parts, web.packages, web.exploited, web.copyleft], [3, 9, 1, 1]);
       assert.deepEqual(web.ecosystems, ["GitHub Actions", "npm"]);
       assert.equal(web.languages[0].name, "TypeScript");
 
@@ -169,6 +170,13 @@ describe("GitHub dependencies (SBOM) against the mocked API and tools", () => {
       assert.equal(view.dependencies!.parts.find((p) => p.path === "packages/ui")!.lockfile, "package-lock.json", "a workspace shares its root's lock file");
       assert.ok(view.findings.some((f) => f.resource === "mock-xml-parser (npm)"));
       assert.equal(view.url, "https://github.com/mock-org/web");
+      // What the workflows do (secrets' names, roles) is for the checks, not the repository's page.
+      assert.equal(view.dependencies!.workflows, undefined);
+      const findings = (await t.json(`/api/findings?scope=a:${MOCK_GITHUB_ACCOUNT}`)).findings as { checkId: string; resource: string; severity: string }[];
+      assert.deepEqual(
+        findings.filter((f) => f.checkId === "GAC-006" || f.checkId === "GAC-007").map((f) => `${f.checkId} ${f.resource} ${f.severity}`),
+        ["GAC-006 web/.github/workflows/preview.yml critical", "GAC-007 web/.github/workflows/triage.yml critical"],
+      );
 
       const cdx = await t.call(`/api/dependencies/sbom?account=${MOCK_GITHUB_ACCOUNT}&repo=web&format=cyclonedx`);
       assert.equal(cdx.status, 200);

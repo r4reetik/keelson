@@ -9,6 +9,7 @@
 // (scanned in memory for credentials, only the kind found is kept), and anything
 // stored in a bucket or a secret, which Keelson never asks for.
 
+import { readSecurityAlerts } from "./detectors.ts";
 import { AlibabaError, type AlibabaClient, type Json } from "./client.ts";
 import { ALIBABA_SOURCE_KEYS, ALIBABA_SOURCES, HOME_REGION, type AlibabaSourceKey } from "./sources.ts";
 import { bucketPolicy, escalationPaths, grantsEverything, listOf, statements, trustOf, type Statement, issuerHost } from "./policy.ts";
@@ -16,15 +17,20 @@ import { find, items, text, type XmlNode } from "../../core/xml.ts";
 import { inCloudflare, isInternal } from "../../core/cloudflare-ranges.ts";
 import { secretInVariables, secretKindIn } from "../../core/secret-patterns.ts";
 import type { ProgressEvent } from "../../core/types.ts";
+import { protocolName, type AclRule } from "../../core/network-acl.ts";
+import { lookupDangling, type DanglingLookups } from "../../core/dangling-dns.ts";
+import { alidnsZones } from "./checks/dangling.ts";
 import type {
   AlibabaAccessKey,
   AlibabaAdmin,
   AlibabaBucket,
   AlibabaCdnDomain,
+  AlibabaCloudFirewall,
   AlibabaCluster,
   AlibabaDatabase,
   AlibabaDomain,
   AlibabaEscalation,
+  AlibabaFirewallRule,
   AlibabaFunction,
   AlibabaInstance,
   AlibabaInterface,
@@ -32,6 +38,7 @@ import type {
   AlibabaKey,
   AlibabaListener,
   AlibabaLoadBalancer,
+  AlibabaNetworkAcl,
   AlibabaPasswordPolicy,
   AlibabaSecurityPreference,
   AlibabaPolicy,
@@ -122,7 +129,7 @@ export async function collectAlibaba(client: AlibabaClient, onProgress: (p: Prog
   if (!regions.length && refusal) for (const k of ALIBABA_SOURCE_KEYS) if (ALIBABA_SOURCES[k].regional) client.note(k, false, refusal);
 
   onProgress({ phase: "Reading ActionTrail, Security Center, CDN and DNS" });
-  const [trails, protectedInstances, cdnDomains, domains, clusters] = await Promise.all([
+  const [trails, protectedInstances, cdnDomains, domains, clusters, cloudFirewall, securityAlerts] = await Promise.all([
     client.readIn("actiontrail", [] as AlibabaTrail[], () =>
       readTrails(
         client,
@@ -138,8 +145,11 @@ export async function collectAlibaba(client: AlibabaClient, onProgress: (p: Prog
         regions.map((r) => r.name),
       ),
     ),
+    readCloudFirewall(client),
+    readSecurityAlerts(client),
   ]);
   for (const r of regions) r.clusters = clusters ? clusters.filter((c) => c.region === r.name) : null;
+  const dangling = domains ? await lookupAlidns(client, domains) : null;
 
   return {
     accountId,
@@ -162,8 +172,11 @@ export async function collectAlibaba(client: AlibabaClient, onProgress: (p: Prog
     skippedRegions: skippedRegions.sort(),
     trails,
     protectedInstances,
+    securityAlerts,
+    cloudFirewall,
     cdnDomains,
     domains,
+    dangling,
     released: [],
   };
 }
@@ -535,7 +548,7 @@ async function readRegion(client: AlibabaClient, region: string): Promise<Alibab
     groupList = [];
   }
 
-  const [groups, instances, network, disks, images, templates, vpcs, databases, loadBalancers, functions, kms] = await Promise.all([
+  const [groups, instances, network, disks, images, templates, vpcs, databases, loadBalancers, functions, kms, networkAcls] = await Promise.all([
     client.read("securityGroups", async () => {
       const out: AlibabaSecurityGroup[] = [];
       await pool(groupList.slice(0, MAX_ITEMS), ITEM_CONCURRENCY, async (g) => {
@@ -639,6 +652,15 @@ async function readRegion(client: AlibabaClient, region: string): Promise<Alibab
     client.read("loadBalancers", () => readLoadBalancers(client, region)),
     client.readIn("functions", [] as AlibabaFunction[], () => readFunctions(client, region)),
     client.readIn("kms", { keys: [] as AlibabaKey[], secrets: [] as AlibabaSecret[] }, () => readKms(client, region)),
+    client.read("networkAcls", async () =>
+      (
+        await byPage(
+          (n) => client.rpc("vpc", region, "DescribeNetworkAcls", { PageSize: "50", PageNumber: String(n) }),
+          (p) => listOf<Json>(p?.NetworkAcls?.NetworkAcl),
+          50,
+        )
+      ).map(toNetworkAcl),
+    ),
   ]);
 
   // Instances' start-up scripts, scanned for credentials and dropped.
@@ -674,6 +696,7 @@ async function readRegion(client: AlibabaClient, region: string): Promise<Alibab
     images,
     launchTemplates: templates,
     vpcs,
+    networkAcls,
     databases,
     loadBalancers,
     serverGroups,
@@ -700,6 +723,7 @@ async function readInstances(client: AlibabaClient, region: string): Promise<Ali
       publicIp: publicIps[0] ?? null,
       privateIp: listOf<string>(i.VpcAttributes?.PrivateIpAddress?.IpAddress)[0] ?? listOf<string>(i.InnerIpAddress?.IpAddress)[0] ?? null,
       vpcId: str(i.VpcAttributes?.VpcId),
+      vSwitchId: str(i.VpcAttributes?.VSwitchId),
       network: String(i.InstanceNetworkType ?? "vpc").toLowerCase(),
       securityGroups: listOf<string>(i.SecurityGroupIds?.SecurityGroupId).map(String),
       os: i.OSType ? String(i.OSType).toLowerCase() : null,
@@ -740,11 +764,20 @@ function toInterfaces(enis: Json[], eips: Json[], instances: AlibabaInstance[], 
       securityGroups: listOf<string>(n.SecurityGroupIds?.SecurityGroupId).map(String),
       kind: owner?.startsWith("i-") ? "instance" : n.ServiceManaged ? "service" : "network interface",
       owner,
+      vSwitchId: str(n.VSwitchId),
     };
   });
   for (const i of instances)
     if (!out.some((n) => n.owner === i.id))
-      out.push({ id: i.id, publicIp: i.publicIp, privateIp: i.privateIp, securityGroups: i.securityGroups, kind: "instance", owner: i.id });
+      out.push({
+        id: i.id,
+        publicIp: i.publicIp,
+        privateIp: i.privateIp,
+        securityGroups: i.securityGroups,
+        kind: "instance",
+        owner: i.id,
+        vSwitchId: i.vSwitchId ?? null,
+      });
   // ALBs and NLBs with security groups answer on addresses Alibaba Cloud manages: they count as what their groups expose.
   for (const lb of loadBalancers)
     if (lb.securityGroups.length && lb.address)
@@ -755,6 +788,7 @@ function toInterfaces(enis: Json[], eips: Json[], instances: AlibabaInstance[], 
         securityGroups: lb.securityGroups,
         kind: "load balancer",
         owner: lb.name,
+        vSwitchId: null,
       });
   return out;
 }
@@ -1348,6 +1382,109 @@ async function readProtected(client: AlibabaClient): Promise<Set<string> | null>
   return new Set(ok.flat().flatMap((i) => (String(i.ClientStatus).toLowerCase() === "online" && i.InstanceId ? [String(i.InstanceId)] : [])));
 }
 
+/** "-1/-1" (every port), "22/22", "1/200"; Cloud Firewall also writes "80" and "0/0". Null: every port. */
+function portsOf(text: unknown): [number, number] | null {
+  const [from, to] = portRange(text);
+  if (from == null || (from === 0 && (to === 0 || to == null || to >= 65535))) return null;
+  return [from, to ?? from];
+}
+
+/** A VPC network ACL's entries, inbound and outbound, in the order Alibaba Cloud evaluates them (priority, the list's order). */
+export function toNetworkAcl(n: Json): AlibabaNetworkAcl {
+  const entry = (e: Json, range: string): AclRule => {
+    const ports = portsOf(e.Port);
+    return {
+      action: String(e.Policy).toLowerCase() === "accept" ? "allow" : "deny",
+      protocol: protocolName(String(e.Protocol ?? "all")),
+      from: ports?.[0] ?? null,
+      to: ports?.[1] ?? null,
+      cidr: String(e[range] ?? ""),
+    };
+  };
+  return {
+    id: String(n.NetworkAclId ?? ""),
+    vpcId: str(n.VpcId),
+    vSwitches: listOf<Json>(n.Resources?.Resource)
+      .filter((r) => String(r.ResourceType ?? "VSwitch") === "VSwitch" && r.Status !== "UNBINDING")
+      .map((r) => String(r.ResourceId)),
+    inbound: listOf<Json>(n.IngressAclEntries?.IngressAclEntry).map((e) => entry(e, "SourceCidrIp")),
+    outbound: listOf<Json>(n.EgressAclEntries?.EgressAclEntry).map((e) => entry(e, "DestinationCidrIp")),
+  };
+}
+
+/** Ranges a Cloud Firewall policy names on one side: a range, an address book of ranges, or null for a region, a domain or another kind of book. */
+function firewallRanges(type: unknown, value: unknown, bookType: unknown, book: unknown): string[] | null {
+  if (type === "net") return value ? [String(value)] : null;
+  if (type === "group" && (bookType === "ip" || bookType == null)) return listOf<string>(book as string[]).map(String);
+  return null;
+}
+
+/** One inbound policy of Cloud Firewall's internet border, or null when it is turned off. Its description and hit counts aren't kept. */
+export function toFirewallRule(p: Json): AlibabaFirewallRule | null {
+  if (String(p.Release) === "false") return null;
+  const proto = String(p.Proto ?? "ANY").toUpperCase();
+  const ports = p.DestPortType === "group" ? listOf<string>(p.DestPortGroupPorts).map(portsOf) : [portsOf(p.DestPort)];
+  const apps = [...listOf<string>(p.ApplicationNameList), ...(p.ApplicationName ? [String(p.ApplicationName)] : [])];
+  return {
+    order: Number(p.Order ?? 0),
+    // "log" (observe) lets traffic through, like "accept".
+    action: String(p.AclAction).toLowerCase() === "drop" ? "deny" : "allow",
+    protocol: proto === "ANY" ? "all" : proto.toLowerCase(),
+    ports: !ports.length || ports.some((x) => x === null) ? null : (ports as [number, number][]),
+    sources: firewallRanges(p.SourceType, p.Source, p.SourceGroupType, p.SourceGroupCidrs),
+    destinations: firewallRanges(p.DestinationType, p.Destination, p.DestinationGroupType, p.DestinationGroupCidrs),
+    exact: apps.every((a) => a.toUpperCase() === "ANY") && (!p.RepeatType || p.RepeatType === "Permanent"),
+  };
+}
+
+/**
+ * Cloud Firewall's internet border: the public addresses whose protection is on and its inbound policies. It answers
+ * at cloudfw for the China site and cloudfw.ap-southeast-1 for the international one, so both are asked. It is a paid
+ * product: an account that doesn't have it (on either site) has nothing to read, which isn't a coverage gap.
+ */
+async function readCloudFirewall(client: AlibabaClient): Promise<AlibabaCloudFirewall | null> {
+  const ask = async (host: string): Promise<AlibabaCloudFirewall | null> => {
+    const version = await client.rpc("cloudfw", null, "DescribeUserBuyVersion", {}, host);
+    if (version?.UserStatus === false || ["free", "deleting"].includes(String(version?.InstanceStatus))) return null;
+    const both = <T>(read: (ip: string) => Promise<T[]>) => Promise.all(["4", "6"].map(read)).then((x) => x.flat());
+    const [policies, assets] = await Promise.all([
+      both((ip) =>
+        byPage(
+          (n) =>
+            client.rpc("cloudfw", null, "DescribeControlPolicy", { Direction: "in", IpVersion: ip, Lang: "en", PageSize: "50", CurrentPage: String(n) }, host),
+          (p) => listOf<Json>(p?.Policys),
+          50,
+        ),
+      ),
+      both((ip) =>
+        byPage(
+          (n) => client.rpc("cloudfw", null, "DescribeAssetList", { Status: "open", IpVersion: ip, Lang: "en", PageSize: "50", CurrentPage: String(n) }, host),
+          (p) => listOf<Json>(p?.Assets),
+          50,
+        ),
+      ),
+    ]);
+    return {
+      on: true,
+      protected: [...new Set(assets.flatMap((a) => (a.ProtectStatus === "open" && a.InternetAddress ? [String(a.InternetAddress)] : [])))],
+      rules: policies.flatMap((p) => toFirewallRule(p) ?? []).sort((a, b) => a.order - b.order),
+    };
+  };
+  const answers = await Promise.allSettled([ask("cloudfw.aliyuncs.com"), ask("cloudfw.ap-southeast-1.aliyuncs.com")]);
+  const found = answers.find((a): a is PromiseFulfilledResult<AlibabaCloudFirewall> => a.status === "fulfilled" && a.value !== null);
+  if (found) {
+    client.note("cloudFirewall", true);
+    return found.value;
+  }
+  const failed = answers.find((a): a is PromiseRejectedResult => a.status === "rejected" && !(a.reason instanceof AlibabaError && a.reason.noEndpoint));
+  if (failed) {
+    client.note("cloudFirewall", false, failed.reason);
+    return null;
+  }
+  client.note("cloudFirewall", true);
+  return { on: false, protected: [], rules: [] };
+}
+
 async function readCdn(client: AlibabaClient): Promise<AlibabaCdnDomain[]> {
   const list = await byPage(
     (n) => client.rpc("cdn", null, "DescribeUserDomains", { PageSize: "500", PageNumber: String(n) }),
@@ -1365,6 +1502,13 @@ async function readCdn(client: AlibabaClient): Promise<AlibabaCdnDomain[]> {
 
 const HOST_TYPES = new Set(["A", "AAAA", "CNAME"]);
 
+/** What public DNS says about the domains' CNAME targets and delegated subdomains, for LDN-003 and LDN-004. */
+async function lookupAlidns(client: AlibabaClient, domains: AlibabaDomain[]): Promise<DanglingLookups> {
+  const { lookups, error } = await lookupDangling(alidnsZones(domains));
+  client.note("doh", !error, error ?? undefined);
+  return lookups;
+}
+
 async function readDns(client: AlibabaClient): Promise<AlibabaDomain[]> {
   const list = (
     await byPage(
@@ -1381,19 +1525,22 @@ async function readDns(client: AlibabaClient): Promise<AlibabaDomain[]> {
       (p) => listOf<Json>(p?.DomainRecords?.Record),
       500,
     ).catch(() => null);
+    const enabled = (records ?? [])
+      .filter((r) => String(r.Status ?? "Enable").toLowerCase() === "enable")
+      .map((r) => ({
+        name: r.RR === "@" || !r.RR ? name : `${String(r.RR).toLowerCase()}.${name}`,
+        type: String(r.Type),
+        value: String(r.Value ?? "")
+          .toLowerCase()
+          .replace(/\.$/, ""),
+      }));
+    // NS records below the apex delegate a subdomain: kept apart, for the dangling delegation check (LDN-004).
+    const delegated = new Map<string, string[]>();
+    for (const r of enabled) if (r.type === "NS" && r.name !== name) delegated.set(r.name, [...(delegated.get(r.name) ?? []), r.value]);
     out.push({
       name,
-      records: records
-        ? records
-            .filter((r) => String(r.Status ?? "Enable").toLowerCase() === "enable" && HOST_TYPES.has(String(r.Type)))
-            .map((r) => ({
-              name: r.RR === "@" || !r.RR ? name : `${String(r.RR).toLowerCase()}.${name}`,
-              type: String(r.Type),
-              value: String(r.Value ?? "")
-                .toLowerCase()
-                .replace(/\.$/, ""),
-            }))
-        : null,
+      records: records ? enabled.filter((r) => HOST_TYPES.has(r.type)) : null,
+      ...(records ? { delegations: [...delegated].map(([n, ns]) => ({ name: n, ns })) } : {}),
     });
   });
   return out.sort((a, b) => a.name.localeCompare(b.name));

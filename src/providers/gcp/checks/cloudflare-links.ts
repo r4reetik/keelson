@@ -17,7 +17,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/",
       requires: ["instances", "firewalls"],
-      attackPath: true,
       title: "Google Cloud origin behind Cloudflare accepts traffic from the whole internet",
       why: "Visitors reach this instance through Cloudflare, where your WAF, rate limits and bot rules run. Its firewall rules also let anyone connect to it directly, and origin addresses are easy to find (certificate logs, old DNS records, internet scans). An attacker who connects directly skips every Cloudflare protection.",
       fix: "1. In the firewall rule that opens ports 80 and 443, replace 0.0.0.0/0 with Cloudflare's address ranges (cloudflare.com/ips). 2. Or connect the origin through Cloudflare Tunnel and remove the inbound rule. 3. Turn on Authenticated Origin Pulls in Cloudflare so the origin can refuse requests that didn't come through your zone.",

@@ -50,7 +50,6 @@ export function imageCheckMeta<P extends string, S extends string>(
       severity: "critical",
       docs: docs.scanning,
       requires: [...requires.images, ...requires.kev],
-      attackPath: true,
       title: "Image in use has a vulnerability attackers are exploiting",
       why: "A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.",
       fix: REBUILD,

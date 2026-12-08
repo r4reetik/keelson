@@ -15,7 +15,7 @@ export interface GcpSource {
   probe?: (c: GcpClient) => Promise<unknown>;
 }
 
-type Key = keyof typeof GCP_PERMISSIONS | "imagePull" | "registryNetwork" | "trivy" | "kev";
+type Key = keyof typeof GCP_PERMISSIONS | "imagePull" | "registryNetwork" | "trivy" | "kev" | "doh";
 
 const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; permission?: string }> = {
   project: { label: "The project, its folder and organization", probe: (c) => c.get(`https://cloudresourcemanager.googleapis.com/v3/projects/${c.project}`) },
@@ -63,6 +63,10 @@ const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; permissio
   firewalls: {
     label: "VPC networks, subnetworks and firewall rules",
     probe: (c) => c.get(`https://compute.googleapis.com/compute/v1/projects/${c.project}/global/firewalls?maxResults=1`),
+  },
+  firewallPolicies: {
+    label:
+      "Firewall policies in force on each network where instances run: the organization's and folders' (hierarchical) and network firewall policies (without them, VPC firewall rules are judged alone)",
   },
   addresses: {
     label: "External and internal addresses",
@@ -117,6 +121,11 @@ const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; permissio
     label: "Artifact Registry repositories and their Docker images",
     probe: (c) => c.get(`https://artifactregistry.googleapis.com/v1/projects/${c.project}/locations?pageSize=1`),
   },
+  securityCommandCenter: {
+    label: "Security Command Center's active findings about the project (none where it isn't activated)",
+    probe: (c) =>
+      c.get(`https://securitycenter.googleapis.com/v2/projects/${c.project}/sources/-/findings?pageSize=1&filter=${encodeURIComponent('state="ACTIVE"')}`),
+  },
   imagePull: {
     label: "Pulling images from Artifact Registry, for Trivy to scan",
     permission: `${GCP_DATA_PERMISSIONS.join(", ")} (optional; without it images are listed, not scanned)`,
@@ -128,6 +137,10 @@ const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; permissio
   },
   trivy: { label: "Packages, vulnerabilities and stored credentials in container images (Aqua Trivy)", permission: toolNeed("trivy") },
   kev: { label: "CISA's catalog of known exploited vulnerabilities", permission: "None: a public file, read from www.cisa.gov without a credential" },
+  doh: {
+    label: "Public DNS lookups of Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com)",
+    permission: "None: public DNS queries, sent without the service account key",
+  },
 };
 
 export type GcpSourceKey = Key;

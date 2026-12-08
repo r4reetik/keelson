@@ -5,15 +5,20 @@
 // One access key reaches the account "mock-aws": IAM, S3, two regions (eu-west-1
 // runs the workloads, us-east-1 is empty), CloudFront and Route 53, and the
 // services read with a POST (CloudTrail, KMS, ECS…), which the mock answers only
-// for the read actions Keelson names. As with the other mocks, the data is
+// for the read actions Keelson names; Amazon Inspector scans one instance and
+// Systems Manager lists both instances' packages. As with the other mocks, the data is
 // deliberately imperfect so every check family has something to find, and dates
 // are relative to now. Answers are XML or JSON in the shapes of the AWS API
 // references.
 
 import { MOCK_KNOWN } from "./addresses.ts";
-import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
+import { installMockTrivy, MOCK_DIGEST, MOCK_KEV, type MockTrivyOptions } from "./trivy.ts";
+import { installMockAnchore } from "./anchore.ts";
 import { callerOf, createSession, getRole, machine, organizations, sessionOf, sts, stsWebIdentity } from "./aws-identity.ts";
 import { installMockKubernetes, kubeAnswer, MOCK_EKS, MOCK_EKS_CA_DATA, mockKube, type KeyLookup } from "./kubernetes.ts";
+import { EXISTS, LAME, mockDoh, NXDOMAIN, type MockDoh } from "./dns.ts";
+import { lookupPacing } from "../../src/providers/aws/changes.ts";
+import { mockAwsRanges } from "./ranges.ts";
 
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
@@ -31,17 +36,39 @@ export const MOCK_AWS_BUILD_PASSWORD = "mock-build-password-0001";
 export const MOCK_AWS_SNS_SECRET = "mock-sns-endpoint-secret";
 /** The password of the registry login ECR hands out for Trivy: the only credential the image scanner may be given. */
 export const MOCK_AWS_REGISTRY_PASSWORD = "mock-ecr-registry-password";
+/**
+ * Credentials the mock keeps in configuration the scanner reads and must not store: a CloudFormation parameter and template,
+ * Elastic Beanstalk properties, a Batch job definition, a state machine, Glue arguments, Amplify variables and its basic-auth
+ * credentials, and an App Runner service. Keys in formats GitHub's push protection recognises are joined from parts.
+ */
+export const MOCK_AWS_STACK_KEY = ["sk", "live", "MOCKmockStackKey0001"].join("_");
+export const MOCK_AWS_TEMPLATE_PASSWORD = "mock-template-password-0001";
+export const MOCK_AWS_BEANSTALK_TOKEN = "ghp_MOCKmockBEANSTALKmockMOCKmock0002";
+export const MOCK_AWS_BEANSTALK_DB_PASSWORD = "mock-beanstalk-db-password";
+export const MOCK_AWS_BATCH_TOKEN = ["xoxb", "MOCK0001", "mockBatchSlack"].join("-");
+export const MOCK_AWS_BATCH_PASSWORD = "mock-batch-password-0001";
+export const MOCK_AWS_STATES_BEARER = "mockBearerTokenStepFunctions0001";
+export const MOCK_AWS_GLUE_PASSWORD = "mock-glue-password-0001";
+export const MOCK_AWS_AMPLIFY_KEY = ["sk", "live", "MOCKmockAmplifyKey001"].join("_");
+export const MOCK_AWS_AMPLIFY_BRANCH_TOKEN = "mock-amplify-branch-token-0001";
+export const MOCK_AWS_AMPLIFY_BASIC_AUTH = "mock-amplify-basic-auth-0001";
+export const MOCK_AWS_APPRUNNER_PASSWORD = "mock-apprunner-password-0001";
+export const MOCK_AWS_APPRUNNER_COMMAND_TOKEN = "mockCommandLineToken0001";
 
 interface MockOptions {
   onRequest?: (url: URL, init?: RequestInit) => void;
   /** Requests (regex on "host/path?query") that answer 403, to simulate a policy that doesn't allow them. */
   deny?: RegExp[];
+  /** Read actions of POST-only APIs ("LookupEvents") that answer AccessDeniedException, as a policy that doesn't grant them. */
+  denyActions?: string[];
   /** Extra enabled regions that refuse every request, like a region closed by a service control policy. */
   refuseRegions?: string[];
   /** Extra enabled regions that hold only what AWS puts in every region: a default VPC and its security group. */
   quietRegions?: string[];
   /** Options for the mock Trivy (dev/mock/trivy.ts), installed with the API. */
   trivy?: MockTrivyOptions;
+  /** Options for the mock Grype (dev/mock/anchore.ts), installed with the API. */
+  anchore?: Parameters<typeof installMockAnchore>[0];
 }
 
 const x = (tag: string, ...children: (string | number | boolean)[]) => `<${tag}>${children.join("")}</${tag}>`;
@@ -50,7 +77,57 @@ const policy = (name: string) => x("PolicyName", name) + x("PolicyArn", `arn:aws
 
 const WORK = "eu-west-1";
 const VPC = "vpc-0a1b2c3d4e5f60001";
-const SG = { web: "sg-0web0000000000001", admin: "sg-0admin00000000001", db: "sg-0db00000000000001", legacy: "sg-0legacy0000000001" };
+const SG = {
+  web: "sg-0web0000000000001",
+  admin: "sg-0admin00000000001",
+  db: "sg-0db00000000000001",
+  legacy: "sg-0legacy0000000001",
+  reports: "sg-0reports000000001",
+  batch: "sg-0batch0000000001",
+};
+/**
+ * The work VPC's subnets: web-1, the load balancer and the database in public ones (the VPC's default network ACL, the
+ * main route table to the internet gateway), worker-1 and the ECS service behind a NAT gateway, reports-1 behind a
+ * network ACL of its own, and batch-1 given a public address in a subnet that has no route to the internet gateway.
+ */
+const SUBNET = {
+  public: "subnet-0public0000001",
+  public2: "subnet-0public0000002",
+  private: "subnet-0private000001",
+  reports: "subnet-0reports000001",
+  batch: "subnet-0batch00000001",
+};
+
+const AWS_MANAGED: Record<string, { version: string; doc: object }> = {
+  AdministratorAccess: { version: "v1", doc: { Statement: [{ Effect: "Allow", Action: "*", Resource: "*" }] } },
+  ReadOnlyAccess: {
+    version: "v118",
+    doc: { Statement: [{ Effect: "Allow", Action: ["ec2:Describe*", "iam:Get*", "iam:List*", "s3:Get*", "s3:List*"], Resource: "*" }] },
+  },
+  AmazonS3FullAccess: { version: "v2", doc: { Statement: [{ Effect: "Allow", Action: ["s3:*", "s3-object-lambda:*"], Resource: "*" }] } },
+  PowerUserAccess: {
+    version: "v5",
+    doc: {
+      Statement: [
+        { Effect: "Allow", NotAction: ["iam:*", "organizations:*", "account:*"], Resource: "*" },
+        {
+          Effect: "Allow",
+          Action: ["iam:CreateServiceLinkedRole", "iam:DeleteServiceLinkedRole", "iam:ListRoles", "organizations:DescribeOrganization"],
+          Resource: "*",
+        },
+      ],
+    },
+  },
+  MockDataPipelineFullAccess: {
+    version: "v3",
+    doc: {
+      Statement: [
+        { Effect: "Allow", Action: ["glue:*", "s3:GetObject"], Resource: "*" },
+        { Effect: "Allow", Action: "iam:PassRole", Resource: "*" },
+      ],
+    },
+  },
+};
 
 const iam: Record<string, (q: URLSearchParams) => string | null> = {
   ListAccountAliases: () => x("ListAccountAliasesResult", x("AccountAliases", x("member", "mock-aws")), x("IsTruncated", false)),
@@ -98,6 +175,29 @@ const iam: Record<string, (q: URLSearchParams) => string | null> = {
       x("ServerCertificateMetadataList", x("member", x("ServerCertificateName", "old-shop-cert"), x("Expiration", ago(30)))),
       x("IsTruncated", false),
     ),
+  // AWS managed policies the identities have attached, and their documents: shortened, with what the checks read kept.
+  // MockDataPipelineFullAccess is made up: an AWS managed policy that lets a pipeline pass any role to the jobs it makes.
+  ListPolicies: (q) =>
+    q.get("Scope") === "AWS"
+      ? x(
+          "ListPoliciesResult",
+          x(
+            "Policies",
+            ...Object.keys(AWS_MANAGED).map((name) =>
+              x("member", x("PolicyName", name), x("Arn", `arn:aws:iam::aws:policy/${name}`), x("DefaultVersionId", AWS_MANAGED[name].version)),
+            ),
+          ),
+          x("IsTruncated", false),
+        )
+      : null,
+  GetPolicy: (q) => {
+    const p = AWS_MANAGED[(q.get("PolicyArn") ?? "").split("/").pop() ?? ""];
+    return p ? x("GetPolicyResult", x("Policy", x("DefaultVersionId", p.version))) : null;
+  },
+  GetPolicyVersion: (q) => {
+    const p = AWS_MANAGED[(q.get("PolicyArn") ?? "").split("/").pop() ?? ""];
+    return p && q.get("VersionId") === p.version ? x("GetPolicyVersionResult", x("PolicyVersion", x("Document", doc(p.doc)), x("VersionId", p.version))) : null;
+  },
   // ci-deploy has no console password.
   GetLoginProfile: (q) => (q.get("UserName") === "ci-deploy" ? null : x("GetLoginProfileResult", x("LoginProfile", x("UserName", q.get("UserName") ?? "")))),
   GetAccountAuthorizationDetails: () =>
@@ -134,6 +234,50 @@ const iam: Record<string, (q: URLSearchParams) => string | null> = {
           x("AssumeRolePolicyDocument", doc({ Statement: [{ Effect: "Allow", Principal: { Service: "ec2.amazonaws.com" }, Action: "sts:AssumeRole" }] })),
           x("AttachedManagedPolicies", x("member", policy("AdministratorAccess"))),
           x("InstanceProfileList", x("member", x("InstanceProfileName", "web-admin"))),
+        ),
+        // The web service's tasks run as this role, which can read every secret and decrypt with every key: an attack path
+        // from the internet, through the load balancer and the image's exploited vulnerability, to the secrets.
+        x(
+          "member",
+          x("RoleName", "web-task"),
+          x("Path", "/"),
+          x("AssumeRolePolicyDocument", doc({ Statement: [{ Effect: "Allow", Principal: { Service: "ecs-tasks.amazonaws.com" }, Action: "sts:AssumeRole" }] })),
+          x("AttachedManagedPolicies", ""),
+          x(
+            "RolePolicyList",
+            x(
+              "member",
+              x("PolicyName", "app"),
+              x(
+                "PolicyDocument",
+                doc({
+                  Statement: [
+                    { Effect: "Allow", Action: ["secretsmanager:GetSecretValue", "kms:Decrypt"], Resource: "*" },
+                    { Effect: "Allow", Action: "s3:GetObject", Resource: "arn:aws:s3:::mock-assets/*" },
+                  ],
+                }),
+              ),
+            ),
+          ),
+          x("RoleLastUsed", x("LastUsedDate", ago(0))),
+        ),
+        // reports-1's role reads every bucket; its subnet's network ACL keeps the internet out, so only the office reaches it.
+        x(
+          "member",
+          x("RoleName", "reports-reader"),
+          x("Path", "/"),
+          x("AssumeRolePolicyDocument", doc({ Statement: [{ Effect: "Allow", Principal: { Service: "ec2.amazonaws.com" }, Action: "sts:AssumeRole" }] })),
+          x("AttachedManagedPolicies", ""),
+          x(
+            "RolePolicyList",
+            x(
+              "member",
+              x("PolicyName", "read"),
+              x("PolicyDocument", doc({ Statement: [{ Effect: "Allow", Action: ["s3:GetObject", "s3:ListBucket"], Resource: "*" }] })),
+            ),
+          ),
+          x("InstanceProfileList", x("member", x("InstanceProfileName", "reports"))),
+          x("RoleLastUsed", x("LastUsedDate", ago(0))),
         ),
         // A vendor's account, trusted without an external ID, and not used for months.
         x(
@@ -255,6 +399,37 @@ const iam: Record<string, (q: URLSearchParams) => string | null> = {
           ),
           x("RoleLastUsed", x("LastUsedDate", ago(3))),
         ),
+        // A data pipeline's role: the AWS managed policy it was given lets it pass any role to a Glue job.
+        x(
+          "member",
+          x("RoleName", "data-pipeline"),
+          x("Path", "/"),
+          x("AssumeRolePolicyDocument", doc({ Statement: [{ Effect: "Allow", Principal: { Service: "glue.amazonaws.com" }, Action: "sts:AssumeRole" }] })),
+          x("AttachedManagedPolicies", x("member", policy("MockDataPipelineFullAccess"))),
+          x("RoleLastUsed", x("LastUsedDate", ago(5))),
+        ),
+        // A build role whose inline policy could escalate, held back by its permission boundary, which allows no IAM.
+        x(
+          "member",
+          x("RoleName", "build-runner"),
+          x("Path", "/"),
+          x("AssumeRolePolicyDocument", doc({ Statement: [{ Effect: "Allow", Principal: { Service: "codebuild.amazonaws.com" }, Action: "sts:AssumeRole" }] })),
+          x("AttachedManagedPolicies", ""),
+          x(
+            "RolePolicyList",
+            x(
+              "member",
+              x("PolicyName", "build"),
+              x("PolicyDocument", doc({ Statement: [{ Effect: "Allow", Action: ["iam:PassRole", "iam:AttachRolePolicy", "lambda:*"], Resource: "*" }] })),
+            ),
+          ),
+          x(
+            "PermissionsBoundary",
+            x("PermissionsBoundaryType", "Policy"),
+            x("PermissionsBoundaryArn", `arn:aws:iam::${MOCK_AWS_ACCOUNT}:policy/build-boundary`),
+          ),
+          x("RoleLastUsed", x("LastUsedDate", ago(1))),
+        ),
         x(
           "member",
           x("RoleName", "AWSServiceRoleForSupport"),
@@ -264,6 +439,20 @@ const iam: Record<string, (q: URLSearchParams) => string | null> = {
       ),
       x(
         "Policies",
+        x(
+          "member",
+          x("PolicyName", "build-boundary"),
+          x("Arn", `arn:aws:iam::${MOCK_AWS_ACCOUNT}:policy/build-boundary`),
+          x("AttachmentCount", 0),
+          x(
+            "PolicyVersionList",
+            x(
+              "member",
+              x("Document", doc({ Statement: [{ Effect: "Allow", Action: ["lambda:*", "s3:*", "logs:*"], Resource: "*" }] })),
+              x("IsDefaultVersion", true),
+            ),
+          ),
+        ),
         x(
           "member",
           x("PolicyName", "legacy-full-access"),
@@ -305,10 +494,281 @@ export const mockAws = {
   registry: null as { repositories: number; images: number } | null,
 };
 const LB_IP = "198.51.100.60";
-const DB_IP = "198.51.100.70";
+/** The public database's address: Shodan has seen PostgreSQL answering there (dev/mock/internet.ts). */
+export const MOCK_AWS_DB_IP = "198.51.100.70";
+const DB_IP = MOCK_AWS_DB_IP;
 const WEB = "i-0web00000000000001";
+const WORKER = "i-0worker0000000001";
+/** reports-1: its group lets anyone reach SSH and MySQL, but its subnet's network ACL lets only the office reach SSH and denies MySQL. */
+export const MOCK_AWS_REPORTS_IP = "198.51.100.81";
+const REPORTS = "i-0reports000000001";
+/** batch-1: its group lets anyone reach RDP, but its subnet's route table sends replies to a NAT gateway, not the internet. */
+export const MOCK_AWS_BATCH_IP = "198.51.100.82";
+const BATCH = "i-0batch0000000001";
 
-const instance = (id: string, name: string, o: { ip?: string; sg: string[]; tokens: string; profile?: string; cluster?: string; hops?: number }) =>
+/** When Systems Manager captured the instances' inventories: fixed, so a second scan finds them unchanged and reads only one page. */
+const INVENTORY_CAPTURED = new Date(Date.now() - 2 * DAY).toISOString().replace(/\.\d{3}Z$/, "Z");
+/**
+ * What Systems Manager's inventory lists on each instance (AWS:Application), more than a page of it. web-1 runs PostgreSQL
+ * 14.2 from Ubuntu, whose build Shodan's banner guess can't tell from upstream's; worker-1 isn't scanned by Inspector,
+ * so Keelson matches its packages with Grype (dev/mock/anchore.ts knows two of them).
+ */
+const INVENTORY: Record<string, Record<string, string>[]> = {
+  [WEB]: [
+    { Name: "openssh-server", Version: "1:8.9p1-3ubuntu0.6", Architecture: "amd64" },
+    { Name: "nginx-core", Version: "1.18.0-6ubuntu14.4", Architecture: "amd64" },
+    { Name: "postgresql-14", Version: "14.2-1ubuntu1", Architecture: "amd64" },
+    { Name: "openssl", Version: "3.0.2-0ubuntu1.10", Architecture: "amd64" },
+    { Name: "libssl3", Version: "3.0.2-0ubuntu1.10", Architecture: "amd64" },
+    ...Array.from({ length: 60 }, (_, n) => ({ Name: `mock-lib${n}`, Version: "1.0-1", Architecture: "amd64" })),
+  ],
+  [WORKER]: [
+    { Name: "openssh-server", Version: "8.7p1", Release: "38.amzn2023.0.4", Architecture: "x86_64" },
+    { Name: "curl", Version: "8.3.0", Release: "1.amzn2023.0.1", Architecture: "x86_64" },
+    { Name: "system-release", Version: "2023.2.20231002", Release: "0.amzn2023", Architecture: "noarch" },
+  ],
+};
+
+/** A vulnerability Inspector finds and Shodan also guesses from web-1's PostgreSQL banner, and one only Shodan guesses. */
+export const MOCK_HOST_CVE = { both: "CVE-2026-93001", shodanOnly: "CVE-2026-93002" };
+
+// A JSON request body, as GuardDuty and Access Analyzer send it.
+type Json = any;
+
+// GuardDuty, suspended in the region that runs the workloads (so AMO-001 fails) after finding what it keeps. Its findings
+// are fictional, and one names an access key's full ID in its title and details, which Keelson must cut to the last four.
+const DETECTOR = "mockdetector0000000000000000000a";
+export const MOCK_AWS_EXFIL_KEY = ["ASIA", "MOCKEXFIL0000077"].join("");
+const EXFIL_KEY = MOCK_AWS_EXFIL_KEY;
+const GUARDDUTY_FINDINGS = [
+  {
+    id: "gd-exfil",
+    type: "UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS",
+    severity: 8,
+    title: `Credentials for the EC2 instance role app-server (${EXFIL_KEY}) were used from a remote address`,
+    resource: {
+      resourceType: "AccessKey",
+      accessKeyDetails: { accessKeyId: EXFIL_KEY, userName: "app-server", userType: "AssumedRole", principalId: "AROAMOCK:i-0web" },
+    },
+    service: {
+      count: 14,
+      eventFirstSeen: "2026-05-01T10:00:00.000Z",
+      eventLastSeen: "2026-05-03T09:00:00.000Z",
+      archived: false,
+      action: { awsApiCallAction: { remoteIpDetails: { ipAddressV4: "203.0.113.50" } } },
+    },
+  },
+  {
+    id: "gd-c2",
+    type: "Backdoor:EC2/C&CActivity.B!DNS",
+    severity: 8,
+    title: `EC2 instance ${WEB} is querying a domain name associated with a known command and control server`,
+    resource: { resourceType: "Instance", instanceDetails: { instanceId: WEB, imageId: "ami-mock" } },
+    service: { count: 3, eventFirstSeen: "2026-05-02T00:00:00.000Z", eventLastSeen: "2026-05-02T06:00:00.000Z", archived: false },
+  },
+  {
+    id: "gd-s3",
+    type: "Policy:S3/BucketAnonymousAccessGranted",
+    severity: 7,
+    title: "Amazon S3 Public Anonymous Access was granted for the S3 bucket mock-public-assets",
+    resource: { resourceType: "S3Bucket", s3BucketDetails: [{ name: "mock-public-assets", type: "Destination" }] },
+    service: { count: 1, eventFirstSeen: "2026-04-01T00:00:00.000Z", eventLastSeen: "2026-04-01T00:00:00.000Z", archived: false },
+  },
+  // Below the floor Keelson asks for, and one already archived: neither is listed.
+  {
+    id: "gd-probe",
+    type: "Recon:EC2/PortProbeUnprotectedPort",
+    severity: 2,
+    title: "Unprotected port on EC2 instance is being probed",
+    resource: { resourceType: "Instance", instanceDetails: { instanceId: WEB } },
+    service: { count: 40, archived: false },
+  },
+  {
+    id: "gd-archived",
+    type: "Trojan:EC2/DNSDataExfiltration",
+    severity: 8,
+    title: "Archived finding",
+    resource: { resourceType: "Instance", instanceDetails: { instanceId: WORKER } },
+    service: { count: 1, archived: true },
+  },
+];
+
+function guardduty(method: string, path: string, region: string, body: Json): unknown {
+  const on = region === WORK;
+  if (method === "GET" && path === "/detector") return { detectorIds: on ? [DETECTOR] : [] };
+  if (method === "GET" && path === `/detector/${DETECTOR}`) return on ? { status: "DISABLED", findingPublishingFrequency: "SIX_HOURS" } : undefined;
+  if (method !== "POST" || !on) return undefined;
+  if (path === `/detector/${DETECTOR}/findings`) {
+    const c = body?.findingCriteria?.criterion ?? {};
+    const floor = Number(c.severity?.greaterThanOrEqual ?? c.severity?.gte ?? 0);
+    const archived = c["service.archived"]?.eq?.[0];
+    const ids = GUARDDUTY_FINDINGS.filter((f) => f.severity >= floor && (archived === undefined || String(f.service.archived) === archived)).map((f) => f.id);
+    return { findingIds: ids };
+  }
+  if (path === `/detector/${DETECTOR}/findings/get`) {
+    const wanted = new Set<string>(body?.findingIds ?? []);
+    return {
+      findings: GUARDDUTY_FINDINGS.filter((f) => wanted.has(f.id)).map((f) => ({
+        ...f,
+        accountId: MOCK_AWS_ACCOUNT,
+        region,
+        createdAt: "2026-04-01T00:00:00.000Z",
+        updatedAt: "2026-05-03T09:00:00.000Z",
+      })),
+    };
+  }
+  return undefined;
+}
+
+// IAM Access Analyzer: an analyzer of the account (external access) and one for unused access, in the workloads' region.
+// One finding confirms Keelson's public bucket; the file system shared with another company stands on its own; another
+// account's resource (the organization's) is that account's to report.
+const ANALYZERS = {
+  external: `arn:aws:access-analyzer:${WORK}:${MOCK_AWS_ACCOUNT}:analyzer/mock-account`,
+  unused: `arn:aws:access-analyzer:${WORK}:${MOCK_AWS_ACCOUNT}:analyzer/mock-unused`,
+};
+function accessAnalyzer(method: string, path: string, region: string, body: Json, account: string): unknown {
+  const on = region === WORK;
+  if (method === "GET" && path === "/analyzer")
+    return {
+      analyzers: on
+        ? [
+            { arn: ANALYZERS.external, name: "mock-account", type: "ACCOUNT", status: "ACTIVE", createdAt: "2026-01-01T00:00:00Z" },
+            { arn: ANALYZERS.unused, name: "mock-unused", type: "ACCOUNT_UNUSED_ACCESS", status: "ACTIVE", createdAt: "2026-01-01T00:00:00Z" },
+          ]
+        : [],
+    };
+  if (method !== "POST") return undefined;
+  if (path === "/finding" && body?.analyzerArn === ANALYZERS.external)
+    return {
+      findings: [
+        {
+          id: "aa-bucket",
+          resource: "arn:aws:s3:::mock-public-assets",
+          resourceType: "AWS::S3::Bucket",
+          resourceOwnerAccount: account,
+          principal: { AWS: "*" },
+          action: ["s3:GetObject"],
+          condition: {},
+          isPublic: true,
+          status: "ACTIVE",
+        },
+        {
+          id: "aa-efs",
+          resource: `arn:aws:elasticfilesystem:${WORK}:${account}:file-system/fs-0mockshared000001`,
+          resourceType: "AWS::EFS::FileSystem",
+          resourceOwnerAccount: account,
+          principal: { AWS: "arn:aws:iam::999988887777:root" },
+          action: ["elasticfilesystem:ClientMount", "elasticfilesystem:ClientWrite"],
+          condition: {},
+          isPublic: false,
+          status: "ACTIVE",
+        },
+        {
+          id: "aa-other",
+          resource: "arn:aws:s3:::someone-elses-bucket",
+          resourceType: "AWS::S3::Bucket",
+          resourceOwnerAccount: "444455556666",
+          principal: { AWS: "*" },
+          action: ["s3:GetObject"],
+          isPublic: true,
+          status: "ACTIVE",
+        },
+      ],
+    };
+  if (path === "/findingv2" && body?.analyzerArn === ANALYZERS.unused)
+    return {
+      findings: [
+        {
+          id: "aa-role",
+          resource: `arn:aws:iam::${account}:role/vendor-monitoring`,
+          resourceType: "AWS::IAM::Role",
+          findingType: "UnusedIAMRole",
+          resourceOwnerAccount: account,
+          status: "ACTIVE",
+        },
+        {
+          id: "aa-pass",
+          resource: `arn:aws:iam::${account}:user/sam`,
+          resourceType: "AWS::IAM::User",
+          findingType: "UnusedIAMUserPassword",
+          resourceOwnerAccount: account,
+          status: "ACTIVE",
+        },
+      ],
+    };
+  if (path === "/finding" || path === "/findingv2") return { findings: [] };
+  return undefined;
+}
+
+/** Amazon Inspector (REST-JSON, every call a POST): on in eu-west-1, scanning web-1 and not worker-1, which a tag excludes. */
+function inspector(path: string, region: string): unknown {
+  const on = region === WORK || region === "us-east-1";
+  if (path === "/status/batch/get")
+    return {
+      accounts: [
+        {
+          accountId: MOCK_AWS_ACCOUNT,
+          state: { status: on ? "ENABLED" : "DISABLED" },
+          resourceState: { ec2: { status: on ? "ENABLED" : "DISABLED" }, ecr: { status: "DISABLED" }, lambda: { status: "DISABLED" } },
+        },
+      ],
+      failedAccounts: [],
+    };
+  const work = region === WORK;
+  if (path === "/coverage/list")
+    return {
+      coveredResources: work
+        ? [
+            {
+              resourceId: WEB,
+              resourceType: "AWS_EC2_INSTANCE",
+              scanType: "PACKAGE",
+              scanMode: "EC2_SSM_AGENT_BASED",
+              scanStatus: { statusCode: "ACTIVE", reason: "SUCCESSFUL" },
+              lastScannedAt: Math.floor((Date.now() - DAY) / 1000),
+              resourceMetadata: { ec2: { platform: "UBUNTU_22_04", amiId: "ami-0mock00000000001" } },
+            },
+            {
+              resourceId: WORKER,
+              resourceType: "AWS_EC2_INSTANCE",
+              scanType: "PACKAGE",
+              scanStatus: { statusCode: "INACTIVE", reason: "EXCLUDED_BY_TAG" },
+            },
+          ]
+        : [],
+    };
+  if (path === "/findings/list") {
+    const finding = (id: string, severity: string, pkg: string, version: string, release: string, fixed: string, related: string[] = []) => ({
+      type: "PACKAGE_VULNERABILITY",
+      status: "ACTIVE",
+      severity,
+      fixAvailable: "YES",
+      packageVulnerabilityDetails: {
+        vulnerabilityId: id,
+        source: "UBUNTU_CVE",
+        relatedVulnerabilities: related,
+        vulnerablePackages: [{ name: pkg, version, release, epoch: 0, arch: "X86_64", packageManager: "OS", fixedInVersion: fixed }],
+      },
+      resources: [{ type: "AWS_EC2_INSTANCE", id: WEB, region: WORK }],
+    });
+    return {
+      findings: work
+        ? [
+            finding(MOCK_KEV, "CRITICAL", "openssl", "3.0.2", "0ubuntu1.10", "0:3.0.2-0ubuntu1.12", ["USN-9301-1"]),
+            finding(MOCK_HOST_CVE.both, "HIGH", "postgresql-14", "14.2", "1ubuntu1", "0:14.2-1ubuntu1.1"),
+          ]
+        : [],
+    };
+  }
+  return undefined;
+}
+
+const instance = (
+  id: string,
+  name: string,
+  o: { ip?: string; sg: string[]; tokens: string; profile?: string; cluster?: string; hops?: number; subnet?: string },
+) =>
   x(
     "item",
     x(
@@ -318,6 +778,7 @@ const instance = (id: string, name: string, o: { ip?: string; sg: string[]; toke
         x("instanceId", id),
         x("instanceState", x("name", "running")),
         x("vpcId", VPC),
+        x("subnetId", o.subnet ?? SUBNET.public),
         o.ip ? x("ipAddress", o.ip) : "",
         x("groupSet", ...o.sg.map((g) => x("item", x("groupId", g)))),
         o.profile ? x("iamInstanceProfile", x("arn", `arn:aws:iam::${MOCK_AWS_ACCOUNT}:instance-profile/${o.profile}`)) : "",
@@ -327,16 +788,52 @@ const instance = (id: string, name: string, o: { ip?: string; sg: string[]; toke
     ),
   );
 
-const eni = (id: string, groups: string[], o: { ip?: string; privateIp?: string; instance?: string; description?: string }) =>
+const eni = (id: string, groups: string[], o: { ip?: string; privateIp?: string; instance?: string; description?: string; subnet?: string }) =>
   x(
     "item",
     x("networkInterfaceId", id),
+    x("subnetId", o.subnet ?? SUBNET.public),
     x("description", o.description ?? ""),
     x("interfaceType", "interface"),
     x("groupSet", ...groups.map((g) => x("item", x("groupId", g)))),
     o.privateIp ? x("privateIpAddress", o.privateIp) : "",
     o.ip ? x("association", x("publicIp", o.ip)) : "",
     o.instance ? x("attachment", x("instanceId", o.instance)) : "",
+  );
+
+/** A network ACL entry: the default `*` rule (32767, deny everything) is added to each direction by networkAcl(). */
+const aclEntry = (n: number, egress: boolean, action: "allow" | "deny", protocol: string, cidr: string, port?: number) =>
+  x(
+    "item",
+    x("ruleNumber", n),
+    x("protocol", protocol),
+    x("ruleAction", action),
+    x("egress", egress),
+    x(cidr.includes(":") ? "ipv6CidrBlock" : "cidrBlock", cidr),
+    port ? x("portRange", x("from", port), x("to", port)) : "",
+  );
+const networkAcl = (id: string, isDefault: boolean, subnets: string[], entries: string[]) =>
+  x(
+    "item",
+    x("networkAclId", id),
+    x("vpcId", VPC),
+    x("default", isDefault),
+    x("entrySet", ...entries, aclEntry(32767, false, "deny", "-1", "0.0.0.0/0"), aclEntry(32767, true, "deny", "-1", "0.0.0.0/0")),
+    x("associationSet", ...subnets.map((s, n) => x("item", x("networkAclAssociationId", `aclassoc-0mock${n}`), x("networkAclId", id), x("subnetId", s)))),
+  );
+const route = (cidr: string, kind: string, target: string) =>
+  x("item", x(cidr.includes(":") ? "destinationIpv6CidrBlock" : "destinationCidrBlock", cidr), x(kind, target), x("state", "active"));
+const routeTable = (id: string, main: boolean, subnets: string[], routes: string[]) =>
+  x(
+    "item",
+    x("routeTableId", id),
+    x("vpcId", VPC),
+    x("routeSet", ...routes),
+    x(
+      "associationSet",
+      main ? x("item", x("routeTableAssociationId", `rtbassoc-0main`), x("routeTableId", id), x("main", true)) : "",
+      ...subnets.map((s, n) => x("item", x("routeTableAssociationId", `rtbassoc-0mock${n}`), x("routeTableId", id), x("subnetId", s), x("main", false))),
+    ),
   );
 
 /** The web instance's start-up script exports a credential; the mock returns it so the scanner's job of not keeping it is tested. */
@@ -379,6 +876,8 @@ const ec2: Record<string, (region: string) => string> = {
               openRule("tcp", 5432, 5432, MOCK_KNOWN.otherOffice),
             ),
             group(SG.legacy, "legacy-open", VPC, openRule("-1", null, null)),
+            group(SG.reports, "reports", VPC, openRule("tcp", 22, 22), openRule("tcp", 3306, 3306)),
+            group(SG.batch, "batch", VPC, openRule("tcp", 3389, 3389)),
           ]
         : [group("sg-0default000000001", "default", "vpc-0default000000001")]),
     ),
@@ -390,7 +889,9 @@ const ec2: Record<string, (region: string) => string> = {
             // Public, reachable on SSH and HTTPS, IMDSv1 allowed, and running as an administrator.
             instance(WEB, "web-1", { ip: MOCK_AWS_IP, sg: [SG.admin, SG.web], tokens: "optional", profile: "web-admin" }),
             // A node of the EKS cluster "prod", whose metadata service its pods reach (a hop limit of 2).
-            instance("i-0worker0000000001", "worker-1", { sg: [SG.web], tokens: "required", cluster: "prod", hops: 2 }),
+            instance("i-0worker0000000001", "worker-1", { sg: [SG.web], tokens: "required", cluster: "prod", hops: 2, subnet: SUBNET.private }),
+            instance(REPORTS, "reports-1", { ip: MOCK_AWS_REPORTS_IP, sg: [SG.reports], tokens: "required", profile: "reports", subnet: SUBNET.reports }),
+            instance(BATCH, "batch-1", { ip: MOCK_AWS_BATCH_IP, sg: [SG.batch], tokens: "required", subnet: SUBNET.batch }),
           ]
         : []),
     ),
@@ -401,11 +902,65 @@ const ec2: Record<string, (region: string) => string> = {
       ...(r === WORK
         ? [
             eni("eni-0web0000000000001", [SG.admin, SG.web], { ip: MOCK_AWS_IP, privateIp: "10.0.1.10", instance: WEB }),
-            eni("eni-0worker00000000001", [SG.web], { instance: "i-0worker0000000001" }),
+            eni("eni-0worker00000000001", [SG.web], { instance: "i-0worker0000000001", subnet: SUBNET.private }),
             eni("eni-0alb0000000000001", [SG.web], { ip: LB_IP, description: "ELB app/web-alb/0001" }),
             eni("eni-0rds0000000000001", [SG.db], { ip: DB_IP, description: "RDSNetworkInterface" }),
+            eni("eni-0reports0000000001", [SG.reports], { ip: MOCK_AWS_REPORTS_IP, privateIp: "10.0.3.10", instance: REPORTS, subnet: SUBNET.reports }),
+            eni("eni-0batch000000000001", [SG.batch], { ip: MOCK_AWS_BATCH_IP, privateIp: "10.0.4.10", instance: BATCH, subnet: SUBNET.batch }),
           ]
         : []),
+    ),
+  // The VPC's default ACL lets everything in and out; reports-1's lets anyone reach HTTPS, only the office SSH, and denies MySQL.
+  DescribeNetworkAcls: (r) =>
+    x(
+      "networkAclSet",
+      r === WORK
+        ? networkAcl(
+            "acl-0default00000001",
+            true,
+            [SUBNET.public, SUBNET.public2, SUBNET.private, SUBNET.batch],
+            [
+              aclEntry(100, false, "allow", "-1", "0.0.0.0/0"),
+              aclEntry(101, false, "allow", "-1", "::/0"),
+              aclEntry(100, true, "allow", "-1", "0.0.0.0/0"),
+              aclEntry(101, true, "allow", "-1", "::/0"),
+            ],
+          ) +
+            networkAcl(
+              "acl-0reports00000001",
+              false,
+              [SUBNET.reports],
+              [
+                aclEntry(100, false, "allow", "6", MOCK_KNOWN.office, 22),
+                aclEntry(110, false, "deny", "6", "0.0.0.0/0", 3306),
+                aclEntry(120, false, "allow", "6", "0.0.0.0/0", 443),
+                aclEntry(100, true, "allow", "-1", "0.0.0.0/0"),
+              ],
+            )
+        : "",
+    ),
+  // The main table reaches the internet gateway; the private one, which batch-1's subnet uses too, only a NAT gateway.
+  DescribeRouteTables: (r) =>
+    x(
+      "routeTableSet",
+      r === WORK
+        ? routeTable(
+            "rtb-0main00000000001",
+            true,
+            [],
+            [
+              route("10.0.0.0/16", "gatewayId", "local"),
+              route("0.0.0.0/0", "gatewayId", "igw-0mock000000000001"),
+              route("::/0", "gatewayId", "igw-0mock000000000001"),
+            ],
+          ) +
+            routeTable(
+              "rtb-0private000000001",
+              false,
+              [SUBNET.private, SUBNET.batch],
+              [route("10.0.0.0/16", "gatewayId", "local"), route("0.0.0.0/0", "natGatewayId", "nat-0mock000000000001")],
+            )
+        : "",
     ),
   // The second Elastic IP is there until `mockAws.released` is set: then DNS that points at it is left dangling.
   DescribeAddresses: (r) =>
@@ -609,10 +1164,175 @@ const cloudfront = () =>
         x("ViewerCertificate", x("CloudFrontDefaultCertificate", false), x("MinimumProtocolVersion", "TLSv1_2016")),
         x("WebACLId", ""),
       ),
+      // In front of the storefront API, with a web ACL: the API still answers at its own endpoint (AAG-002).
+      x(
+        "DistributionSummary",
+        x("Id", "E2MOCKDIST00002"),
+        x("DomainName", "d2mockstore.cloudfront.net"),
+        x("Enabled", true),
+        x("Aliases", x("Quantity", 1), x("Items", x("CNAME", "store.mock-aws.example"))),
+        x(
+          "Origins",
+          x(
+            "Items",
+            x(
+              "Origin",
+              x("DomainName", `${MOCK_API.storefront}.execute-api.${WORK}.amazonaws.com`),
+              x("CustomOriginConfig", x("OriginProtocolPolicy", "https-only")),
+            ),
+          ),
+        ),
+        x("DefaultCacheBehavior", x("ViewerProtocolPolicy", "redirect-to-https")),
+        x("CacheBehaviors", x("Quantity", 0)),
+        x("ViewerCertificate", x("CloudFrontDefaultCertificate", false), x("MinimumProtocolVersion", "TLSv1.2_2021")),
+        x("WebACLId", `arn:aws:wafv2:us-east-1:${MOCK_AWS_ACCOUNT}:global/webacl/storefront/0001`),
+      ),
     ),
   );
 
+// ---- API Gateway: four REST APIs and an HTTP API, and two custom domains.
+
+/** The mock's APIs, by ID. */
+export const MOCK_API = {
+  /** Anyone can POST to it, and every other path goes to a function (AAG-001, AAG-005). */
+  orders: "a1b2c3d4e5",
+  /** Behind the distribution with a web ACL, and still answering at its own endpoint (AAG-002), at a domain with TLS 1.0 (AAG-004). */
+  storefront: "s7f8r0nt01",
+  /** Private, with a resource policy that lets anyone in (AAG-003). */
+  internal: "pr1v4teap1",
+  /** Open routes, but a resource policy that lets in only the office. */
+  reports: "r3p0rtsap1",
+  /** An HTTP API whose routes take a JWT, behind Cloudflare, at a regional domain AWS also answers at (XP-055). */
+  partners: "h7t7p9api1",
+} as const;
+export const MOCK_API_REGIONAL = `d-p4rtn3rs00.execute-api.${WORK}.amazonaws.com`;
+const lambdaUri = (name: string) =>
+  `arn:aws:apigateway:${WORK}:lambda:path/2015-03-31/functions/arn:aws:lambda:${WORK}:${MOCK_AWS_ACCOUNT}:function:${name}/invocations`;
+const method = (auth: string, integration: Record<string, unknown>) => ({ authorizationType: auth, apiKeyRequired: false, methodIntegration: integration });
+const toLambda = (name: string) => ({ type: "AWS_PROXY", uri: lambdaUri(name), connectionType: "INTERNET" });
+/** A resource policy as API Gateway returns it: JSON with its quotes escaped. */
+const escaped = (statements: unknown[]) => JSON.stringify({ Version: "2012-10-17", Statement: statements }).replace(/"/g, '\\"');
+const invoke = { Principal: "*", Action: "execute-api:Invoke", Resource: "execute-api:/*" };
+
+function apigateway(path: string, region: string): unknown {
+  const here = region === WORK;
+  const v1 = (item: unknown[]) => ({ item: here ? item : [] });
+  const v2 = (items: unknown[]) => ({ items: here ? items : [] });
+  if (path === "/restapis")
+    return v1([
+      { id: MOCK_API.orders, name: "orders-api", endpointConfiguration: { types: ["REGIONAL"] } },
+      { id: MOCK_API.storefront, name: "storefront", endpointConfiguration: { types: ["REGIONAL"] } },
+      {
+        id: MOCK_API.internal,
+        name: "internal-admin",
+        endpointConfiguration: { types: ["PRIVATE"] },
+        policy: escaped([{ Effect: "Allow", ...invoke }]),
+      },
+      {
+        id: MOCK_API.reports,
+        name: "reports",
+        endpointConfiguration: { types: ["REGIONAL"] },
+        policy: escaped([
+          { Effect: "Allow", ...invoke },
+          { Effect: "Deny", ...invoke, Condition: { NotIpAddress: { "aws:SourceIp": [MOCK_KNOWN.office] } } },
+        ]),
+      },
+    ]);
+  const rest = /^\/restapis\/([^/]+)\/(resources|stages)$/.exec(path);
+  if (rest) {
+    const [, id, what] = rest;
+    if (what === "stages") return { item: [{ stageName: id === MOCK_API.storefront ? "live" : "prod" }] };
+    const resources: Record<string, unknown[]> = {
+      [MOCK_API.orders]: [
+        { id: "r0", path: "/" },
+        {
+          id: "r1",
+          path: "/orders",
+          resourceMethods: { POST: method("NONE", toLambda("thumbnailer")), OPTIONS: method("NONE", { type: "MOCK" }) },
+        },
+        { id: "r2", path: "/{proxy+}", resourceMethods: { ANY: method("NONE", toLambda("thumbnailer")) } },
+      ],
+      [MOCK_API.storefront]: [
+        {
+          id: "s1",
+          path: "/products",
+          resourceMethods: { GET: method("NONE", { type: "HTTP_PROXY", uri: `https://${ELB_DNS}/products`, connectionType: "INTERNET" }) },
+        },
+      ],
+      [MOCK_API.internal]: [{ id: "p1", path: "/{proxy+}", resourceMethods: { ANY: method("AWS_IAM", toLambda("billing-export")) } }],
+      [MOCK_API.reports]: [{ id: "q1", path: "/reports", resourceMethods: { GET: method("NONE", toLambda("billing-export")) } }],
+    };
+    return { item: resources[id] ?? [] };
+  }
+  if (path === "/vpclinks") return v1([]);
+  if (path === "/domainnames")
+    return v1([
+      // An edge-optimised custom domain: its CloudFront distribution belongs to AWS, not to the account.
+      {
+        domainName: "gateway.mock-aws.example",
+        distributionDomainName: MOCK_AWS_API_DOMAIN,
+        endpointConfiguration: { types: ["EDGE"] },
+        securityPolicy: "TLS_1_0",
+      },
+      {
+        domainName: "partners.mock-aws.example",
+        regionalDomainName: MOCK_API_REGIONAL,
+        endpointConfiguration: { types: ["REGIONAL"] },
+        securityPolicy: "TLS_1_2",
+      },
+    ]);
+  const mappings = /^\/(v2\/)?domainnames\/([^/]+)\/(basepathmappings|apimappings)$/.exec(path);
+  if (mappings) {
+    const [, version, name] = mappings;
+    if (name === "gateway.mock-aws.example" && !version) return v1([{ basePath: "(none)", restApiId: MOCK_API.storefront, stage: "live" }]);
+    if (name === "partners.mock-aws.example" && version) return v2([{ apiId: MOCK_API.partners, apiMappingKey: "", stage: "$default" }]);
+    return version ? v2([]) : v1([]);
+  }
+  if (path === "/v2/apis")
+    return v2([
+      {
+        apiId: MOCK_API.partners,
+        name: "partners",
+        protocolType: "HTTP",
+        disableExecuteApiEndpoint: true,
+        apiEndpoint: `https://${MOCK_API.partners}.execute-api.${WORK}.amazonaws.com`,
+      },
+    ]);
+  const v2api = /^\/v2\/apis\/([^/]+)\/(routes|integrations|stages)$/.exec(path);
+  if (v2api) {
+    const [, , what] = v2api;
+    if (what === "stages") return v2([{ stageName: "$default" }]);
+    if (what === "integrations")
+      return v2([
+        {
+          integrationId: "int1",
+          integrationType: "HTTP_PROXY",
+          connectionType: "VPC_LINK",
+          connectionId: "vl1",
+          integrationUri: ELB_ARN.replace(":loadbalancer/", ":listener/") + "/443",
+        },
+      ]);
+    return v2([
+      { routeId: "rt1", routeKey: "GET /v1/status", authorizationType: "JWT", target: "integrations/int1" },
+      { routeId: "rt2", routeKey: "POST /v1/orders", authorizationType: "JWT", target: "integrations/int1" },
+    ]);
+  }
+  return null;
+}
+
 const ZONE = "Z0MOCKZONE000001";
+/** What public DNS says about the names the zone's CNAMEs point at (dev/mock/dns.ts). */
+const DOH: MockDoh = {
+  "d9gonemockexample.cloudfront.net": NXDOMAIN,
+  [CLASSIC_DNS]: EXISTS,
+  [MOCK_AWS_API_DOMAIN]: EXISTS,
+  [`gone-lb-987654321.${WORK}.elb.amazonaws.com`]: NXDOMAIN,
+  "cname.vercel-dns.com": EXISTS,
+  "mock-retired-shop.azurewebsites.net": NXDOMAIN,
+  "mock-help.zendesk.com": EXISTS,
+  "ns-1234.awsdns-12.org": EXISTS,
+  "lab.mock-aws.example": LAME,
+};
 const record = (name: string, type: string, target: string, alias = false) =>
   x(
     "ResourceRecordSet",
@@ -648,6 +1368,11 @@ function route53(path: string): string | null {
         record("gone-lb.mock-aws.example", "CNAME", `gone-lb-987654321.${WORK}.elb.amazonaws.com`),
         // No Vercel project serves this one.
         record("docs.mock-aws.example", "CNAME", "cname.vercel-dns.com"),
+        // An Azure web app that was deleted, whose name anyone can create again (ADN-004), and a help centre that is still there.
+        record("retired.mock-aws.example", "CNAME", "mock-retired-shop.azurewebsites.net"),
+        record("help.mock-aws.example", "CNAME", "mock-help.zendesk.com"),
+        // A subdomain delegated to a Route 53 zone that was deleted: its nameservers don't serve it (ADN-005).
+        record("lab.mock-aws.example", "NS", "ns-1234.awsdns-12.org"),
       ),
       x("IsTruncated", false),
     );
@@ -687,6 +1412,73 @@ const notFound = (type: string) =>
   new Response(JSON.stringify({ __type: type, message: "Not found" }), { status: 400, headers: { "content-type": "application/json" } });
 
 /**
+ * CloudTrail's event history (LookupEvents), newest first, as AWS returns it: the event itself is a JSON string, with
+ * the source address, the request and the full access key ID that Keelson must drop. Fictional people and addresses.
+ */
+const trailEvent = (id: string, name: string, at: string, readOnly: boolean, key: string, raw: Record<string, unknown>) => ({
+  EventId: id,
+  EventName: name,
+  ReadOnly: String(readOnly),
+  AccessKeyId: key,
+  EventTime: Date.parse(at) / 1000,
+  EventSource: `${String(raw.eventSource ?? "ec2.amazonaws.com")}`,
+  Username: (raw.userIdentity as { userName?: string } | undefined)?.userName,
+  Resources: [],
+  CloudTrailEvent: JSON.stringify({ eventVersion: "1.09", eventTime: at, eventName: name, readOnly, eventID: id, awsRegion: WORK, ...raw }),
+});
+const JANE = {
+  type: "AssumedRole",
+  principalId: "AROAMOCKJANE:jane@mock.example",
+  arn: `arn:aws:sts::111122223333:assumed-role/AWSReservedSSO_AdministratorAccess_0123abcd4567ef89/jane@mock.example`,
+  accountId: "111122223333",
+  accessKeyId: "ASIAMOCKJANE00001234",
+  sessionContext: {
+    sessionIssuer: {
+      type: "Role",
+      userName: "AWSReservedSSO_AdministratorAccess_0123abcd4567ef89",
+      arn: "arn:aws:iam::111122223333:role/aws-reserved/sso.amazonaws.com/AWSReservedSSO_AdministratorAccess_0123abcd4567ef89",
+    },
+    attributes: { creationDate: "2026-11-20T08:00:00Z", mfaAuthenticated: "false" },
+  },
+};
+export const TRAIL_EVENTS: Record<string, unknown[]> = {
+  [SG.db]: [
+    trailEvent("0f000000-0000-4000-8000-000000000001", "DescribeSecurityGroups", "2026-11-28T10:00:00Z", true, "ASIAMOCKREADER000001", {
+      eventSource: "ec2.amazonaws.com",
+      userIdentity: { type: "AssumedRole", arn: "arn:aws:sts::111122223333:assumed-role/keelson-reader/keelson" },
+      sourceIPAddress: "192.0.2.209",
+      userAgent: "keelson",
+    }),
+    trailEvent("0f000000-0000-4000-8000-000000000002", "AuthorizeSecurityGroupIngress", "2026-11-20T09:14:00Z", false, "ASIAMOCKJANE00001234", {
+      eventSource: "ec2.amazonaws.com",
+      userIdentity: JANE,
+      sessionCredentialFromConsole: "true",
+      sourceIPAddress: "192.0.2.231",
+      userAgent: "AWS Internal",
+      requestParameters: {
+        groupId: SG.db,
+        ipPermissions: { items: [{ ipProtocol: "tcp", fromPort: 5432, toPort: 5432, ipRanges: { items: [{ cidrIp: "0.0.0.0/0" }] } }] },
+      },
+      responseElements: { _return: true },
+    }),
+  ],
+  "mock-public-assets": [
+    trailEvent("0f000000-0000-4000-8000-000000000003", "PutBucketPolicy", "2026-10-02T16:40:00Z", false, "ASIAMOCKTERRAFORM042", {
+      eventSource: "s3.amazonaws.com",
+      userIdentity: {
+        type: "AssumedRole",
+        arn: "arn:aws:sts::111122223333:assumed-role/terraform-deployer/terraform-run-42",
+        accessKeyId: "ASIAMOCKTERRAFORM042",
+        sessionContext: { sessionIssuer: { type: "Role", userName: "terraform-deployer" } },
+      },
+      sourceIPAddress: "192.0.2.177",
+      userAgent: "APN/1.0 HashiCorp/1.0 Terraform/1.9.8 (+https://www.terraform.io) terraform-provider-aws/5.80.0 aws-sdk-go-v2/1.32.6",
+      requestParameters: { bucketName: "mock-public-assets", bucketPolicy: { Statement: [{ Effect: "Allow", Principal: "*", Action: "s3:GetObject" }] } },
+    }),
+  ],
+};
+
+/**
  * The read actions of POST-only APIs. eu-west-1 holds one failing example for each check; every other region answers
  * empty lists. undefined: an action the mock doesn't know, which a real API would refuse too.
  */
@@ -709,6 +1501,11 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
       ]);
     case "cloudtrail:GetTrailStatus":
       return { IsLogging: true };
+    // CloudTrail's event history: who last changed the database's security group and the public bucket.
+    case "cloudtrail:LookupEvents": {
+      const name = String((body.LookupAttributes as { AttributeValue?: string }[] | undefined)?.[0]?.AttributeValue ?? "");
+      return { Events: work ? (TRAIL_EVENTS[name] ?? []) : [] };
+    }
     case "config:DescribeConfigurationRecorderStatus":
       return { ConfigurationRecordersStatus: [] };
     // A key anyone may use, without rotation; one scheduled for deletion; and one AWS manages.
@@ -863,7 +1660,7 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
             taskDefinition: ARN("ecs", "task-definition/worker:3"),
             launchType: "FARGATE",
             runningCount: 1,
-            networkConfiguration: { awsvpcConfiguration: { assignPublicIp: "DISABLED", securityGroups: [SG.db], subnets: ["subnet-0mock"] } },
+            networkConfiguration: { awsvpcConfiguration: { assignPublicIp: "DISABLED", securityGroups: [SG.db], subnets: [SUBNET.private] } },
           },
         ],
       };
@@ -882,6 +1679,7 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
           family: "web",
           revision: 7,
           networkMode: "host",
+          taskRoleArn: `arn:aws:iam::${MOCK_AWS_ACCOUNT}:role/web-task`,
           containerDefinitions: [
             {
               name: "web",
@@ -927,6 +1725,32 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
       return list("DocumentIdentifiers", [{ Name: "bootstrap-hosts", Owner: MOCK_AWS_ACCOUNT }]);
     case "ssm:DescribeDocumentPermission":
       return { AccountIds: ["all"] };
+    // Both instances are managed: web-1 runs Ubuntu, worker-1 Amazon Linux 2023.
+    case "ssm:DescribeInstanceInformation":
+      return list("InstanceInformationList", [
+        { InstanceId: WEB, PingStatus: "Online", PlatformType: "Linux", PlatformName: "Ubuntu", PlatformVersion: "22.04", ResourceType: "EC2Instance" },
+        {
+          InstanceId: WORKER,
+          PingStatus: "Online",
+          PlatformType: "Linux",
+          PlatformName: "Amazon Linux",
+          PlatformVersion: "2023",
+          ResourceType: "EC2Instance",
+        },
+      ]);
+    case "ssm:ListInventoryEntries": {
+      const entries = work ? (INVENTORY[String(body.InstanceId)] ?? []) : [];
+      const from = Number(body.NextToken ?? 0);
+      const size = Number(body.MaxResults ?? 50);
+      const next = from + size < entries.length ? String(from + size) : undefined;
+      return {
+        InstanceId: body.InstanceId,
+        TypeName: "AWS:Application",
+        ...(entries.length ? { CaptureTime: INVENTORY_CAPTURED, SchemaVersion: "1.1" } : {}),
+        Entries: entries.slice(from, from + size),
+        ...(next ? { NextToken: next } : {}),
+      };
+    }
     // A public build whose source URL carries a password.
     case "codebuild:ListProjects":
       return list("projects", ["site-build"]);
@@ -941,6 +1765,92 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
           },
         ],
       };
+    // Parameter Store: one parameter named like a secret kept as plain text, one kept as a SecureString, one that isn't a secret.
+    // Only names and types: DescribeParameters never returns a value, and the mock answers no GetParameter.
+    case "ssm:DescribeParameters":
+      return list("Parameters", [
+        { Name: "/billing/prod/db-password", Type: "String", Version: 3 },
+        { Name: "/billing/prod/api-token", Type: "SecureString", KeyId: "alias/aws/ssm", Version: 1 },
+        { Name: "/billing/prod/log-level", Type: "String", Version: 1 },
+      ]);
+    // A state machine whose HTTP task carries a bearer token, and one that reads its key from Secrets Manager at run time.
+    case "states:ListStateMachines":
+      return list("stateMachines", [
+        { name: "order-flow", stateMachineArn: ARN("states", "stateMachine:order-flow"), type: "STANDARD" },
+        { name: "cleanup-flow", stateMachineArn: ARN("states", "stateMachine:cleanup-flow"), type: "STANDARD" },
+      ]);
+    case "states:DescribeStateMachine": {
+      const order = String(body.stateMachineArn ?? "").endsWith(":order-flow");
+      const definition = order
+        ? {
+            StartAt: "Notify",
+            States: {
+              Notify: {
+                Type: "Task",
+                Resource: "arn:aws:states:::http:invoke",
+                Parameters: {
+                  ApiEndpoint: "https://hooks.mock.example/orders",
+                  Method: "POST",
+                  Headers: { Authorization: `Bearer ${MOCK_AWS_STATES_BEARER}` },
+                },
+                End: true,
+              },
+            },
+          }
+        : {
+            StartAt: "Key",
+            States: {
+              Key: {
+                Type: "Task",
+                Resource: "arn:aws:states:::aws-sdk:secretsmanager:getSecretValue",
+                Parameters: { SecretId: "cleanup/api-key", "ApiKey.$": "$.input.key" },
+                End: true,
+              },
+            },
+          };
+      return { name: order ? "order-flow" : "cleanup-flow", stateMachineArn: body.stateMachineArn, definition: JSON.stringify(definition) };
+    }
+    // A Glue job with a database password in its arguments, and one that names the secret it reads.
+    case "glue:GetJobs":
+      return list("Jobs", [
+        {
+          Name: "etl-orders",
+          DefaultArguments: { "--job-language": "python", "--db-password": MOCK_AWS_GLUE_PASSWORD },
+          NonOverridableArguments: { "--source-url": `postgres://etl:${MOCK_AWS_GLUE_PASSWORD}@db.mock.example/orders` },
+        },
+        { Name: "etl-clean", DefaultArguments: { "--job-language": "python", "--secret-id": "billing/db" } },
+      ]);
+    // An App Runner service with a password in a variable and a token on its start command, and one with neither.
+    case "apprunner:ListServices":
+      return list("ServiceSummaryList", [
+        { ServiceName: "billing-api", ServiceArn: ARN("apprunner", "service/billing-api/0mock0000000001") },
+        { ServiceName: "status-page", ServiceArn: ARN("apprunner", "service/status-page/0mock0000000002") },
+      ]);
+    case "apprunner:DescribeService": {
+      const billing = String(body.ServiceArn ?? "").includes("/billing-api/");
+      return {
+        Service: {
+          ServiceName: billing ? "billing-api" : "status-page",
+          ServiceArn: body.ServiceArn,
+          SourceConfiguration: {
+            ImageRepository: {
+              ImageIdentifier: `${MOCK_AWS_ACCOUNT}.dkr.ecr.${WORK}.amazonaws.com/web:latest`,
+              ImageConfiguration: billing
+                ? {
+                    Port: "8080",
+                    RuntimeEnvironmentVariables: {
+                      NODE_ENV: "production",
+                      DATABASE_URL: `postgres://app:${MOCK_AWS_APPRUNNER_PASSWORD}@db.mock.example/billing`,
+                    },
+                    RuntimeEnvironmentSecrets: { API_KEY: ARN("secretsmanager", "secret:billing/api-key") },
+                    StartCommand: `node server.js --token ${MOCK_AWS_APPRUNNER_COMMAND_TOKEN}`,
+                  }
+                : { Port: "8080", RuntimeEnvironmentVariables: { PORT: "8080" } },
+            },
+          },
+        },
+      };
+    }
     case "events:ListEventBuses":
       return { EventBuses: [{ Name: "default", Policy: work ? OPEN_POLICY("events:PutEvents") : undefined }] };
     case "sagemaker:ListNotebookInstances":
@@ -950,7 +1860,16 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
     case "sqs:ListQueues":
       return work ? { QueueUrls: [`https://sqs.${WORK}.amazonaws.com/${MOCK_AWS_ACCOUNT}/jobs`] } : {};
     case "sqs:GetQueueAttributes":
-      return { Attributes: { Policy: OPEN_POLICY("sqs:*") } };
+      return {
+        Attributes: {
+          Policy: JSON.stringify({
+            Statement: [
+              { Effect: "Allow", Principal: "*", Action: "sqs:SendMessage", Resource: "*", Condition: { Bool: { "aws:SecureTransport": "true" } } },
+              { Effect: "Allow", Principal: "*", Action: "sqs:*", Resource: "*", Condition: { ArnEquals: { "aws:SourceArn": ARN("sns", "alerts") } } },
+            ],
+          }),
+        },
+      };
   }
   return undefined;
 }
@@ -1066,9 +1985,153 @@ function restJson(service: string, path: string, region: string): unknown {
           ]
         : [],
     };
+  // Amplify: an app with a live Stripe key in its variables and basic auth on (whose credentials the scanner never reads), a
+  // branch with a token, and an app with neither.
+  if (service === "amplify") {
+    if (path === "/apps")
+      return {
+        apps: work
+          ? [
+              {
+                appId: "d0mockapp0001",
+                name: "storefront",
+                environmentVariables: { NEXT_PUBLIC_SITE: "https://shop.mock.example", STRIPE_SECRET_KEY: MOCK_AWS_AMPLIFY_KEY },
+                enableBasicAuth: true,
+                basicAuthCredentials: Buffer.from(`preview:${MOCK_AWS_AMPLIFY_BASIC_AUTH}`).toString("base64"),
+              },
+              { appId: "d0mockapp0002", name: "docs", environmentVariables: { NODE_ENV: "production" }, enableBasicAuth: false },
+            ]
+          : [],
+      };
+    if (path === "/apps/d0mockapp0001/branches")
+      return {
+        branches: [
+          { branchName: "main", environmentVariables: { API_TOKEN: MOCK_AWS_AMPLIFY_BRANCH_TOKEN } },
+          {
+            branchName: "preview",
+            environmentVariables: {},
+            enableBasicAuth: true,
+            basicAuthCredentials: Buffer.from(`preview:${MOCK_AWS_AMPLIFY_BASIC_AUTH}`).toString("base64"),
+          },
+        ],
+      };
+    if (path === "/apps/d0mockapp0002/branches") return { branches: [{ branchName: "main", environmentVariables: {} }] };
+    return null;
+  }
   if (service === "elasticfilesystem" && path === "/2015-02-01/file-systems")
     return { FileSystems: work ? [{ FileSystemId: "fs-0mock0001", Name: "shared", Encrypted: false, LifeCycleState: "available" }] : [] };
   return undefined;
+}
+
+/** The billing-api stack's template: a database password written in, and another resolved from Secrets Manager. */
+const BILLING_TEMPLATE = [
+  "Resources:",
+  "  Database:",
+  "    Type: AWS::RDS::DBInstance",
+  "    Properties:",
+  "      MasterUsername: billing",
+  `      MasterUserPassword: ${MOCK_AWS_TEMPLATE_PASSWORD}`,
+  "  Replica:",
+  "    Type: AWS::RDS::DBInstance",
+  "    Properties:",
+  "      MasterUserPassword: '{{resolve:secretsmanager:billing/db:SecretString:password}}'",
+].join("\n");
+const NETWORK_TEMPLATE = ["Parameters:", "  DbPassword:", "    Type: String", "    NoEcho: true", "Resources:", "  Vpc:", "    Type: AWS::EC2::VPC"].join("\n");
+const option = (namespace: string, name: string, value: string) => x("member", x("Namespace", namespace), x("OptionName", name), x("Value", value));
+const BEANSTALK_OPTIONS_FOR = (env: string) =>
+  env === "billing-web"
+    ? [
+        option("aws:elasticbeanstalk:application:environment", "NODE_ENV", "production"),
+        option("aws:elasticbeanstalk:application:environment", "GITHUB_TOKEN", MOCK_AWS_BEANSTALK_TOKEN),
+        option("aws:rds:dbinstance", "DBPassword", MOCK_AWS_BEANSTALK_DB_PASSWORD),
+        option("aws:autoscaling:launchconfiguration", "InstanceType", "t3.small"),
+      ]
+    : [
+        option("aws:elasticbeanstalk:application:environment", "NODE_ENV", "production"),
+        option("aws:elasticbeanstalk:application:environment", "DB_SECRET_ARN", ARN("secretsmanager", "secret:billing/db")),
+      ];
+
+/** Batch: a job definition whose newest revision carries a Slack token and an older one a password, and one with neither. */
+const BATCH_JOBS = [
+  {
+    jobDefinitionName: "nightly-report",
+    jobDefinitionArn: ARN("batch", "job-definition/nightly-report:2"),
+    revision: 2,
+    status: "ACTIVE",
+    type: "container",
+    containerProperties: { image: "busybox", environment: [{ name: "SLACK_TOKEN", value: MOCK_AWS_BATCH_TOKEN }] },
+  },
+  {
+    jobDefinitionName: "nightly-report",
+    jobDefinitionArn: ARN("batch", "job-definition/nightly-report:1"),
+    revision: 1,
+    status: "ACTIVE",
+    type: "container",
+    containerProperties: { image: "busybox", environment: [{ name: "REPORT_PASSWORD", value: MOCK_AWS_BATCH_PASSWORD }] },
+  },
+  {
+    jobDefinitionName: "cleanup",
+    jobDefinitionArn: ARN("batch", "job-definition/cleanup:1"),
+    revision: 1,
+    status: "ACTIVE",
+    type: "container",
+    containerProperties: { image: "busybox", environment: [{ name: "LOG_LEVEL", value: "info" }] },
+  },
+];
+
+/** CloudFormation and Elastic Beanstalk, whose answers depend on the stack or environment asked about. */
+function storedMock(service: string, action: string, q: URLSearchParams, region: string): string | null {
+  const work = region === WORK;
+  switch (`${service}:${action}`) {
+    // A stack with a live Stripe key in a parameter and a password in its template, and one that keeps its password NoEcho and
+    // resolves it from Secrets Manager.
+    case "cloudformation:DescribeStacks":
+      return x(
+        "Stacks",
+        work
+          ? x(
+              "member",
+              x("StackName", "billing-api"),
+              x("StackId", ARN("cloudformation", "stack/billing-api/0mock-0000-0001")),
+              x("StackStatus", "UPDATE_COMPLETE"),
+              x(
+                "Parameters",
+                x("member", x("ParameterKey", "Environment"), x("ParameterValue", "production")),
+                x("member", x("ParameterKey", "StripeKey"), x("ParameterValue", MOCK_AWS_STACK_KEY)),
+                x("member", x("ParameterKey", "DbPassword"), x("ParameterValue", "****")),
+              ),
+              x("Outputs", x("member", x("OutputKey", "ApiUrl"), x("OutputValue", "https://api.mock.example"))),
+            ) +
+              x(
+                "member",
+                x("StackName", "network"),
+                x("StackId", ARN("cloudformation", "stack/network/0mock-0000-0002")),
+                x("StackStatus", "CREATE_COMPLETE"),
+                x(
+                  "Parameters",
+                  x("member", x("ParameterKey", "VpcCidr"), x("ParameterValue", "10.0.0.0/16")),
+                  x("member", x("ParameterKey", "DbPassword"), x("ParameterValue", "****")),
+                ),
+              )
+          : "",
+      );
+    case "cloudformation:GetTemplate":
+      return x("TemplateBody", String(q.get("StackName")).includes("/billing-api/") ? BILLING_TEMPLATE : NETWORK_TEMPLATE);
+    // An environment with a GitHub token in its properties and the database password Elastic Beanstalk keeps, and one with
+    // neither.
+    case "elasticbeanstalk:DescribeEnvironments":
+      return x(
+        "Environments",
+        work
+          ? x("member", x("EnvironmentName", "billing-web"), x("EnvironmentId", "e-mock000001"), x("ApplicationName", "billing"), x("Status", "Ready")) +
+              x("member", x("EnvironmentName", "billing-worker"), x("EnvironmentId", "e-mock000002"), x("ApplicationName", "billing"), x("Status", "Ready")) +
+              x("member", x("EnvironmentName", "billing-old"), x("EnvironmentId", "e-mock000003"), x("ApplicationName", "billing"), x("Status", "Terminated"))
+          : "",
+      );
+    case "elasticbeanstalk:DescribeConfigurationSettings":
+      return x("ConfigurationSettings", x("member", x("OptionSettings", ...BEANSTALK_OPTIONS_FOR(q.get("EnvironmentName") ?? ""))));
+  }
+  return null;
 }
 
 /** Query services beyond the core ones: ElastiCache, Redshift, SNS. The result element's content, or null. */
@@ -1150,13 +2213,20 @@ function rdsMock(action: string, q: URLSearchParams, region: string): string | n
 export function installMockAws(o: MockOptions = {}): () => void {
   const real = globalThis.fetch;
   const restoreTrivy = installMockTrivy(o.trivy);
+  // Grype matches the packages of instances Inspector doesn't scan.
+  const restoreAnchore = installMockAnchore(o.anchore);
   const restoreKube = installMockKubernetes(keyLookup);
   const regions = ["us-east-1", WORK, ...(o.quietRegions ?? []), ...(o.refuseRegions ?? [])];
+  // CloudTrail's event history allows two lookups a second; the mock has no limit, so scans don't wait.
+  const pacing = lookupPacing.ms;
+  lookupPacing.ms = 0;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
     // The metadata services of the machine Keelson runs on, when the mock says it runs on a cloud.
     const local = await machine(url, init);
     if (local) return local;
+    const doh = mockDoh(url, DOH);
+    if (doh) return doh;
     if (!url.hostname.endsWith(".amazonaws.com")) return real(input as string, init);
     // A cluster's Kubernetes API, reached here when a mock network sends it on with fetch.
     if (url.hostname.endsWith(".eks.amazonaws.com")) {
@@ -1170,13 +2240,7 @@ export function installMockAws(o: MockOptions = {}): () => void {
     const missing = () => fail(404, "NoSuchEntity", "Not found");
 
     // AWS's published address ranges: a public file, read without a credential.
-    if (url.hostname === "ip-ranges.amazonaws.com")
-      return json({
-        prefixes: [
-          { ip_prefix: "198.51.100.0/24", region: WORK, service: "AMAZON" },
-          { ip_prefix: "198.51.100.0/24", region: WORK, service: "EC2" },
-        ],
-      });
+    if (url.hostname === "ip-ranges.amazonaws.com") return json(mockAwsRanges());
     const auth = String(new Headers(init?.headers).get("authorization") ?? "");
     const method = init?.method || "GET";
     // A certificate's session (IAM Roles Anywhere) and a web identity's (STS) are asked for without an access key.
@@ -1194,7 +2258,8 @@ export function installMockAws(o: MockOptions = {}): () => void {
       return fail(403, "UnauthorizedOperation", "You are not authorized to perform this operation.");
 
     if (service === "sts") return sts(q, caller);
-    if (service === "organizations") return organizations(caller);
+    if (service === "organizations")
+      return organizations(caller, String(new Headers(init?.headers).get("x-amz-target") ?? ""), JSON.parse(String(init?.body ?? "{}") || "{}"));
     if (service === "iam") {
       const body = action === "GetRole" ? getRole(q) : iam[action]?.(q);
       return body ? xml(x(`${action}Response`, body)) : missing();
@@ -1212,9 +2277,28 @@ export function installMockAws(o: MockOptions = {}): () => void {
       const body = ec2[action]?.(region);
       return body ? xml(x(`${action}Response`, body)) : missing();
     }
+    // GuardDuty and IAM Access Analyzer are REST-JSON: lists are GETs, their findings POSTs named by their paths.
+    if (service === "guardduty" || service === "access-analyzer") {
+      const body = method === "POST" ? JSON.parse(String(init?.body ?? "{}") || "{}") : null;
+      const answer =
+        service === "guardduty" ? guardduty(method, url.pathname, region, body) : accessAnalyzer(method, url.pathname, region, body, caller.account);
+      return answer === undefined ? json({ message: `No mock for ${method} ${url.pathname}` }, 404) : json(answer);
+    }
+    // Amazon Inspector's REST-JSON API: every read is a POST, named by its path.
+    if (service === "inspector2") {
+      const answer = method === "POST" ? inspector(url.pathname, region) : undefined;
+      return answer === undefined ? json({ message: `No mock for ${method} ${url.pathname}` }, 404) : json(answer);
+    }
+    // AWS Batch's REST-JSON API: DescribeJobDefinitions is a POST to its own path.
+    if (service === "batch") {
+      if (method !== "POST" || url.pathname !== "/v1/describejobdefinitions") return json({ message: `No mock for ${method} ${url.pathname}` }, 404);
+      return json({ jobDefinitions: region === WORK ? BATCH_JOBS : [] });
+    }
     // Read actions of POST-only APIs: the action is in X-Amz-Target and its parameters in the body.
     const target = String(new Headers(init?.headers).get("x-amz-target") ?? "");
     if (method === "POST") {
+      if (o.denyActions?.includes(target.split(".").pop() ?? ""))
+        return json({ __type: "AccessDeniedException", message: `User is not authorized to perform: ${service}:${target.split(".").pop()}` }, 400);
       const answer = rpc(service, target.split(".").pop() ?? "", JSON.parse(String(init?.body ?? "{}")), region);
       if (answer === undefined) return json({ __type: "UnknownOperationException", message: `No mock for ${service} ${target}` }, 400);
       if (answer instanceof Response) return answer;
@@ -1226,6 +2310,10 @@ export function installMockAws(o: MockOptions = {}): () => void {
       return json({ __type: "BadRequestException", message: "maxResults must be an integer from 5 to 100" }, 400);
     const rest = restJson(service, url.pathname, region);
     if (rest !== undefined) return rest === null ? json({ message: "Not found" }, 404) : json(rest);
+    if (service === "cloudformation" || service === "elasticbeanstalk") {
+      const body = storedMock(service, action, q, region);
+      return body ? xml(x(`${action}Response`, x(`${action}Result`, body))) : missing();
+    }
     if (service === "elasticache" || service === "redshift" || service === "sns") {
       const body = queryMock(service, action, region);
       return body ? xml(x(`${action}Response`, x(`${action}Result`, body))) : missing();
@@ -1250,7 +2338,11 @@ export function installMockAws(o: MockOptions = {}): () => void {
                     x("PubliclyAccessible", true),
                     x("StorageEncrypted", false),
                     x("BackupRetentionPeriod", 0),
-                    x("DBSubnetGroup", x("VpcId", VPC)),
+                    x(
+                      "DBSubnetGroup",
+                      x("VpcId", VPC),
+                      x("Subnets", x("Subnet", x("SubnetIdentifier", SUBNET.public)), x("Subnet", x("SubnetIdentifier", SUBNET.public2))),
+                    ),
                     x("VpcSecurityGroups", x("VpcSecurityGroupMembership", x("VpcSecurityGroupId", SG.db))),
                     x("Endpoint", x("Port", 5432)),
                     x("DBParameterGroups", x("DBParameterGroup", x("DBParameterGroupName", "orders-pg"))),
@@ -1301,14 +2393,19 @@ export function installMockAws(o: MockOptions = {}): () => void {
         x("Scheme", "internet-facing"),
         x("Type", "application"),
         x("VpcId", VPC),
+        x(
+          "AvailabilityZones",
+          x("member", x("ZoneName", `${WORK}a`), x("SubnetId", SUBNET.public)),
+          x("member", x("ZoneName", `${WORK}b`), x("SubnetId", SUBNET.public2)),
+        ),
         x("SecurityGroups", x("member", SG.web)),
       );
       return xml(x("DescribeLoadBalancersResponse", x("LoadBalancers", region === WORK ? lb : "")));
     }
-    if (service === "guardduty") return json({ detectorIds: [] });
-    // An edge-optimised custom domain: its CloudFront distribution belongs to AWS, not to the account.
-    if (service === "apigateway")
-      return json({ item: region === WORK ? [{ domainName: "gateway.mock-aws.example", distributionDomainName: MOCK_AWS_API_DOMAIN }] : [] });
+    if (service === "apigateway") {
+      const body = apigateway(url.pathname, region);
+      return body ? json(body) : json({ message: "Not found" }, 404);
+    }
     if (service === "lambda") {
       const body = lambda(url.pathname, region);
       return body ? json(body) : json({ Message: "Not found" }, 404);
@@ -1333,7 +2430,9 @@ export function installMockAws(o: MockOptions = {}): () => void {
   }) as typeof fetch;
   return () => {
     globalThis.fetch = real;
+    lookupPacing.ms = pacing;
     restoreTrivy();
+    restoreAnchore();
     restoreKube();
   };
 }

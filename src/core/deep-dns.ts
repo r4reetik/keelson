@@ -4,6 +4,7 @@
 
 import { doh, pool, type DohAnswer } from "./cloudflare.ts";
 import type { DeepDns, ZoneInventory } from "./types.ts";
+import { delegationHealth } from "./dangling-dns.ts";
 
 const TYPE_TXT = 16,
   TYPE_A = 1,
@@ -67,18 +68,6 @@ export async function deepDns(zones: ZoneInventory[]): Promise<DeepDns> {
     dmarcAuth: Object.fromEntries(auth),
     mtaSts: Object.fromEntries(sts),
   };
-}
-
-/** A delegation is lame when the delegated nameservers don't serve the name, or don't exist. */
-async function delegationHealth(name: string, ns: string[]): Promise<DeepDns["delegations"][string]> {
-  const nsLookups = await Promise.all(ns.map((h) => doh(h, "A")));
-  const missing = ns.filter((_, i) => nsLookups[i].status === 3);
-  if (missing.length === ns.length) return { ns, status: "unresolvable", detail: `None of the nameservers exist: ${missing.join(", ")}.` };
-  const soa = await doh(name, "SOA");
-  // 2 = SERVFAIL, 5 = REFUSED: the delegated servers don't serve this name.
-  if (soa.status === 2 || soa.status === 5)
-    return { ns, status: "lame", detail: `Delegated nameservers answer ${soa.status === 2 ? "SERVFAIL" : "REFUSED"} for ${name}.` };
-  return { ns, status: "ok", detail: "" };
 }
 
 /** Key type and approximate RSA modulus size from a DKIM record's base64 public key. */

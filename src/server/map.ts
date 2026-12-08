@@ -23,6 +23,7 @@ import {
   LINK_PROVIDER,
   namedById,
   type AwsExposureLink,
+  type AwsApiLink,
   type AwsLoadBalancerLink,
   type DnsHostRecord,
   type Finding,
@@ -62,6 +63,8 @@ interface Draft {
   /** Who reaches it for a reason other than a range: a function anyone may call, a public bucket. */
   fixed: MapReach[];
   match: Match | null;
+  /** The IDs of the rows that guard it (its security groups), in its own account and place: their findings are about it too. */
+  guardedBy?: string[];
 }
 
 /** What a scan changes: everything but who the ranges are and which findings are open. */
@@ -88,6 +91,8 @@ const EXPOSURE: LinkKey[] = ["awsExposure", "alibabaExposure", "gcpExposure"];
 const LOAD_BALANCERS: LinkKey[] = ["awsLoadBalancers", "alibabaLoadBalancers"];
 const ENDPOINTS: LinkKey[] = ["awsEndpoints", "alibabaEndpoints", "gcpEndpoints"];
 const WORKLOADS: LinkKey[] = ["awsWorkloads", "alibabaWorkloads", "gcpWorkloads"];
+/** API gateways, with the domains each answers at and what its routes send requests to (AwsApiLink). */
+const APIS: LinkKey[] = ["awsApis"];
 /** DNS records by the service that serves them, named as people know it. */
 const DNS: Partial<Record<LinkKey, string>> = { cloudflareDns: "Cloudflare DNS", route53Dns: "Route 53", alidnsDns: "Alibaba Cloud DNS", gcpDns: "Cloud DNS" };
 
@@ -137,8 +142,8 @@ function columnOf(row: ResourceRow): MapColumn | null {
     case "Networking":
       return /security group|firewall|vpc|network$/i.test(row.kind) ? null : "edge";
     case "Edge":
-      // What answers visitors (a CDN domain, a distribution, a custom domain an API answers at); a DNS zone isn't a thing here.
-      return /cdn|distribution|custom domain/i.test(row.kind) ? "edge" : null;
+      // What answers visitors (a CDN domain, a distribution, an API and the custom domain it answers at); a DNS zone isn't a thing here.
+      return /cdn|distribution|custom domain|\bAPI$/i.test(row.kind) ? "edge" : null;
     default:
       return null;
   }
@@ -205,6 +210,28 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
   const regionNames = new Map<string, string>();
   const balancers: { draft: Draft; lb: AwsLoadBalancerLink; scan: EntityScan }[] = [];
   const serve = (name: string, id: string, label: string) => byServedHost.set(host(name), [...(byServedHost.get(host(name)) ?? []), { id, label }]);
+  /** A function something sends requests to: its row, else a box of its own by name. */
+  const functionOf = (s: EntityScan, region: string, name: string): string =>
+    byKind.get(`${s.accountId}|${region}|${FUNCTION_WORD[s.provider] ?? ""}|${name}`.toLowerCase()) ??
+    byFunction.get(`${s.accountId}|${region}|${name}`.toLowerCase()) ??
+    put({
+      node: {
+        ...base(s),
+        id: `fn:${s.accountId}:${region}:${name}`,
+        column: "compute",
+        kind: FUNCTION_WORD[s.provider] ?? "Function",
+        name,
+        detail: null,
+        ...section(s, region),
+        link: null,
+        exposure: null,
+        facts: [],
+      },
+      ranges: [],
+      exposed: false,
+      fixed: [],
+      match: { by: "resource", accountId: s.accountId, zone: region, id: name, name },
+    }).node.id;
 
   const section = (s: EntityScan, place: string | null) => ({
     section: `${s.accountId}|${place ?? ""}`,
@@ -232,11 +259,13 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
           link: row.link,
           exposure: row.exposure,
           facts: row.facts,
+          ...(row.identity ? { identity: row.identity } : {}),
         },
         ranges: row.ranges ?? [],
         exposed: !!row.exposure,
         fixed: row.exposure && !ranged ? [{ source: BUILT_IN.internet, how: [row.exposure] }] : [],
         match: { by: "resource", accountId: s.accountId, zone: row.region, id: row.id, name: row.name, byId: row.byId },
+        ...(row.guardedBy?.length ? { guardedBy: row.guardedBy } : {}),
       });
       for (const ip of addressesIn(row.exposure)) byAddress.set(ip, d.node.id);
       if (column === "compute") {
@@ -616,28 +645,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
           }
           let to: string | undefined;
           if (t.kind === "alb") to = lbByName.get(`${s.accountId}|${lb.region}|${t.id}`);
-          else if (t.kind === "lambda")
-            to =
-              byKind.get(`${s.accountId}|${lb.region}|${FUNCTION_WORD[s.provider] ?? ""}|${t.id}`.toLowerCase()) ??
-              byFunction.get(`${s.accountId}|${lb.region}|${t.id}`.toLowerCase()) ??
-              put({
-                node: {
-                  ...base(s),
-                  id: `fn:${s.accountId}:${lb.region}:${t.id}`,
-                  column: "compute",
-                  kind: FUNCTION_WORD[s.provider] ?? "Function",
-                  name: t.id,
-                  detail: null,
-                  ...section(s, lb.region),
-                  link: null,
-                  exposure: null,
-                  facts: [],
-                },
-                ranges: [],
-                exposed: false,
-                fixed: [],
-                match: { by: "resource", accountId: s.accountId, zone: lb.region, id: t.id, name: t.id },
-              }).node.id;
+          else if (t.kind === "lambda") to = functionOf(s, lb.region, t.id);
           else if (t.kind === "instance")
             to =
               byInstance.get(`${s.accountId}|${t.id}`) ??
@@ -694,6 +702,49 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
           }
         }
   }
+
+  // 7b. API Gateway APIs: the custom domains that map each, and what its routes send requests to. An API a scan lists as
+  // a row is that row; the line from a custom domain says the API also answers at its own endpoint, around the domain.
+  for (const s of scans)
+    for (const api of APIS.flatMap((key) => list<AwsApiLink>(s.snap.links ?? {}, key) ?? [])) {
+      const d =
+        drafts.get(`res:${s.accountId}:${api.region}:${api.kind}:${api.id}`) ??
+        put({
+          node: {
+            ...base(s),
+            id: `api:${s.accountId}:${api.region}:${api.id}`,
+            column: "edge",
+            kind: api.kind,
+            name: api.name,
+            detail: api.id !== api.name ? api.id : null,
+            ...section(s, api.region),
+            link: null,
+            exposure: api.endpoint ? `Internet-facing at ${api.endpoint}` : null,
+            facts: [],
+          },
+          ranges: [],
+          exposed: !!api.endpoint,
+          fixed: api.endpoint ? [{ source: BUILT_IN.internet, how: [`Internet-facing at ${api.endpoint}`] }] : [],
+          match: { by: "resource", accountId: s.accountId, zone: api.region, id: api.id, name: api.name, byId: true },
+        });
+      // Its resource policy's ranges, when its row has them, say who calls its own endpoint.
+      if (d.ranges.length) d.fixed = [];
+      if (api.endpoint) byDnsName.set(host(api.endpoint), d.node.id);
+      for (const dom of api.domains) {
+        const from = byDnsName.get(host(dom.name));
+        if (from && from !== d.node.id) link(from, d.node.id, "route", "HTTPS", { rule: dom.path ? `/${dom.path}/*` : undefined, bypass: !!api.endpoint });
+      }
+      for (const t of api.targets) {
+        const to =
+          t.kind === "lambda"
+            ? functionOf(s, api.region, t.id)
+            : t.kind === "loadBalancer"
+              ? lbByName.get(`${s.accountId}|${api.region}|${t.id}`)
+              : (byDnsName.get(host(t.id).replace(/^dualstack\./, "")) ?? (isAddress(t.id) ? byAddress.get(t.id) : undefined));
+        if (!to) continue;
+        for (const r of t.routes) link(d.node.id, to, "route", "HTTPS", { rule: `${r.route}${r.open ? "" : " (callers authorized first)"}` });
+      }
+    }
 
   // 8. Hostnames: every name the entity's DNS, projects, Pages sites or Sonar know, and what each leads to.
   interface Named {
@@ -881,6 +932,19 @@ export function thingsOf(structure: MapStructure, f: Pick<Finding, "accountId" |
     ids.push(held);
   }
   return ids;
+}
+
+/**
+ * The things a finding about what guards them is about: a security group's finding ("reports (sg-…)") is about the
+ * instances and services that use it, in the same account and place. Security groups aren't drawn on the map.
+ */
+export function guardedThings(structure: MapStructure, f: Pick<Finding, "accountId" | "zone" | "resource">): string[] {
+  return structure.drafts
+    .filter(({ match: m, guardedBy }) => {
+      if (!guardedBy || m?.by !== "resource" || m.accountId !== f.accountId || m.zone !== (f.zone ?? GLOBAL)) return false;
+      return guardedBy.some((g) => namedById(f.resource, g));
+    })
+    .map((d) => d.node.id);
 }
 
 const sourceKind = (label: string): MapSource["kind"] =>

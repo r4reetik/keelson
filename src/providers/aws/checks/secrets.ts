@@ -3,7 +3,7 @@
 // rotation, deletion scheduled), Systems Manager documents shared with everyone,
 // and CodeBuild projects with credentials in them or public builds.
 
-import { date, days, defineChecks } from "./define.ts";
+import { date, days, defineChecks, perimeterOf } from "./define.ts";
 
 const YEAR = 365;
 const UNUSED_DAYS = 90;
@@ -15,7 +15,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_resource-policies.html",
       requires: ["secrets"],
-      attackPath: true,
       title: "Secret's resource policy lets anyone read it",
       why: 'Its resource policy allows "*" without a condition, so any AWS account can read the secret\'s value.',
       fix: '1. Rotate the secret now. 2. In Secrets Manager → the secret → Resource permissions, remove the statement for "*", or name the accounts and roles that need it. Secrets Manager\'s Block public policy option refuses such statements in future.',
@@ -43,7 +42,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html",
       requires: ["kms"],
-      attackPath: true,
       title: "KMS key policy lets anyone use the key",
       why: 'The key policy allows "*" without a condition, so other AWS accounts can decrypt data encrypted with it, or use it to encrypt yours.',
       fix: 'In KMS → the key → Key policy → Edit, replace the "*" principal with your account and the roles that use the key, or add a condition (aws:PrincipalOrgID, kms:CallerAccount).',
@@ -98,7 +96,14 @@ export default defineChecks(
     for (const r of inv.regions) {
       for (const s of r.secrets ?? []) {
         const where = { zone: r.name, resource: s.name, link: d.console(r.name, "secretsmanager", `secret?name=${encodeURIComponent(s.name)}`) };
-        if (s.publicPolicy != null) report("ASC-001", { ...where, pass: !s.publicPolicy, detail: s.publicPolicy ? 'The resource policy allows "*"' : "" });
+        if (s.publicPolicy != null) {
+          const perimeter = s.publicPolicy ? perimeterOf(inv, "secretsmanager") : null;
+          report("ASC-001", {
+            ...where,
+            pass: !s.publicPolicy || !!perimeter,
+            detail: s.publicPolicy ? `The resource policy allows "*"${perimeter ?? ""}` : "",
+          });
+        }
         const changed = s.changedAt ?? s.createdAt;
         const age = days(changed, inv.now);
         if (age != null)
@@ -117,7 +122,10 @@ export default defineChecks(
       for (const k of r.keys ?? []) {
         const label = k.description ? `${k.description} (${k.id})` : k.id;
         const where = { zone: r.name, resource: label, link: d.console(r.name, "kms", `/kms/keys/${k.id}`) };
-        if (k.publicPolicy != null) report("ASC-004", { ...where, pass: !k.publicPolicy, detail: k.publicPolicy ? 'The key policy allows "*"' : "" });
+        if (k.publicPolicy != null) {
+          const perimeter = k.publicPolicy ? perimeterOf(inv, "kms") : null;
+          report("ASC-004", { ...where, pass: !k.publicPolicy || !!perimeter, detail: k.publicPolicy ? `The key policy allows "*"${perimeter ?? ""}` : "" });
+        }
         if (k.rotatable && k.enabled && k.rotation != null)
           report("ASC-005", { ...where, pass: k.rotation, detail: k.rotation ? "" : "Automatic rotation is off" });
         report("ASC-006", { ...where, pass: k.deletionDate == null, detail: k.deletionDate != null ? `Deleted on ${date(k.deletionDate)}` : "" });

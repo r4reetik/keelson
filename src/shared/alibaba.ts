@@ -26,6 +26,7 @@ export const ALIBABA_ACTIONS = {
   disks: ["ecs:DescribeDisks", "ecs:DescribeDiskEncryptionByDefaultStatus"],
   images: ["ecs:DescribeImages", "ecs:DescribeImageSharePermission"],
   vpcs: ["vpc:DescribeVpcs", "vpc:DescribeFlowLogs"],
+  networkAcls: ["vpc:DescribeNetworkAcls"],
   loadBalancers: [
     "slb:DescribeLoadBalancers",
     "slb:DescribeLoadBalancerAttribute",
@@ -62,6 +63,9 @@ export const ALIBABA_ACTIONS = {
   clusters: ["cs:GetClusters"],
   actiontrail: ["actiontrail:DescribeTrails"],
   securityCenter: ["yundun-sas:DescribeCloudCenterInstances"],
+  // Security Center's alerts that nobody has handled (urgent and suspicious ones): what they are and which instance.
+  securityAlerts: ["yundun-sas:DescribeSuspEvents"],
+  cloudFirewall: ["yundun-cloudfirewall:DescribeUserBuyVersion", "yundun-cloudfirewall:DescribeControlPolicy", "yundun-cloudfirewall:DescribeAssetList"],
   cdn: ["cdn:DescribeUserDomains"],
   dns: ["alidns:DescribeDomains", "alidns:DescribeDomainRecords"],
 } as const satisfies Record<string, readonly string[]>;

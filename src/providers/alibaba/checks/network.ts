@@ -6,10 +6,15 @@
 // port to the internet whatever the backends' groups say about 0.0.0.0/0. As with AWS,
 // what matters is what a group is attached to: a group on something with a public
 // address is a way in today, one on private interfaces needs another mistake
-// first, and one attached to nothing is waiting for its first use.
+// first, and one attached to nothing is waiting for its first use. A public address
+// is only a way in when what stands in front of it lets the internet through: each
+// interface's vSwitch network ACL and Cloud Firewall's internet border narrow the
+// group's rules first, and Cloud Firewall a load balancer's listeners.
 
 import { admitsOn, defineChecks, isServer, opens, ruleText, usedBy } from "./define.ts";
+import { firewallReach, groupThrough } from "../paths.ts";
 import { withAdmits } from "../../../core/admits.ts";
+import { ruleKey } from "../../../core/network-acl.ts";
 import type { AlibabaInterface, AlibabaRegion, AlibabaSecurityGroup, AlibabaSecurityRule } from "../types.ts";
 import type { Severity } from "../../../core/types.ts";
 import { DATABASE_PORTS } from "../../../core/ports.ts";
@@ -40,7 +45,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://www.alibabacloud.com/help/en/ecs/user-guide/security-group-rules",
       requires: ["securityGroups", "networkInterfaces"],
-      attackPath: true,
       title: "Security group opens SSH or RDP to the internet",
       why: "Remote administration ports are scanned and brute-forced around the clock. An exposed SSH or RDP port turns one weak password or unpatched service into a foothold.",
       fix: "1. Edit the group's inbound rules and replace 0.0.0.0/0 with your office or VPN range. 2. Better: remove the rule and connect with Session Manager (Workbench) or Cloud Assistant, which need no inbound port. 3. If nothing uses the group, delete it.",
@@ -59,7 +63,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://www.alibabacloud.com/help/en/ecs/user-guide/security-group-rules",
       requires: ["securityGroups", "networkInterfaces"],
-      attackPath: true,
       title: "Security group allows all traffic from the internet",
       why: "Every port of everything that uses this group is reachable by anyone: admin interfaces, databases, debug ports and services nobody remembers are listening.",
       fix: "Edit the group's inbound rules: delete the rule that allows all traffic from 0.0.0.0/0 or ::/0, and add rules for the specific ports the service needs. If nothing uses the group, delete it.",
@@ -69,7 +72,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://www.alibabacloud.com/help/en/slb/classic-load-balancer/user-guide/access-control",
       requires: ["loadBalancers"],
-      attackPath: true,
       title: "Internet-facing load balancer forwards an admin or database port to anyone",
       why: "The load balancer passes connections from the whole internet to SSH, RDP or a database behind it. The servers' security groups don't stop it: they must let the load balancer's own addresses in, and the load balancer lets everyone through. This exposure doesn't show in the security groups' rules.",
       fix: "1. Remove the listener if nothing outside needs the port; reach servers through Workbench or a VPN instead. 2. Otherwise turn on access control for the listener (CLB → the instance → Listener → Access Control) with a whitelist of the addresses that need it, or, for an NLB, attach a security group that allows only those addresses.",
@@ -98,22 +100,45 @@ export default defineChecks(
           const port = [l.port, l.backendPort].find((p) => p != null && SENSITIVE[p]);
           if (port == null) return [];
           const open = lb.type === "clb" ? l.access !== "allow" : !lb.securityGroups.length || groups.some((g) => opens(g, l.port ?? port));
-          return open ? [`${SENSITIVE[port]} (${l.protocol} ${l.port}${l.backendPort && l.backendPort !== l.port ? ` to ${l.backendPort}` : ""})`] : [];
+          // Cloud Firewall's internet border, when it protects the load balancer's address, may still keep the internet out.
+          const fw = firewallReach(inv, lb.address, l.protocol, l.port);
+          return open
+            ? [{ text: `${SENSITIVE[port]} (${l.protocol} ${l.port}${l.backendPort && l.backendPort !== l.port ? ` to ${l.backendPort}` : ""})`, fw }]
+            : [];
         });
         if (lb.type === "clb" && lb.listeners.some((l) => l.access === undefined) && !exposed.length) continue;
+        const reaching = exposed.filter((e) => e.fw.reaches !== false);
+        const kept = exposed.filter((e) => e.fw.reaches === false);
+        const shown = reaching.length ? reaching : kept;
+        const why = [...new Set(kept.flatMap((e) => e.fw.why))];
+        const at = lb.address ?? lb.dnsName ?? "its public address";
         report("LNW-005", {
           zone: region.name,
           resource: `${lb.name} (${lb.id})`,
           pass: !exposed.length,
+          // One step lower when Cloud Firewall keeps the internet away from every such listener.
+          severity: exposed.length && !reaching.length ? "medium" : undefined,
           detail: exposed.length
-            ? `${exposed.join(", ")} on ${lb.address ?? lb.dnsName ?? "its public address"}, ${lb.type === "clb" ? "with no access control whitelist" : "with no security group limiting who connects"}`
+            ? `${shown.map((e) => e.text).join(", ")} on ${at}, ${lb.type === "clb" ? "with no access control whitelist" : "with no security group limiting who connects"}${
+                reaching.length
+                  ? ""
+                  : `, but the internet doesn't reach ${kept.length === 1 ? "it" : "them"}: ${why.join("; ") || "Cloud Firewall's internet border keeps it out"}`
+              }`
             : "",
           evidence: exposed.length
             ? {
                 chain: [
                   { label: "Internet-facing load balancer", value: `${lb.type.toUpperCase()} ${lb.name} at ${lb.address ?? lb.dnsName ?? "a public address"}` },
-                  ...exposed.map((e) => ({ label: "Listener", value: e })),
-                  { label: "Who can connect", value: lb.type === "clb" ? "Anyone: the listener has no whitelist" : "Anyone: no security group narrows it" },
+                  ...reaching.map((e) => ({ label: "Listener", value: e.text })),
+                  ...kept.map((e) => ({ label: "Kept out by Cloud Firewall", value: `${e.text}: ${e.fw.why.join("; ") || "nothing gets through"}` })),
+                  ...(reaching.length
+                    ? [
+                        {
+                          label: "Who can connect",
+                          value: lb.type === "clb" ? "Anyone: the listener has no whitelist" : "Anyone: no security group narrows it",
+                        },
+                      ]
+                    : []),
                 ],
               }
             : null,
@@ -139,56 +164,86 @@ export default defineChecks(
           continue;
         }
         const attached = users.filter(isServer);
-        const reachable = attached.filter((i) => i.publicIp);
-        const where = reachable.length
-          ? `, reachable on ${reachable.length} public address${reachable.length === 1 ? "" : "es"}: ${reachable
-              .slice(0, 3)
-              .map((i) => ownerText(region, i))
-              .join(", ")}${reachable.length > 3 ? " and more" : ""}`
-          : attached.length
-            ? `, attached to ${attached.length} network interface${attached.length === 1 ? "" : "s"}, none with a public address`
-            : ", not attached to anything";
-        // The check's own severity when something public uses the group, one step down when only private things do, low when nothing does.
-        const severity = (own: Severity): Severity | undefined => (reachable.length ? undefined : attached.length ? ONE_LOWER[own] : "low");
+        const publicOnes = attached.filter((i) => i.publicIp);
+        // The group as each public interface sees it: its vSwitch's network ACL and Cloud Firewall may keep the internet out.
+        const through = publicOnes.map((i) => ({ i, p: groupThrough(inv, region, i, g) }));
         const base = { zone: region.name, resource: `${g.name} (${g.id})`, link: d.securityGroup(region.name, g.id) };
-        const chain = (rules: AlibabaSecurityRule[]) =>
-          reachable.length
-            ? {
-                chain: [
-                  ...rules.map((r) => ({ label: "Inbound rule", value: ruleText(r) })),
-                  ...reachable.slice(0, 5).map((i) => ({ label: "Reachable from the internet", value: `${ownerText(region, i)} at ${i.publicIp}` })),
-                ],
-              }
-            : null;
+
+        /** Judges one kind of exposure: the rules of the group that cause it, and whether each public interface's group still has them. */
+        const judge = (
+          id: "LNW-001" | "LNW-002" | "LNW-003",
+          own: Severity,
+          rules: AlibabaSecurityRule[],
+          label: string,
+          exposes: (x: AlibabaSecurityGroup) => boolean,
+          ports: number[] | "all",
+        ) => {
+          if (!rules.length) {
+            report(id, { ...base, pass: true, detail: "" });
+            return;
+          }
+          const reachable = through.filter((t) => exposes(t.p.group));
+          const kept = through.filter((t) => !exposes(t.p.group));
+          // Only the reasons that concern these rules: another rule of the group may be kept out for its own.
+          const whyFor = (t: (typeof through)[number]) => [...new Set(rules.flatMap((r) => t.p.whyOf[ruleKey(r)] ?? []))];
+          const why = [...new Set(kept.flatMap(whyFor))];
+          const unsure = [...new Set(reachable.flatMap((t) => t.p.unsure))];
+          const where = reachable.length
+            ? `, reachable on ${reachable.length} public address${reachable.length === 1 ? "" : "es"}: ${reachable
+                .slice(0, 3)
+                .map((t) => ownerText(region, t.i))
+                .join(", ")}${reachable.length > 3 ? " and more" : ""}`
+            : kept.length
+              ? `, attached to ${attached.length} network interface${attached.length === 1 ? "" : "s"}; the internet doesn't reach ${kept.length === 1 ? "the one" : `the ${kept.length}`} with a public address on these ports: ${why.join("; ") || "its network ACL or Cloud Firewall keeps it out"}`
+              : attached.length
+                ? `, attached to ${attached.length} network interface${attached.length === 1 ? "" : "s"}, none with a public address`
+                : ", not attached to anything";
+          // The check's own severity when the internet reaches something that uses the group, one step down when only
+          // private things use it or a network ACL or Cloud Firewall keeps the internet out, low when nothing does.
+          const severity: Severity | undefined = reachable.length ? undefined : attached.length ? ONE_LOWER[own] : "low";
+          const chain = [
+            ...(reachable.length || kept.length ? rules.map((r) => ({ label: "Inbound rule", value: ruleText(r) })) : []),
+            ...reachable.slice(0, 5).map((t) => ({ label: "Reachable from the internet", value: `${ownerText(region, t.i)} at ${t.i.publicIp}` })),
+            ...kept
+              .slice(0, 5)
+              .map((t) => ({ label: "Kept out", value: `${ownerText(region, t.i)} at ${t.i.publicIp}: ${whyFor(t).join("; ") || "nothing gets through"}` })),
+            ...unsure.map((u) => ({ label: "Keelson can't tell", value: u })),
+          ];
+          // Who reaches it: through each public interface when it has any, else what the group's rules let in.
+          const admits = publicOnes.length ? through.flatMap((t) => admitsOn([t.p.group], ports)) : admitsOn([g], ports);
+          report(id, {
+            ...base,
+            pass: false,
+            severity,
+            detail: `${label}${where}${unsure.length ? `. Keelson can't tell whether all of it gets through: ${unsure.join("; ")}` : ""}`,
+            evidence: withAdmits(chain.length ? { chain } : null, admits),
+          });
+        };
 
         const all = g.open.filter(isAll);
-        report("LNW-003", {
-          ...base,
-          pass: !all.length,
-          severity: all.length ? severity("critical") : undefined,
-          detail: all.length ? `${all.map(ruleText).join("; ")}${where}` : "",
-          evidence: all.length ? withAdmits(chain(all), admitsOn([g], "all")) : null,
-        });
+        judge("LNW-003", "critical", all, all.map(ruleText).join("; "), (x) => x.open.some(isAll), "all");
 
         const admin = exposed(g, ADMIN_PORTS);
-        report("LNW-001", {
-          ...base,
-          pass: !admin.length,
-          severity: admin.length ? severity("high") : undefined,
-          detail: admin.length
-            ? `${[...new Set(admin.map((a) => a.name))].join(" and ")}: ${[...new Set(admin.map((a) => ruleText(a.rule)))].join("; ")}${where}`
-            : "",
-          evidence: admin.length ? withAdmits(chain(admin.map((a) => a.rule)), admitsOn([g], [...new Set(admin.map((a) => a.port))])) : null,
-        });
+        const adminPorts = [...new Set(admin.map((a) => a.port))];
+        judge(
+          "LNW-001",
+          "high",
+          [...new Set(admin.map((a) => a.rule))],
+          `${[...new Set(admin.map((a) => a.name))].join(" and ")}: ${[...new Set(admin.map((a) => ruleText(a.rule)))].join("; ")}`,
+          (x) => exposed(x, ADMIN_PORTS).some((e) => adminPorts.includes(e.port)),
+          adminPorts,
+        );
 
         const db = exposed(g, DATABASE_PORTS);
-        report("LNW-002", {
-          ...base,
-          pass: !db.length,
-          severity: db.length ? severity("high") : undefined,
-          detail: db.length ? `${[...new Set(db.map((a) => a.name))].join(", ")}: ${[...new Set(db.map((a) => ruleText(a.rule)))].join("; ")}${where}` : "",
-          evidence: db.length ? withAdmits(chain(db.map((a) => a.rule)), admitsOn([g], [...new Set(db.map((a) => a.port))])) : null,
-        });
+        const dbPorts = [...new Set(db.map((a) => a.port))];
+        judge(
+          "LNW-002",
+          "high",
+          [...new Set(db.map((a) => a.rule))],
+          `${[...new Set(db.map((a) => a.name))].join(", ")}: ${[...new Set(db.map((a) => ruleText(a.rule)))].join("; ")}`,
+          (x) => exposed(x, DATABASE_PORTS).some((e) => dbPorts.includes(e.port)),
+          dbPorts,
+        );
       }
     }
   },

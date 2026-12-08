@@ -102,6 +102,8 @@ test("the mock organization's problems are found, across IAM, network, storage, 
     "GCS-001 mock-shop-public-assets",
     "GCS-001 mock-shop-exports",
     "GCN-001 default-allow-ssh",
+    "GCN-003 edge-policy rule 1000",
+    "GCN-003 allow-mongo",
     "GCC-001 web-1",
     "GCC-004 web-1",
     "GCD-001 orders-db",
@@ -111,12 +113,21 @@ test("the mock organization's problems are found, across IAM, network, storage, 
     "GCW-004 function stripe-webhook",
     "GCC-010 web-golden-2026",
     "GCZ-003 old-assets.mock-shop.example",
+    "GCZ-006 partners.mock-shop.example",
   ])
     assert.ok(f.has(expected), `missing finding: ${expected}`);
   // GKE's own nodes are judged through GKE, not as instances.
   assert.ok(![...f].some((x) => x.includes("gke-prod-default-pool")));
   // A binding with a condition isn't treated as unconditional.
   assert.ok(![...f].some((x) => x.includes("sam@mock-shop.example") && x.startsWith("GCI-0")), "conditional storage.admin isn't a finding");
+  // The organization's hierarchical firewall policy denies MongoDB from anywhere: the VPC's allow-mongo reaches nobody.
+  const mongo = out.evaluation.findings.find((x) => x.checkId === "GCN-003" && x.resource === "allow-mongo")!;
+  assert.equal(mongo.severity, "low");
+  assert.match(mongo.detail, /rule 200 \(no-mongo\) of hierarchical firewall policy org-baseline denies it/);
+  // The default network's firewall policy opens Redis to web-1, which no VPC rule shows.
+  const redis = out.evaluation.findings.find((x) => x.resource === "edge-policy rule 1000")!;
+  assert.equal(redis.severity, "high");
+  assert.match(redis.detail, /Reaches web-1/);
   // The key Keelson scans with is named as such.
   const own = out.evaluation.findings.find((x) => x.checkId === "GCI-004" && x.resource.includes("keelson@"))!;
   assert.match(own.detail, /This is the key Keelson scans with/);
@@ -193,4 +204,28 @@ test("with the role granted on the project only, its own IAM is still checked an
   const ran = new Set(out.evaluation.results.map((r) => r.checkId));
   assert.ok(ran.has("GCI-002") && ran.has("GCI-003"), "project-level checks still run");
   assert.ok(!ran.has("GCI-001") && !ran.has("GCI-007"), "checks that need inherited grants to pass are skipped");
+});
+
+test("Security Command Center's threats are listed, its misconfigurations confirm Keelson's, and nothing of their activity is kept", async () => {
+  mock();
+  const out = await scan();
+  const threats = out.evaluation.findings.filter((f) => f.checkId === "GCT-001");
+  assert.deepEqual(threats.map((f) => [f.source, f.severity, f.resource]).sort(), [
+    ["security_command_center", "critical", "web-1 (Execution: Cryptocurrency Mining Hash Match)"],
+    ["security_command_center", "high", "421337000001 (Persistence: IAM Anomalous Grant)"],
+  ]);
+  const bucket = out.evaluation.findings.find((f) => f.checkId === "GCS-001" && f.resource.startsWith("mock-shop-public-assets"))!;
+  assert.deepEqual(bucket.alsoReported, [{ by: "security_command_center", what: "PUBLIC_BUCKET_ACL" }]);
+  assert.ok(requests.some((r) => r.method === "GET" && r.url.startsWith("https://securitycenter.googleapis.com/v2/projects/421337000001/sources/-/findings")));
+  const stored = JSON.stringify([out.snapshot, out.evaluation.findings]);
+  assert.ok(!stored.includes("198.51.100.77") && !stored.includes("intruder@"), "a finding's source properties aren't kept");
+  assert.equal(out.snapshot.securityCenter?.total, 4, "the low and the muted finding aren't kept");
+
+  mock({ sccOff: true });
+  const off = await scan();
+  assert.ok(off.coverage.find((c) => c.key === "securityCommandCenter")?.ok, "not activated is nothing to read, not a gap");
+  assert.equal(off.evaluation.findings.filter((f) => f.checkId === "GCT-001").length, 0);
+  mock({ deny: [/securitycenter|\/sources\//] });
+  const denied = await scan();
+  assert.equal(denied.coverage.find((c) => c.key === "securityCommandCenter")?.ok, false, "a missing permission is a gap");
 });

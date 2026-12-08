@@ -104,11 +104,13 @@ scoped to the team you want to scan (or Full Account for every team), with an ex
 | Project domains | Any team role (Viewer or higher) | VDP-002, VFW-002, VDM-002, XP-003 |
 | Firewall configuration | Developer, Member, Security or Owner | VFW-001, VFW-002, VFW-003, VFW-004, VFW-005, VFW-006, VFW-007 |
 | Domains | Any team role (Viewer or higher) | VDM-001 |
+| DNS records of the domains whose DNS Vercel serves (CNAME, ALIAS and NS only) | Any team role (Viewer or higher) | VDM-004, VDM-005 |
 | Custom certificates | Any team role (Viewer or higher) | VDM-003 |
 | Drains | Member or Owner | VMN-001, VMN-002, VMN-003, VMN-004 |
 | Webhooks | Member or Owner | VMN-003 |
 | Installed integrations | Any team role (Viewer or higher) | VID-009 |
 | Shared environment variable names and types | Developer, Member or Owner | Supporting data for other checks |
+| Public DNS lookups of Vercel DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) | None: public DNS queries, sent without the token | VDM-004, VDM-005 |
 
 ## AWS
 
@@ -122,7 +124,7 @@ start with ASIA) aren't accepted, because they expire within hours; the other wa
 To scan many accounts, Keelson assumes a role in each, typed in or listed from an AWS organization (`organizations:ListAccounts`, in
 SecurityAudit, from the management account or a delegated administrator). The role trusts Keelson only with the entity's external ID,
 which Keelson makes and shows with a CloudFormation template that creates the role (deploy it as a stack, or as a StackSet across an
-organization). Every session it assumes is limited to SecurityAudit and the three ECR pull actions, whatever else the role allows,
+organization). Every session it assumes is limited to SecurityAudit, the three ECR pull actions and the Amplify reads, whatever else the role allows,
 and a role that lets Keelson in without the external ID isn't added. Then the identity Keelson signs in as needs only `sts:AssumeRole`.
 
 Asking for a session is the one thing Keelson sends that isn't a read: STS's `AssumeRole` and `AssumeRoleWithWebIdentity`, IAM Roles
@@ -130,8 +132,9 @@ Anywhere's `CreateSession`, and IMDSv2's token request on EC2. Each creates temp
 
 Keelson signs every request itself. It sends GET requests, and to services whose APIs only accept POST (CloudTrail, KMS, ECS and
 others) only the read actions listed below; the client refuses any other action before sending it, and `test/aws.test.ts` fails on
-anything else. It never asks for a secret's value, never stores a policy document, and scans environment variables and start-up
-scripts for credentials in memory, keeping only the variable's name and the kind found. It keeps only the last four characters of an
+anything else. It never asks for a secret's or a parameter's value, never stores a policy document, and scans environment variables,
+start-up scripts, templates and state machine definitions for credentials in memory, keeping only where a credential is and its kind.
+It keeps only the last four characters of an
 access key ID, and no session it is given. To recognise DNS records that point at AWS addresses it also
 reads AWS's public address-range file, without a credential.
 
@@ -144,7 +147,9 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | IAM account summary (root user) | `iam:GetAccountSummary` | AID-001, AID-002 |
 | IAM password policy | `iam:GetAccountPasswordPolicy` | AID-007 |
 | IAM users, their access keys and MFA devices | `iam:ListUsers`, `iam:ListAccessKeys`, `iam:GetAccessKeyLastUsed`, `iam:ListMFADevices`, `iam:GetLoginProfile` | AID-003, AID-004, AID-005, AID-006, AID-007, AID-008 |
-| IAM roles, groups and policies | `iam:GetAccountAuthorizationDetails` | AID-008, AID-009, AID-010, AID-011, AID-013, AEC-007, AEK-009, AID-012, XP-010, XP-011, AID-016, XP-029, XP-030 |
+| IAM roles, groups and policies | `iam:GetAccountAuthorizationDetails` | AID-008, AID-009, AID-010, AID-011, AID-013, AEC-007, AEK-009, AID-012, XP-010, XP-011, XP-052, AID-016, XP-029, XP-030 |
+| AWS managed policies' documents, for what identities and boundaries allow | `iam:ListPolicies`, `iam:GetPolicy`, `iam:GetPolicyVersion` | Supporting data for other checks |
+| The organization's service control and resource control policies | `organizations:DescribeOrganization`, `organizations:ListRoots`, `organizations:ListPolicies`, `organizations:DescribePolicy`, `organizations:ListTargetsForPolicy`, `organizations:ListOrganizationalUnitsForParent`, `organizations:ListAccountsForParent` | Supporting data for other checks |
 | S3 Block Public Access for the account | `s3:GetAccountPublicAccessBlock` | AS3-001, AS3-002, AS3-003 |
 | S3 buckets | `s3:ListAllMyBuckets`, `s3:GetBucketLocation` | AS3-001, AS3-002, AS3-003, ADN-001 |
 | S3 bucket access settings | `s3:GetBucketPublicAccessBlock`, `s3:GetBucketPolicyStatus`, `s3:GetBucketAcl` | AS3-002, AS3-003 |
@@ -152,19 +157,24 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | Security groups (every enabled region) | `ec2:DescribeSecurityGroups` | ANW-001, ANW-002, ANW-003, AEC-007, ADB-001, XP-006 |
 | Managed prefix lists that security groups admit web traffic from (every enabled region) | `ec2:GetManagedPrefixListEntries` | Supporting data for other checks |
 | Network interfaces and Elastic IPs (every enabled region) | `ec2:DescribeNetworkInterfaces`, `ec2:DescribeAddresses` | ANW-001, ANW-002, ANW-003, ADN-002, ADN-003, XP-006 |
-| EC2 instances (every enabled region) | `ec2:DescribeInstances` | AEC-001, AEC-002, AEC-007, AEC-008, AEK-006, AMO-001, AMO-002, AMO-006 |
+| EC2 instances (every enabled region) | `ec2:DescribeInstances` | AEC-001, AEC-002, AEC-007, AEC-008, AEK-006, AEC-016, AEC-017, AMO-001, AMO-002, AMO-006 |
 | EBS encryption, public snapshots and public images (every enabled region) | `ec2:GetEbsEncryptionByDefault`, `ec2:DescribeSnapshots`, `ec2:DescribeImages` | AEC-002, AEC-003, AEC-004 |
 | VPCs and flow logs (every enabled region) | `ec2:DescribeVpcs`, `ec2:DescribeFlowLogs` | AMO-002 |
+| Network ACLs and route tables (what reaches a subnet) (every enabled region) | `ec2:DescribeNetworkAcls`, `ec2:DescribeRouteTables` | Supporting data for other checks |
 | RDS databases (every enabled region) | `rds:DescribeDBInstances` | ADB-001, ADB-002, ADB-003, ADB-005, AMO-001, AMO-002, AMO-006 |
 | Load balancers and listeners (every enabled region) | `elasticloadbalancing:DescribeLoadBalancers`, `elasticloadbalancing:DescribeListeners`, `elasticloadbalancing:DescribeLoadBalancerAttributes` | AED-005, AED-006, AED-007, AED-009, ADN-001, AMO-001, AMO-002, AMO-003, AMO-006, XP-006 |
 | Load balancer rules, target groups and their targets (every enabled region) | `elasticloadbalancing:DescribeRules`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth` | Supporting data for other checks |
 | Lambda functions and function URLs (every enabled region) | `lambda:ListFunctions`, `lambda:ListFunctionUrlConfigs` | AEC-005, AEC-006, AEC-013, AEC-014, AMO-001, AMO-006 |
 | Instance start-up scripts (scanned for credentials, never stored) (every enabled region) | `ec2:DescribeInstanceAttribute` | AEC-008 |
-| API Gateway custom domain names (every enabled region) | `apigateway:GET` | Supporting data for other checks |
-| GuardDuty detectors (every enabled region) | `guardduty:ListDetectors`, `guardduty:GetDetector` | AMO-001 |
-| CloudFront distributions | `cloudfront:ListDistributions` | AED-001, AED-002, AED-003, AED-004, AED-007, AED-010, ADN-001 |
-| Route 53 hosted zones and records | `route53:ListHostedZones`, `route53:ListResourceRecordSets` | ADN-001, ADN-002, ADN-003, XP-005, XP-021, XP-034, XP-038 |
+| API Gateway custom domain names and their API mappings (every enabled region) | `apigateway:GET` | AAG-001, AAG-002, AAG-004, AAG-005, XP-055 |
+| API Gateway APIs, with their resource policies, routes, integrations and stages (every enabled region) | `apigateway:GET` | AAG-001, AAG-002, AAG-003, AAG-005, XP-055 |
+| GuardDuty detectors (every enabled region) | `guardduty:ListDetectors`, `guardduty:GetDetector` | AMO-001, AMO-008 |
+| GuardDuty's active findings (every enabled region) | `guardduty:ListFindings`, `guardduty:GetFindings` | AMO-008 |
+| IAM Access Analyzer's analyzers and their active findings (every enabled region) | `access-analyzer:ListAnalyzers`, `access-analyzer:ListFindings` | AID-017, AID-018 |
+| CloudFront distributions | `cloudfront:ListDistributions` | AED-001, AED-002, AED-003, AED-004, AED-007, AED-010, AAG-002, AAG-005, ADN-001 |
+| Route 53 hosted zones and records | `route53:ListHostedZones`, `route53:ListResourceRecordSets` | ADN-001, ADN-002, ADN-003, XP-005, XP-021, ADN-004, ADN-005, XP-034, XP-038 |
 | AWS's published address ranges (ip-ranges.amazonaws.com) | None: a public file, read without the access key | ADN-003 |
+| Public DNS lookups of Route 53's CNAME targets and delegated subdomains (cloudflare-dns.com) | None: public DNS queries, sent without the access key | ADN-004, ADN-005 |
 | IAM server certificates | `iam:ListServerCertificates` | AED-012 |
 | S3 bucket policies (reduced to the accounts they allow, never stored) | `s3:GetBucketPolicy` | AS3-004 |
 | Lambda function policies (every enabled region) | `lambda:GetPolicy` | AEC-013 |
@@ -184,7 +194,11 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | Pulling ECR images, for Trivy to scan | ecr:GetAuthorizationToken, ecr:BatchGetImage, ecr:GetDownloadUrlForLayer. SecurityAudit doesn't grant them: add them to the key's user or the role in an inline policy (all three only read) | AIM-001, AIM-002, AIM-003, AIM-004 |
 | Connecting to container registries from where Keelson runs, to pull images | A connection to the account's ECR registry hosts (<account>.dkr.ecr.<region>.amazonaws.com) and the S3 hosts its layers come from. A firewall or proxy that blocks them stops the pull | AIM-001, AIM-002, AIM-003, AIM-004 |
 | Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | AIM-001, AIM-002, AIM-003, AIM-004 |
-| CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | AIM-001 |
+| CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | AIM-001, AEC-016 |
+| CloudTrail event history: who last changed the resources of failing findings (every enabled region) | `cloudtrail:LookupEvents` | Supporting data for other checks |
+| Amazon Inspector: which EC2 instances it scans for package vulnerabilities, and what it found (every enabled region) | `inspector2:BatchGetAccountStatus`, `inspector2:ListCoverage`, `inspector2:ListFindings` | Supporting data for other checks |
+| Systems Manager: managed EC2 instances, their operating system and installed packages (inventory) (every enabled region) | `ssm:DescribeInstanceInformation`, `ssm:ListInventoryEntries` | Supporting data for other checks |
+| Known vulnerabilities in the packages installed on EC2 instances that Inspector doesn't scan (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | Supporting data for other checks |
 | ECS services and their task definitions (environment variables scanned for credentials, never stored) (every enabled region) | `ecs:ListClusters`, `ecs:ListServices`, `ecs:DescribeServices`, `ecs:DescribeTaskDefinition` | ACN-004, ACN-005 |
 | EKS clusters (every enabled region) | `eks:ListClusters`, `eks:DescribeCluster`, `eks:DescribeClusterVersions` | ACN-001, ACN-002, ACN-003, AEK-006, AEK-008 |
 | Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity (every enabled region) | `eks:ListAccessEntries`, `eks:DescribeAccessEntry`, `eks:ListAssociatedAccessPolicies`, `eks:ListPodIdentityAssociations`, `eks:DescribePodIdentityAssociation` | AEK-007, AEK-009 |
@@ -196,6 +210,14 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | WAF web ACLs, their logging and what they protect (every enabled region) | `wafv2:ListWebACLs`, `wafv2:GetWebACL`, `wafv2:GetLoggingConfiguration`, `wafv2:ListResourcesForWebACL` | AED-007, AED-008, AMO-007 |
 | Systems Manager documents and who they're shared with (every enabled region) | `ssm:ListDocuments`, `ssm:DescribeDocumentPermission` | ASC-007 |
 | CodeBuild projects (environment variables scanned for credentials, never stored) (every enabled region) | `codebuild:ListProjects`, `codebuild:BatchGetProjects` | ASC-008, ASC-009 |
+| CloudFormation stacks: parameters, outputs and templates (scanned for credentials, never stored) (every enabled region) | `cloudformation:DescribeStacks`, `cloudformation:GetTemplate` | ASC-010 |
+| Systems Manager Parameter Store: parameters' names and types (never their values) (every enabled region) | `ssm:DescribeParameters` | ASC-011 |
+| Elastic Beanstalk environments' environment properties (scanned for credentials, never stored) (every enabled region) | `elasticbeanstalk:DescribeEnvironments`, `elasticbeanstalk:DescribeConfigurationSettings` | ASC-012 |
+| AWS Batch job definitions' container environment (scanned for credentials, never stored) (every enabled region) | `batch:DescribeJobDefinitions` | ASC-013 |
+| Step Functions state machines' definitions (scanned for credentials, never stored) (every enabled region) | `states:ListStateMachines`, `states:DescribeStateMachine` | ASC-014 |
+| Glue jobs' arguments (scanned for credentials, never stored) (every enabled region) | `glue:GetJobs` | ASC-015 |
+| Amplify apps' and branches' environment variables (scanned for credentials, never stored) (every enabled region) | amplify:ListApps, amplify:ListBranches. SecurityAudit doesn't grant them: add them to the key's user or the role in an inline policy (both only read) | ASC-016 |
+| App Runner services' environment variables and commands (scanned for credentials, never stored) (every enabled region) | `apprunner:ListServices`, `apprunner:DescribeService` | ASC-017 |
 | EventBridge event buses (every enabled region) | `events:ListEventBuses` | AMQ-006 |
 | SageMaker notebook instances (every enabled region) | `sagemaker:ListNotebookInstances`, `sagemaker:DescribeNotebookInstance` | AEC-015 |
 | OpenSearch domains (every enabled region) | `es:ListDomainNames`, `es:DescribeDomain` | ADB-006, ADB-007, ADB-008 |
@@ -235,7 +257,7 @@ Keelson's policy grows when a check needs a new read. A policy made from an earl
 | RAM password policy | `ram:GetPasswordPolicy` | LID-006 |
 | RAM security settings: MFA at sign-in, and whether users manage their own AccessKeys | `ram:GetSecurityPreference` | LID-014 |
 | RAM policies and who they're attached to (documents reduced to what they allow, never stored) | `ram:ListPolicies`, `ram:GetPolicy`, `ram:ListEntitiesForPolicy`, `ram:ListUsersForGroup` | LID-007, LID-009, LID-011, LEC-007 |
-| RAM roles and their trust policies | `ram:ListRoles`, `ram:GetRole`, `ram:ListOIDCProviders` | LID-008, LID-010, LID-012, XP-022, XP-023, LEC-007, LID-016, XP-031, XP-032 |
+| RAM roles and their trust policies | `ram:ListRoles`, `ram:GetRole`, `ram:ListOIDCProviders` | LID-008, LID-010, LID-012, XP-022, XP-023, XP-053, LEC-007, LID-016, XP-031, XP-032 |
 | OSS Block Public Access for the account | `oss:GetPublicAccessBlock` | LOS-001, LOS-002, LOS-003 |
 | OSS buckets | `oss:ListBuckets` | LOS-001, LOS-002, LOS-003, LDN-001 |
 | OSS bucket ACLs and Block Public Access | `oss:GetBucketAcl`, `oss:GetBucketPublicAccessBlock` | LOS-002, LOS-003 |
@@ -249,6 +271,7 @@ Keelson's policy grows when a check needs a new read. A policy made from an earl
 | Cloud disks and encryption by default (every available region) | `ecs:DescribeDisks`, `ecs:DescribeDiskEncryptionByDefaultStatus` | LEC-002 |
 | Custom images and who they're shared with (every available region) | `ecs:DescribeImages`, `ecs:DescribeImageSharePermission` | LEC-008 |
 | VPCs and flow logs (every available region) | `vpc:DescribeVpcs`, `vpc:DescribeFlowLogs` | LMO-002 |
+| VPC network ACLs (what reaches a vSwitch) (every available region) | `vpc:DescribeNetworkAcls` | Supporting data for other checks |
 | Load balancers (ALB, NLB, CLB) and listeners (every available region) | `slb:DescribeLoadBalancers`, `slb:DescribeLoadBalancerAttribute`, `slb:DescribeLoadBalancerHTTPListenerAttribute`, `slb:DescribeLoadBalancerHTTPSListenerAttribute`, `alb:ListLoadBalancers`, `alb:ListListeners`, `alb:ListRules`, `nlb:ListLoadBalancers`, `nlb:ListListeners` | LNW-005, LLB-001, LLB-002, LDN-001, LMO-002, XP-018 |
 | CLB listeners' ports and access control lists (every available region) | `slb:DescribeLoadBalancerListeners` | Supporting data for other checks |
 | Load balancer rules, server groups and their servers (every available region) | `alb:ListServerGroups`, `alb:ListServerGroupServers`, `slb:DescribeVServerGroupAttribute` | Supporting data for other checks |
@@ -262,12 +285,15 @@ Keelson's policy grows when a check needs a new read. A policy made from an earl
 | Elastic Container Instance groups and their images (environment variables dropped) (every available region) | `eci:DescribeContainerGroups` | Supporting data for other checks |
 | Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | LIM-001, LIM-002, LIM-003, LIM-004 |
 | CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | LIM-001 |
+| Public DNS lookups of Alibaba Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) | None: public DNS queries, sent without the AccessKey | LDN-003, LDN-004 |
 | KMS keys and secrets (names and dates, never values) (every available region) | `kms:ListKeys`, `kms:DescribeKey`, `kms:ListSecrets`, `kms:DescribeSecret` | LKM-001, LKM-002, LKM-003 |
 | Container Service (ACK) clusters | `cs:GetClusters` | LCN-001 |
 | ActionTrail trails | `actiontrail:DescribeTrails` | LMO-001 |
 | Security Center agents | `yundun-sas:DescribeCloudCenterInstances` | LMO-003 |
+| Security Center's alerts nobody has handled | `yundun-sas:DescribeSuspEvents` | LMO-004 |
+| Cloud Firewall's internet border: which public addresses it protects and its inbound policies | `yundun-cloudfirewall:DescribeUserBuyVersion`, `yundun-cloudfirewall:DescribeControlPolicy`, `yundun-cloudfirewall:DescribeAssetList` | Supporting data for other checks |
 | CDN domains | `cdn:DescribeUserDomains` | LLB-003, LDN-001 |
-| Alibaba Cloud DNS domains and records | `alidns:DescribeDomains`, `alidns:DescribeDomainRecords` | LDN-001, LDN-002, XP-019, XP-020, XP-024, XP-033, XP-039 |
+| Alibaba Cloud DNS domains and records | `alidns:DescribeDomains`, `alidns:DescribeDomainRecords` | LDN-001, LDN-002, XP-019, XP-020, XP-024, LDN-003, LDN-004, XP-033, XP-039 |
 
 ## Google Cloud
 
@@ -290,12 +316,12 @@ gets an access token Keelson asks for with read-only scopes only, valid for an h
 | Source | IAM permissions (API) | Checks that read it |
 |---|---|---|
 | The project, its folder and organization | resourcemanager.projects.get (cloudresourcemanager.googleapis.com) | Supporting data for other checks |
-| The project's IAM policy | resourcemanager.projects.getIamPolicy (cloudresourcemanager.googleapis.com) | GCI-001, GCI-002, GCI-003, GCI-007, GCI-008, GCI-010, GCI-011, GCI-020, XP-045, XP-046, XP-047, XP-048, GCC-002, GCC-004, GCW-003, XP-049, XP-050, XP-051 |
+| The project's IAM policy | resourcemanager.projects.getIamPolicy (cloudresourcemanager.googleapis.com) | GCI-001, GCI-002, GCI-003, GCI-007, GCI-008, GCI-010, GCI-011, GCI-020, XP-045, XP-046, XP-054, XP-047, XP-048, GCC-002, GCC-004, GCW-003, XP-049, XP-050, XP-051 |
 | IAM policies of the project's folders and organization, which the project inherits (grant Keelson's role at the organization to read them) | resourcemanager.folders.get, resourcemanager.folders.getIamPolicy, resourcemanager.organizations.get, resourcemanager.organizations.getIamPolicy (cloudresourcemanager.googleapis.com) | GCI-001, GCI-007, GCI-010, GCI-011 |
 | APIs enabled in the project | serviceusage.services.list (serviceusage.googleapis.com) | GCI-016 |
-| Service accounts, their keys and who may act as them | iam.serviceAccounts.list, iam.serviceAccountKeys.list, iam.serviceAccounts.getIamPolicy (iam.googleapis.com) | GCI-002, GCI-004, GCI-005, GCI-006, GCI-008, GCI-020, XP-045, XP-046, XP-047, XP-048 |
+| Service accounts, their keys and who may act as them | iam.serviceAccounts.list, iam.serviceAccountKeys.list, iam.serviceAccounts.getIamPolicy (iam.googleapis.com) | GCI-002, GCI-004, GCI-005, GCI-006, GCI-008, GCI-020, XP-045, XP-046, XP-054, XP-047, XP-048 |
 | Custom roles and their permissions | iam.roles.list, iam.roles.get (iam.googleapis.com) | GCI-009 |
-| Workload identity pools and their providers | iam.workloadIdentityPools.list, iam.workloadIdentityPoolProviders.list (iam.googleapis.com) | GCI-019, GCI-020, XP-045, XP-046, XP-047, XP-048 |
+| Workload identity pools and their providers | iam.workloadIdentityPools.list, iam.workloadIdentityPoolProviders.list (iam.googleapis.com) | GCI-019, GCI-020, XP-045, XP-046, XP-054, XP-047, XP-048 |
 | Organization policies in effect on the project | orgpolicy.policy.get (orgpolicy.googleapis.com) | GCI-012, GCI-013, GCS-003 |
 | Essential contacts for security notices | essentialcontacts.contacts.list (essentialcontacts.googleapis.com) | GCI-014 |
 | API keys and their restrictions (never the keys) | apikeys.keys.list (apikeys.googleapis.com) | GCI-015, GCI-016, GCI-017 |
@@ -303,6 +329,7 @@ gets an access token Keelson asks for with read-only scopes only, valid for an h
 | Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) | compute.instances.list, compute.projects.get (compute.googleapis.com) | GCC-001, GCC-002, GCC-003, GCC-004, GCC-005, GCC-006, GCC-007, GCC-008, GCC-009, GCN-001, GCN-002, GCN-003, GCN-004, GCN-007, GCZ-004, XP-037 |
 | Instance templates (start-up scripts scanned for credentials, never stored) | compute.instanceTemplates.list (compute.googleapis.com) | GCC-001 |
 | VPC networks, subnetworks and firewall rules | compute.firewalls.list, compute.networks.list, compute.subnetworks.list (compute.googleapis.com) | GCN-001, GCN-002, GCN-003, GCN-004, GCN-005, GCN-006, GCN-007, XP-037 |
+| Firewall policies in force on each network where instances run: the organization's and folders' (hierarchical) and network firewall policies (without them, VPC firewall rules are judged alone) | compute.networks.getRegionEffectiveFirewalls (compute.googleapis.com) | Supporting data for other checks |
 | External and internal addresses | compute.addresses.list, compute.globalAddresses.list (compute.googleapis.com) | GCZ-004 |
 | Custom disk images and who they're shared with | compute.images.list, compute.images.getIamPolicy (compute.googleapis.com) | GCC-010 |
 | Load balancers: forwarding rules, proxies, SSL policies, backend services and Cloud Armor | compute.forwardingRules.list, compute.globalForwardingRules.list, compute.targetHttpsProxies.list, compute.targetHttpProxies.list, compute.targetSslProxies.list, compute.sslPolicies.list, compute.backendServices.list, compute.regionBackendServices.list, compute.securityPolicies.list, compute.urlMaps.list, compute.instanceGroups.list, compute.instanceGroups.get (compute.googleapis.com) | GCE-001, GCE-002, GCE-003 |
@@ -318,12 +345,14 @@ gets an access token Keelson asks for with read-only scopes only, valid for an h
 | GKE clusters and node pools | container.clusters.list (container.googleapis.com) | GCG-001, GCG-002, GCG-003, GCG-004, GCG-005, GCG-006, GCG-007, GCG-008, GCG-009, GCG-010, GCG-011 |
 | Cloud Run functions (environment variables scanned for credentials, never stored) | cloudfunctions.functions.list, cloudfunctions.functions.getIamPolicy (cloudfunctions.googleapis.com) | GCW-001, GCW-002, GCW-003, GCW-004, GCW-005 |
 | Cloud Run services (environment variables scanned for credentials, never stored) | run.services.list, run.services.getIamPolicy (run.googleapis.com) | GCW-001, GCW-002, GCW-003, GCW-005 |
-| Cloud DNS zones and records | dns.managedZones.list, dns.resourceRecordSets.list (dns.googleapis.com) | GCZ-001, GCZ-002, GCZ-003, GCZ-004, XP-040, XP-041, XP-042, XP-043, XP-044 |
+| Cloud DNS zones and records | dns.managedZones.list, dns.resourceRecordSets.list (dns.googleapis.com) | GCZ-001, GCZ-002, GCZ-003, GCZ-004, XP-040, XP-041, XP-042, XP-043, XP-044, GCZ-005, GCZ-006 |
 | Artifact Registry repositories and their Docker images | artifactregistry.locations.list, artifactregistry.repositories.list, artifactregistry.repositories.getIamPolicy, artifactregistry.dockerimages.list (artifactregistry.googleapis.com) | GCM-001, GCM-002, GCM-003, GCM-004, GCR-001 |
+| Security Command Center's active findings about the project (none where it isn't activated) | securitycenter.findings.list (securitycenter.googleapis.com) | GCT-001 |
 | Pulling images from Artifact Registry, for Trivy to scan | artifactregistry.repositories.downloadArtifacts (optional; without it images are listed, not scanned) | GCM-001, GCM-002, GCM-003, GCM-004 |
 | Connecting to Artifact Registry from where Keelson runs, to pull images | A connection to each repository's host (<location>-docker.pkg.dev). A VPC Service Controls perimeter around Artifact Registry refuses others: add Keelson's address or identity to the perimeter's access level | GCM-001, GCM-002, GCM-003, GCM-004 |
 | Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | GCM-001, GCM-002, GCM-003, GCM-004 |
 | CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | GCM-001 |
+| Public DNS lookups of Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) | None: public DNS queries, sent without the service account key | GCZ-005, GCZ-006 |
 
 ## Google Workspace
 
@@ -361,8 +390,10 @@ POST Keelson sends to GitHub; every other request is GET (`test/github.test.ts` 
 without the secret's value, and only the scheme and host of webhook URLs are kept.
 
 With **Contents**, Keelson lists each repository's files and fetches only manifest and lock files, GitHub Actions workflows and
-Dockerfiles, never source code, to keep a software bill of materials with Anchore's Syft, Grype and Grant. Those three run where
-Keelson runs, when installed, and aren't GitHub permissions: without one, its source below is listed as not readable.
+Dockerfiles, never source code, to keep a software bill of materials with Anchore's Syft, Grype and Grant, and to judge what the
+workflows let someone outside the organization do. A workflow is reduced to what those checks need as it is read, and its text is
+never kept. Syft, Grype and Grant run where Keelson runs, when installed, and aren't GitHub permissions: without one, its source
+below is listed as not readable.
 
 | Source | App permission | Checks that read it |
 |---|---|---|
@@ -387,7 +418,7 @@ Keelson runs, when installed, and aren't GitHub permissions: without one, its so
 | Whether code scanning has run | Repository permissions → Code scanning alerts: Read-only | GSC-005, GSC-008 |
 | Dependabot alerts | Repository permissions → Dependabot alerts: Read-only | GSC-004, GSC-006 |
 | Code scanning alerts | Repository permissions → Code scanning alerts: Read-only | GSC-005 |
-| Manifest and lock files, for each repository's SBOM (never the code) | Repository permissions → Contents: Read-only | GDP-001, GDP-002, GDP-003, GDP-004, GDP-005, GLI-001 |
+| Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) | Repository permissions → Contents: Read-only | GAC-006, GAC-007, GDP-001, GDP-002, GDP-003, GDP-004, GDP-005, GLI-001 |
 | Software bill of materials (Anchore Syft) | Syft: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_SYFT | GDP-001, GDP-002, GDP-003, GLI-001 |
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | GDP-001, GDP-002, GDP-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | GLI-001 |
@@ -439,8 +470,8 @@ shows branch rules, webhooks, deploy keys and collaborators only to someone who 
 host of its address and never its secret or authorization header; a push mirror keeps the host it pushes to. If the instance is only
 reachable inside your VPN, or its certificate is from your own authority, choose a network for Gitea on the Networks page
 ([Networks](networks.md)). Forgejo serves the same API. With the repository scope Keelson also lists each repository's files and
-fetches only manifest and lock files, workflows and Dockerfiles for its SBOM, never the code; Syft, Grype and Grant are tools Keelson
-runs, when installed, and aren't token scopes.
+fetches only manifest and lock files, workflows and Dockerfiles for its SBOM and its workflow checks, never the code (a workflow's
+text isn't kept either); Syft, Grype and Grant are tools Keelson runs, when installed, and aren't token scopes.
 
 | Source | Needs | Feeds |
 |---|---|---|
@@ -455,7 +486,7 @@ runs, when installed, and aren't token scopes.
 | Deploy keys | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TEH-002 |
 | Collaborators outside the organization | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TEI-004 |
 | Push mirrors | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TER-002 |
-| Manifest and lock files, for each repository's SBOM (never the code) | Token scope repository: Read, with access to all repositories | TED-001, TED-002, TED-003, TED-004, TED-005, TED-006 |
+| Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) | Token scope repository: Read, with access to all repositories | TED-001, TED-002, TED-003, TED-004, TED-005, TED-006, TEA-001, TEA-002 |
 | Software bill of materials (Anchore Syft) | Syft: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_SYFT | TED-001, TED-002, TED-003, TED-006 |
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | TED-001, TED-002, TED-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | TED-006 |

@@ -5,10 +5,12 @@
 // Both are turned into the subjects GitHub's and GitLab's tokens carry, and judged
 // with the same helpers as AWS's and Alibaba Cloud's roles (src/core/github-trust.ts,
 // src/core/gitlab-trust.ts). The XP- checks compare with the entity's GitHub
-// organizations and GitLab groups, and are skipped when it has none.
+// organizations and GitLab groups, and are skipped when it has none; XP-054 with the
+// jobs of the GitHub workflows that someone outside can start and make run their
+// code or text.
 
 import { defineChecks, list } from "./define.ts";
-import { judgeGithubTrust, pushReasons, type GithubTrustVerdict } from "../../../core/github-trust.ts";
+import { jobChain, jobList, jobSeverity, judgeGithubTrust, outsiderJobs, pushReasons, type GithubTrustVerdict } from "../../../core/github-trust.ts";
 import { judgeGitlabTrust } from "../../../core/gitlab-trust.ts";
 import { GLOBAL, type GcpBinding, type GcpIdentityProvider, type GcpInventory } from "../types.ts";
 
@@ -178,7 +180,6 @@ export default defineChecks(
       severity: "critical",
       docs: DOCS,
       requires: ["federation", "serviceAccounts", "iam"],
-      attackPath: true,
       title: "CI in any repository can act as this service account or use the project's roles",
       why: "A grant names the whole workload identity pool, or an attribute that doesn't say whose repository a job runs in, and the provider doesn't limit tokens to your organization. A workflow in anyone's repository can get a token from GitHub or GitLab and use the grant.",
       fix: "1. Add an attribute condition to the provider naming your organization or group. 2. Replace the grant to the whole pool with one to your repository: principalSet://…/attribute.repository/your-org/your-repo, or to a protected branch's subject.",
@@ -199,10 +200,19 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#example-subject-claims",
       requires: ["federation", "serviceAccounts", "iam"],
-      attackPath: true,
       title: "Anyone who can push to the repository can act in Google Cloud",
       why: "The grant trusts GitHub Actions from a repository in the entity, from any branch or pull request, or from a default branch that takes changes without review. Anyone with write access, or a stolen token or deploy key that has it, can push a workflow and act as the service account.",
       fix: "1. Grant the subject of the protected default branch (principal://…/subject/repo:org/repo:ref:refs/heads/main) or of a GitHub environment with required reviewers, not the whole repository. 2. Require a reviewed pull request on that branch in GitHub.",
+    },
+    "XP-054": {
+      spans: ["github"],
+      category: "Identity & access",
+      severity: "critical",
+      docs: "https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-google-cloud-platform",
+      requires: ["federation", "serviceAccounts", "iam"],
+      title: "A workflow anyone can start can act in Google Cloud",
+      why: "A job in one of the entity's GitHub workflows starts on an event someone without write access can cause (a pull request to pull_request_target, a comment, an issue), runs their code or puts their text in a script, and may ask GitHub for an OIDC token. This grant accepts that token, so whoever opens the pull request or writes the comment can act as the service account, or use the project's roles, without anyone reviewing the change.",
+      fix: "1. Fix the workflow, as its own finding (GAC-006 or GAC-007) says, so the job never runs an outsider's code or text. 2. Give id-token: write only to jobs that run on the default branch after review, or in a GitHub environment with required reviewers. 3. Grant only that environment's subject (principal://…/subject/repo:org/repo:environment:production).",
     },
     "XP-047": {
       spans: ["gitlab"],
@@ -220,7 +230,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.gitlab.com/ci/secrets/id_token_authentication/",
       requires: ["federation", "serviceAccounts", "iam"],
-      attackPath: true,
       title: "Anyone who can push to the GitLab project can act in Google Cloud",
       why: "The grant trusts GitLab CI from a project in the entity, from any branch, or from a default branch that takes changes without a merge request. Anyone who can push can run a pipeline that acts as the service account.",
       fix: "1. Narrow the provider's condition or the grant to the protected default branch (assertion.ref == 'main' with assertion.ref_protected == 'true'). 2. Protect that branch in GitLab so changes need an approved merge request.",
@@ -258,6 +267,17 @@ export default defineChecks(
       const admin = grant.admin ? ", and the service account has administrator access" : grant.target === "project" ? ` with ${list(grant.roles)}` : "";
       report("GCI-020", { ...where, pass: !v.open.length, detail: v.open.length ? `${how} from any repository can use it${admin}` : "" });
       if (v.open.length) continue;
+      if (grant.kind === "github" && related.githubOidcJobs) {
+        const jobs = outsiderJobs(grant.subjects, related.githubOidcJobs, (a) => a.cloud === "gcp" && grant.target === `service account ${a.id}`);
+        report("XP-054", {
+          ...where,
+          pass: !jobs.length,
+          severity: jobs.length ? jobSeverity(jobs) : undefined,
+          confidence: jobs.length ? "likely" : undefined,
+          detail: jobs.length ? `GitHub Actions jobs anyone can start can use it: ${jobList(jobs)}${admin}` : "",
+          evidence: jobs.length ? { chain: jobChain(jobs) } : null,
+        });
+      }
       const outsideId = grant.kind === "github" ? "XP-045" : "XP-047";
       const pushId = grant.kind === "github" ? "XP-046" : "XP-048";
       if (v.outside)

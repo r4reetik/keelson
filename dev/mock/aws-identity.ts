@@ -113,16 +113,136 @@ export function getRole(q: URLSearchParams): string | null {
 }
 
 /** The mock organization's accounts, for its management account only. */
-export function organizations(caller: Session): Response {
-  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/x-amz-json-1.1" } });
+/** The mock organization: the main account manages it, the member account is in its Production unit. */
+export const MOCK_AWS_ORG = "o-mock0000001";
+const ROOT = "r-mock";
+const PROD = "ou-mock-prod";
+const ORG_POLICIES: Record<string, { name: string; type: string; targets: string[]; content: unknown }> = {
+  "p-FullAWSAccess": {
+    name: "FullAWSAccess",
+    type: "SERVICE_CONTROL_POLICY",
+    targets: [ROOT, PROD, MOCK_AWS_MAIN, MOCK_AWS_MEMBER, MOCK_AWS_SUSPENDED],
+    content: { Statement: [{ Effect: "Allow", Action: "*", Resource: "*" }] },
+  },
+  // Production accounts can't change IAM policies, keys or trust, or pass roles: only the pipeline that deploys them can.
+  "p-mockdenyiam": {
+    name: "deny-iam-changes",
+    type: "SERVICE_CONTROL_POLICY",
+    targets: [PROD],
+    content: {
+      Statement: [
+        {
+          Effect: "Deny",
+          Action: [
+            "iam:Attach*",
+            "iam:Put*",
+            "iam:Create*",
+            "iam:SetDefaultPolicyVersion",
+            "iam:UpdateLoginProfile",
+            "iam:UpdateAssumeRolePolicy",
+            "iam:AddUserToGroup",
+            "iam:PassRole",
+          ],
+          Resource: "*",
+        },
+      ],
+    },
+  },
+  "p-RCPFullAWSAccess": {
+    name: "RCPFullAWSAccess",
+    type: "RESOURCE_CONTROL_POLICY",
+    targets: [ROOT],
+    content: { Statement: [{ Effect: "Allow", Principal: "*", Action: "*", Resource: "*" }] },
+  },
+  // A data perimeter: nobody outside the organization reaches its buckets, queues, keys, secrets or roles.
+  "p-mockperimeter": {
+    name: "data-perimeter",
+    type: "RESOURCE_CONTROL_POLICY",
+    targets: [ROOT],
+    content: {
+      Statement: [
+        {
+          Effect: "Deny",
+          Principal: "*",
+          Action: ["s3:*", "sqs:*", "kms:*", "secretsmanager:*", "sts:AssumeRole"],
+          Resource: "*",
+          Condition: { StringNotEqualsIfExists: { "aws:PrincipalOrgID": MOCK_AWS_ORG }, BoolIfExists: { "aws:PrincipalIsAWSService": "false" } },
+        },
+      ],
+    },
+  },
+};
+
+/**
+ * Organizations, by the action in X-Amz-Target: any account in the organization may describe it, and only the
+ * management account may list its accounts, units and policies.
+ */
+export function organizations(caller: Session, target = "", body: Record<string, unknown> = {}): Response {
+  const json = (out: unknown, status = 200) => new Response(JSON.stringify(out), { status, headers: { "content-type": "application/x-amz-json-1.1" } });
+  const action = target.split(".").pop() || "ListAccounts";
+  if (action === "DescribeOrganization")
+    return json({
+      Organization: {
+        Id: MOCK_AWS_ORG,
+        MasterAccountId: MOCK_AWS_MAIN,
+        FeatureSet: "ALL",
+        Arn: `arn:aws:organizations::${MOCK_AWS_MAIN}:organization/${MOCK_AWS_ORG}`,
+      },
+    });
   if (caller.account !== MOCK_AWS_MAIN) return json({ __type: "AccessDeniedException", Message: "You don't have permissions to access this resource." }, 400);
-  return json({
-    Accounts: [
-      { Id: MOCK_AWS_MAIN, Name: "mock-aws", State: "ACTIVE", Status: "ACTIVE" },
-      { Id: MOCK_AWS_MEMBER, Name: "mock-aws-staging", State: "ACTIVE" },
-      { Id: MOCK_AWS_SUSPENDED, Name: "mock-aws-old", State: "SUSPENDED", Status: "SUSPENDED" },
-    ],
-  });
+  const account = (Id: string, Name: string, State: string) => ({ Id, Name, State, Status: State });
+  switch (action) {
+    case "ListAccounts":
+      return json({
+        Accounts: [
+          { Id: MOCK_AWS_MAIN, Name: "mock-aws", State: "ACTIVE", Status: "ACTIVE" },
+          { Id: MOCK_AWS_MEMBER, Name: "mock-aws-staging", State: "ACTIVE" },
+          { Id: MOCK_AWS_SUSPENDED, Name: "mock-aws-old", State: "SUSPENDED", Status: "SUSPENDED" },
+        ],
+      });
+    case "ListRoots":
+      return json({
+        Roots: [
+          {
+            Id: ROOT,
+            Name: "Root",
+            PolicyTypes: [
+              { Type: "SERVICE_CONTROL_POLICY", Status: "ENABLED" },
+              { Type: "RESOURCE_CONTROL_POLICY", Status: "ENABLED" },
+            ],
+          },
+        ],
+      });
+    case "ListOrganizationalUnitsForParent":
+      return json({ OrganizationalUnits: body.ParentId === ROOT ? [{ Id: PROD, Name: "Production" }] : [] });
+    case "ListAccountsForParent":
+      return json({
+        Accounts:
+          body.ParentId === ROOT
+            ? [account(MOCK_AWS_MAIN, "mock-aws", "ACTIVE"), account(MOCK_AWS_SUSPENDED, "mock-aws-old", "SUSPENDED")]
+            : body.ParentId === PROD
+              ? [account(MOCK_AWS_MEMBER, "mock-aws-staging", "ACTIVE")]
+              : [],
+      });
+    case "ListPolicies":
+      return json({
+        Policies: Object.entries(ORG_POLICIES)
+          .filter(([, p]) => p.type === body.Filter)
+          .map(([Id, p]) => ({ Id, Name: p.name, Type: p.type, AwsManaged: p.name.includes("FullAWSAccess") })),
+      });
+    case "DescribePolicy": {
+      const p = ORG_POLICIES[String(body.PolicyId)];
+      return p
+        ? json({ Policy: { PolicySummary: { Id: body.PolicyId, Name: p.name, Type: p.type }, Content: JSON.stringify(p.content) } })
+        : json({ __type: "PolicyNotFoundException" }, 400);
+    }
+    case "ListTargetsForPolicy": {
+      const p = ORG_POLICIES[String(body.PolicyId)];
+      const type = (id: string) => (id.startsWith("r-") ? "ROOT" : id.startsWith("ou-") ? "ORGANIZATIONAL_UNIT" : "ACCOUNT");
+      return json({ Targets: (p?.targets ?? []).map((id) => ({ TargetId: id, Name: id, Type: type(id) })) });
+    }
+  }
+  return json({ __type: "InvalidInputException", Message: `Not a mocked Organizations action: ${action}` }, 400);
 }
 
 /**

@@ -59,6 +59,8 @@ export const PRODUCTS: Record<string, Product> = {
   eci: { regionParam: true, version: "2018-08-08" },
   // Security Center answers in two places: Shanghai for accounts on the China site, Singapore for the international one.
   sas: { version: "2018-12-03", ram: "yundun-sas", global: "tds.cn-shanghai.aliyuncs.com" },
+  // Cloud Firewall too: cloudfw for the China site, cloudfw.ap-southeast-1 for the international one.
+  cloudfw: { version: "2017-12-07", ram: "yundun-cloudfirewall", global: "cloudfw.aliyuncs.com" },
   cdn: { version: "2018-05-10", global: "cdn.aliyuncs.com" },
   alidns: { version: "2015-01-09", global: "alidns.aliyuncs.com" },
 };
@@ -93,9 +95,13 @@ export const isReadAction = (product: string, action: string) =>
 const THROTTLED = /^(Throttling(\..+)?|ServiceUnavailable|Busy\w*|SlowDown|TooManyRequests|RequestLimitExceeded)$/i;
 const DENIED =
   /^(Forbidden(\..+)?|NoPermission|NotAuthorized|AccessDenied|UnauthorizedOperation|InvalidAccessKeyId(\..+)?|SignatureDoesNotMatch|IncompleteSignature|InvalidSecurityToken(\..+)?)$/i;
-/** A product the account never opened, or that isn't offered in the region: nothing to read, not a missing permission. */
+/**
+ * A product the account never opened, or that isn't offered in the region: nothing to read, not a missing permission.
+ * Cloud Firewall says it wasn't bought with ErrorNotBuyUser, ErrorOwnerIdUnauthorized, ProductNotOpened, or code 202
+ * with the message "not buy user" (by its API's error codes).
+ */
 const NOT_OPENED =
-  /(NotOpen|Unopened|NotActivated|NotEnabled|NotSubscribed|ServiceNotFound|NotBuy|ServiceNotExist|UserDisable|RegionNotSupport)|^(UnsupportedRegion|InvalidRegion(Id)?(\.NotFound)?)$/i;
+  /(NotOpen|Unopened|NotActivated|NotEnabled|NotSubscribed|ServiceNotFound|NotBuy|ServiceNotExist|UserDisable|RegionNotSupport)|^(UnsupportedRegion|InvalidRegion(Id)?(\.NotFound)?|ErrorOwnerIdUnauthorized)$/i;
 /**
  * The same, said only in the message. In local regions (cn-fuzhou, cn-nanjing, cn-wuhan-lr) the ALB and NLB endpoints
  * resolve to a shared gateway that answers 403 "The specified region of  is not authorized." for a product that isn't
@@ -103,7 +109,7 @@ const NOT_OPENED =
  * specified parameter RegionId:cn-fuzhou is not valid" in a region it isn't offered in (seen on a real account, 2026-11-19).
  */
 const NOT_OFFERED =
-  /specified region (of .*)?is not (authorized|supported)|not (supported|available) in (this|the specified) region|specified parameter RegionId:\s*[a-z0-9-]+ is not valid/i;
+  /specified region (of .*)?is not (authorized|supported)|not (supported|available) in (this|the specified) region|specified parameter RegionId:\s*[a-z0-9-]+ is not valid|^not buy user\.?$/i;
 
 export class AlibabaError extends Error {
   status: number;

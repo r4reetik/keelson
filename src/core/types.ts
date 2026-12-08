@@ -7,10 +7,27 @@ import type { Category } from "./categories.ts";
 import type { SourceKey } from "./sources.ts";
 import type { Severity } from "../shared/severity.ts";
 import type { Confidence, Evidence, EvidenceStep, LinkKey, ProviderLinks } from "../shared/api.ts";
+import type { AlsoReported, DetectorId, FindingSource } from "../shared/detectors.ts";
 
 export type Api = any;
 export type { Severity, Confidence, Evidence, EvidenceStep, Category };
-export type Source = "custom" | "security_center";
+export type Source = FindingSource;
+export type { DetectorId };
+
+/**
+ * What a finding a platform's detector reported says about Keelson's own: the checks that report the same problem, and the
+ * IDs that name its resource. Where one of those checks failed on a resource so named, the detector's finding is shown on
+ * Keelson's (`Result.alsoReported`) instead of being listed twice.
+ */
+export interface Covers {
+  checks: readonly string[];
+  /** IDs the resource is named by (a bucket's name, a key's ID). "*": any resource of those checks in the account. */
+  ids: readonly string[];
+  /** What the detector calls it, as Keelson's finding shows it. */
+  what: string;
+  /** Only confirms Keelson's findings: dropped when none matches, never listed on its own. */
+  only?: boolean;
+}
 
 export interface CoverageEntry {
   key: SourceKey;
@@ -213,6 +230,10 @@ export interface Result {
   evidence: Evidence | null;
   link: string | null;
   corroborated?: string[];
+  /** Platforms' detectors that report the same problem (a Keelson finding only). */
+  alsoReported?: AlsoReported[];
+  /** A detector's finding: which of Keelson's checks it confirms (see Covers). */
+  covers?: Covers;
   fingerprint?: string;
   /**
    * "confirmed": verified by a live probe. "likely": a heuristic (name patterns,
@@ -250,9 +271,11 @@ export const NO_RELATED: Related = {
   awsOrigins: null,
   awsReleased: null,
   awsAccounts: null,
+  awsOrgPolicies: null,
   githubPages: null,
   githubOrgs: null,
   githubRepos: null,
+  githubOidcJobs: null,
   gitlabPages: null,
   gitlabGroups: null,
   gitlabProjects: null,
@@ -262,6 +285,7 @@ export const NO_RELATED: Related = {
   route53Dns: null,
   awsLoadBalancers: null,
   awsExposure: null,
+  awsApis: null,
   toAlibaba: null,
   alibabaEndpoints: null,
   alibabaAddresses: null,
@@ -274,6 +298,7 @@ export const NO_RELATED: Related = {
   alibabaExposure: null,
   unknown: [],
   awsWorkloads: null,
+  awsHostVulns: null,
   alibabaWorkloads: null,
   githubImageBuilds: null,
   gcpProjects: null,

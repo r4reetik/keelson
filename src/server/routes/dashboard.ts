@@ -10,6 +10,9 @@ import { FINGERPRINT, param, readJson } from "../validate.ts";
 import { requirePermission } from "../middleware.ts";
 import { reaches, viewOf } from "../access.ts";
 import { locate } from "../locate.ts";
+import { sightingsFor, withSightings } from "../sightings.ts";
+import { changesFor, withLastChange } from "../changes.ts";
+import { attackPaths } from "../attack-paths.ts";
 import {
   activity,
   brief,
@@ -36,7 +39,6 @@ import {
 import type {
   ActivityResponse,
   ScanRequest,
-  AttackPath,
   Finding,
   FindingBrief,
   FindingDetail,
@@ -57,13 +59,12 @@ import type {
   ValueResponse,
   ZonesResponse,
 } from "../../shared/api.ts";
+import type { AttackRating } from "../../shared/attack.ts";
 
 const NEW_SINCE_SHOWN = 15;
-const ATTACK_PATHS_SHOWN = 8;
-
-/** Correlated findings that describe a concrete way in, surfaced first on the Overview. */
-const isAttackPath = (f: Finding) =>
-  !!CHECK_BY_ID[f.checkId]?.attackPath && (f.severity === "critical" || f.severity === "high" || f.checkId.startsWith("CHG"));
+/** The worst attack paths the Overview lists first: critical and high only, so a quiet view's first screen stays quiet. */
+const ATTACK_PATHS_SHOWN = 5;
+const OVERVIEW_ATTACK: AttackRating[] = ["critical", "high"];
 
 /** Findings new since, and resolved since, each account's previous scan. */
 function sinceLastScan(repo: Repo, scans: AccountScan[], findings: Finding[]) {
@@ -179,7 +180,16 @@ export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContex
     );
     // The last point reflects current triage, like the score above it.
     if (points.length) points[points.length - 1] = { ...points[points.length - 1], score: score.overall, counts: countBySeverity(open) };
-    const paths = open.filter(isAttackPath);
+    // The Attack paths page's own list, from the same scans and triage, so the card and the page can't disagree.
+    const paths = attackPaths(repo, scope, c.get("user").entities, {
+      q: "",
+      thing: null,
+      rating: null,
+      platform: null,
+      impact: null,
+      offset: 0,
+      every: false,
+    });
     return c.json({
       scan: scanMeta(scans),
       unscanned,
@@ -201,8 +211,8 @@ export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContex
       trend: points,
       previousAt: since.previousAt,
       fixFirst: fixFirst(open),
-      attackPaths: paths.slice(0, ATTACK_PATHS_SHOWN).map((f): AttackPath => ({ ...brief(f), detail: f.detail })),
-      attackPathCount: paths.length,
+      attackPaths: paths.paths.filter((p) => OVERVIEW_ATTACK.includes(p.rating)).slice(0, ATTACK_PATHS_SHOWN),
+      attackPathCounts: paths.counts,
       newSince: since.added.slice(0, NEW_SINCE_SHOWN).map(brief),
       newSinceCount: since.added.length,
       resolvedSince: since.resolved.slice(0, NEW_SINCE_SHOWN),
@@ -223,20 +233,28 @@ export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContex
     const entities = new Map(repo.entities.list().map((e) => [e.id, e.name]));
     const accounts = new Map(scope.accounts.map((a) => [a.id, a]));
     const lastChange = (f: { events: { kind: string; at: string }[] }) => f.events.findLast((e) => e.kind === "triage")?.at ?? "";
+    const latest = latestScans(repo, scope);
+    // What Sonar saw, for findings still present: they are in their account's latest scan.
+    const seen = new Map(latest.map((s) => [s.account.id, sightingsFor(repo, s.account, s.scan)]));
+    const changed = new Map(latest.map((s) => [s.account.id, changesFor(repo, s.account, s.scan)]));
     const findings = repo.findings
       .triaged([...accounts.keys()], repo.settings.get().slaDays)
       .map((f): TriagedFinding => {
         const account = accounts.get(f.accountId)!;
+        const sightings = f.present ? seen.get(account.id)?.(f) : undefined;
+        const lastChange = f.present ? changed.get(account.id)?.(f) : undefined;
         return {
           ...f,
+          ...(lastChange ? { lastChange } : {}),
           account: displayName(account),
           entity: entities.get(account.entityId) ?? null,
           admits: admitsOf(repo, f.evidence, account.entityId),
+          ...(sightings ? { sightings } : {}),
           resolvedAt: f.present ? null : (f.events.findLast((e) => e.kind === "resolved")?.at ?? null),
         };
       })
       .sort((a, b) => (lastChange(b) || b.triage?.updatedAt || "").localeCompare(lastChange(a) || a.triage?.updatedAt || ""));
-    return c.json({ scan: scanMeta(latestScans(repo, scope)), findings } satisfies TriagedResponse);
+    return c.json({ scan: scanMeta(latest), findings } satisfies TriagedResponse);
   });
 
   r.get("/api/zones", (c) => {
@@ -343,7 +361,13 @@ export function findingRoutes(r: Routes, { repo }: AppContext) {
     const events = repo.findings.timeline(fp, account.id);
     return c.json({
       finding: current
-        ? { ...current, account: displayName(account), entity: entity?.name ?? null, admits: admitsOf(repo, current.evidence, account.entityId) }
+        ? withLastChange(
+            withSightings(
+              { ...current, account: displayName(account), entity: entity?.name ?? null, admits: admitsOf(repo, current.evidence, account.entityId) },
+              sightingsFor(repo, account),
+            ),
+            changesFor(repo, account),
+          )
         : null,
       resolvedAt: current ? null : (events.findLast((e) => e.kind === "resolved")?.at ?? null),
       accountId: account.id,

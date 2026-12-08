@@ -58,7 +58,6 @@ export default defineChecks(
       docs: "https://docs.github.com/en/code-security/secret-scanning/managing-alerts-from-secret-scanning/resolving-alerts-from-secret-scanning",
       // Not codeSecurity: a leaked secret is reported even when the repository's settings can't be read; only its passes need them.
       requires: ["secretScanning"],
-      attackPath: true,
       title: "Leaked secret found in a repository and not resolved",
       why: "GitHub found a credential in the code or its history. Anyone who can read the repository, or who cloned it before, can use it until it's revoked.",
       fix: "1. Revoke or rotate the credential where it was issued. Deleting the commit doesn't help: the value stays in clones and forks. 2. Close the alert in the repository's Security → Secret scanning as Revoked.",

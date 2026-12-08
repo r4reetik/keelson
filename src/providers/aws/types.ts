@@ -7,6 +7,11 @@ import type { AwsSourceKey } from "./sources.ts";
 import type { Prefixes } from "../../core/aws-ranges.ts";
 import type { ImageBacklog, ImageHighlights } from "../../core/images.ts";
 import type { ImagesSnapshot, WorkloadLink } from "../../shared/images.ts";
+import type { HostPackage, HostVuln } from "../../shared/hosts.ts";
+import type { NetworkAcl, RouteRule } from "../../core/network-acl.ts";
+import type { AwsOrgPolicyLink } from "../../shared/api.ts";
+import type { DanglingLookups } from "../../core/dangling-dns.ts";
+import type { DataKind } from "../../shared/attack.ts";
 
 /** The name findings use for resources that aren't in a region (IAM, S3 settings, CloudFront, Route 53). */
 export const GLOBAL = "Global";
@@ -66,6 +71,11 @@ export interface AwsRole {
   profiles: string[];
   /** When the role was last assumed; null when never, or more than 400 days ago (AWS's tracking window). */
   lastUsedAt: number | null;
+  /**
+   * Why its policies' administrator access doesn't hold: "its permission boundary app-boundary", "the organization's
+   * policy deny-iam". Absent when nothing limits it.
+   */
+  limit?: string | null;
 }
 
 export interface AwsPolicy {
@@ -82,6 +92,64 @@ export interface AwsEscalation {
   via: string;
   /** The actions, or pairs of actions, that make it possible. */
   paths: string[];
+  /** What takes some of its policies' paths away, when something does: "its permission boundary app-boundary". */
+  limit?: string | null;
+}
+
+/**
+ * An identity whose own policies would give it administrator access or a way to escalate, which a Deny in its policies,
+ * its permission boundary or the organization's service control policies take away entirely: AID-013 passes it with why.
+ */
+export interface AwsLimited {
+  kind: "user" | "group" | "role";
+  name: string;
+  /** What its policies alone would give it: "administrator access through the AdministratorAccess policy". */
+  wouldHave: string;
+  /** What takes it away: "its permission boundary app-boundary". */
+  limit: string;
+}
+
+/**
+ * What an identity's own policies and its permission boundary allow, reduced to the actions escalation and administrator
+ * access are judged by (DANGEROUS in ./policy.ts). Held in memory for one scan, so the organization's service control
+ * policies, which another account's scan reads, can be applied when checks run. Never stored.
+ */
+export interface AwsIdentityPower {
+  kind: "user" | "group" | "role";
+  name: string;
+  /** Created by AWS for one of its services: service control policies don't apply to it, and it isn't judged for escalation. */
+  serviceLinked?: boolean;
+  /** How its policies grant administrator access (a policy that allows everything, or all of IAM, or a group with one), or null. */
+  adminVia: string | null;
+  /** Each action its policies allow, with the policies that do ("the policy deploy", "the group Admins"). */
+  grants: Record<string, string[]>;
+  /** For a user: what its own policies allow, without its groups'. Its escalation paths are its own; each group is judged as a group. */
+  ownGrants?: Record<string, string[]>;
+  /** Each action a Deny in its policies takes back, with the policies that do. */
+  denies: Record<string, string[]>;
+  /** Its permission boundary, reduced: null without one, undefined when its document couldn't be read (then it isn't applied). */
+  boundary?: { name: string; allow: string[]; deny: string[] } | null;
+  /** The data its policies let it read or change, by kind: names, or "*" for every one, before any limit (dataOf in ./policy.ts). */
+  data?: Partial<Record<DataKind, string[]>>;
+}
+
+/** The AWS Organization the account belongs to, from DescribeOrganization. */
+export interface AwsOrganization {
+  id: string;
+  managementAccount: string;
+  /**
+   * What the organization's service and resource control policies take away from each account, when this account could
+   * read them (the management account, or a delegated administrator for policies). Null otherwise.
+   */
+  policies: AwsOrgPolicyLink[] | null;
+}
+
+/** What the organization's policies take away from this account, as checks apply them (./limits.ts). */
+export interface AwsOrgLimits {
+  /** Each action a service control policy takes away, with the policy that does. */
+  scp: Record<string, string>;
+  /** Each service whose resources a resource control policy keeps from anyone outside the organization, with the policy. */
+  rcp: Record<string, string>;
 }
 
 export interface PublicAccessBlock {
@@ -128,6 +196,21 @@ export interface AwsSecurityGroup {
   webFrom?: { cloudflare: boolean; other: boolean; prefixLists: string[] };
 }
 
+/** A network ACL, its rules in rule-number order, and the subnets it filters. */
+export interface AwsNetworkAcl extends NetworkAcl {
+  vpcId: string | null;
+  subnets: string[];
+}
+
+/** A route table reduced to where replies to the internet go (RouteRule), and the subnets it serves: `main` serves every other subnet of its VPC. */
+export interface AwsRouteTable {
+  id: string;
+  vpcId: string | null;
+  main: boolean;
+  subnets: string[];
+  routes: RouteRule[];
+}
+
 export interface AwsInstance {
   id: string;
   name: string | null;
@@ -145,6 +228,8 @@ export interface AwsInstance {
   hopLimit?: number | null;
   /** The EKS cluster it is a node of, from the tags EKS, Karpenter and node groups put on it. */
   cluster?: string | null;
+  /** The subnet of its primary network interface, whose network ACL and route table filter what reaches it. Absent in older scans. */
+  subnetId?: string | null;
 }
 
 /** A network interface: what a security group is really attached to, and whether it has a public address. */
@@ -158,6 +243,8 @@ export interface AwsInterface {
   owner: string | null;
   /** Its primary private address, which a load balancer's IP target names. */
   privateIp?: string | null;
+  /** Its subnet, whose network ACL and route table filter what reaches it. Absent in older scans. */
+  subnetId?: string | null;
 }
 
 export interface AwsDatabase {
@@ -176,6 +263,8 @@ export interface AwsDatabase {
   vpcId: string | null;
   securityGroups: string[];
   port: number | null;
+  /** The subnets of its subnet group: its interface is in one of them. Absent in older scans. */
+  subnets?: string[];
 }
 
 export interface AwsListener {
@@ -241,6 +330,8 @@ export interface AwsLoadBalancer {
   listeners: AwsListener[] | null;
   /** Classic load balancers: the instances registered with it. */
   instances?: string[];
+  /** The subnets its nodes are in, whose network ACLs and route tables filter what reaches its listeners. Absent in older scans. */
+  subnets?: string[];
 }
 
 export interface AwsFunction {
@@ -266,6 +357,20 @@ export interface FoundSecret {
   kind: string;
   /** Only the name looks like a secret; the value matched no known credential format. */
   likely: boolean;
+}
+
+/**
+ * Something whose configuration was scanned for credentials (a stack, a job definition, a service): every place one was
+ * found, never a value.
+ */
+export interface ScannedConfig {
+  name: string;
+  /** What its console link needs when the name isn't enough: an ARN or an ID. */
+  id?: string;
+  /** Null when it wasn't read: past the first MAX_ITEMS of the region. */
+  found: FoundSecret[] | null;
+  /** Only part of it was read (a stack without its template, an app without its branches): it can fail, never pass. */
+  partial?: boolean;
 }
 
 /** A CloudTrail trail that records this region: its own, a multi-region trail or an organization's. */
@@ -352,6 +457,8 @@ export interface AwsService {
   /** Target groups its tasks are registered in, by ARN, and classic load balancers by name. */
   targetGroups: string[];
   classicLoadBalancers: string[];
+  /** The subnets its tasks are placed in (awsvpc networking). Absent in older scans. */
+  subnets?: string[];
 }
 
 /** An ECS task definition that a service runs. */
@@ -365,6 +472,8 @@ export interface AwsTaskDefinition {
   secret: FoundSecret | null;
   /** Each container's image, as the task definition writes it. */
   containers?: { name: string; image: string }[];
+  /** The IAM role its tasks run as (its task role), by name; null without one. Absent in a scan from before it was read. */
+  taskRole?: string | null;
 }
 
 export interface AwsKubernetes {
@@ -518,6 +627,8 @@ export interface AwsSearchDomain {
   vpc: boolean;
   /** Its access policy lets anyone in without a condition. */
   openPolicy: boolean;
+  /** The addresses an Allow for "*" in its access policy admits ("0.0.0.0/0" when it lets anyone in), or null when none does. */
+  policyRanges?: string[] | null;
   /** Fine-grained access control is on: users still need to sign in. */
   fineGrained: boolean;
   encryptedAtRest: boolean;
@@ -544,6 +655,58 @@ export interface AwsLaunchTemplate {
   userDataSecret: string | null;
 }
 
+/** Where an API Gateway route sends a request. Names only: never an ARN, and an HTTP target by its host alone. */
+export interface AwsApiTarget {
+  /** "lambda" (a function), "loadBalancer" (through a VPC link), "http" (an address), "aws" (another service), "mock", or "private" (a VPC link to something else). */
+  kind: "lambda" | "loadBalancer" | "http" | "aws" | "mock" | "private";
+  /** The function's or load balancer's name, the HTTP target's host, or the AWS service; empty for a mock. */
+  id: string;
+  /** The function is another account's. */
+  elsewhere?: true;
+}
+
+export interface AwsApiRoute {
+  /** "POST /orders", "ANY /{proxy+}", "$default", "$connect". */
+  route: string;
+  /** "NONE", "AWS_IAM", "CUSTOM", "COGNITO_USER_POOLS" or "JWT". */
+  auth: string;
+  /** The caller must send an API key. */
+  apiKey: boolean;
+  target: AwsApiTarget | null;
+}
+
+export interface AwsApi {
+  id: string;
+  name: string;
+  kind: "REST" | "HTTP" | "WEBSOCKET";
+  /** Where it answers: EDGE and REGIONAL to anyone on the internet, PRIVATE only through VPC endpoints. HTTP and WebSocket APIs are REGIONAL. */
+  endpoint: "EDGE" | "REGIONAL" | "PRIVATE";
+  /** Its default endpoint (`<id>.execute-api.<region>.amazonaws.com`) answers. */
+  executeApi: boolean;
+  /**
+   * What its resource policy leaves of "anyone" (policy.ts, apiCallers): everyone, the address ranges it lets in, or
+   * fewer (a VPC endpoint, an organization, named accounts). null without a policy. The policy itself is never kept.
+   */
+  policy: { anyone: boolean; ranges: string[] | null; otherAccounts: number } | null;
+  /** null when they weren't read: past MAX_ITEMS APIs in the region, or refused on their own. */
+  routes: AwsApiRoute[] | null;
+  /** Its stages; a REST stage says whether a WAF web ACL filters it. null when unread. */
+  stages: { name: string; webAcl: boolean; clientCertificate: boolean }[] | null;
+}
+
+export interface AwsApiDomain {
+  name: string;
+  endpoint: "EDGE" | "REGIONAL" | "PRIVATE";
+  /** What DNS points the name at: the CloudFront distribution AWS runs for an edge one, the regional d-… name otherwise. Null for a private one. */
+  target: string | null;
+  /** Its TLS security policy: "TLS_1_0", "TLS_1_2" or one of the newer named ones. */
+  tls: string | null;
+  /** Callers must present a client certificate (mutual TLS). */
+  mtls: boolean;
+  /** The APIs mapped under it, by ID, with the base path ("" for the root) and stage. null when unread. */
+  mappings: { api: string; path: string; stage: string | null }[] | null;
+}
+
 export interface AwsRegion {
   name: string;
   securityGroups: AwsSecurityGroup[] | null;
@@ -559,12 +722,33 @@ export interface AwsRegion {
   functions: AwsFunction[] | null;
   /** Every network interface in the region; null when unreadable. */
   interfaces: AwsInterface[] | null;
+  /**
+   * Network ACLs and route tables, with the subnets each serves: what filters traffic to a security group's rules again
+   * (src/providers/aws/paths.ts). null when unreadable, undefined in scans from before they were read; either way
+   * reachability is judged from security groups alone, as it was.
+   */
+  networkAcls?: AwsNetworkAcl[] | null;
+  routeTables?: AwsRouteTable[] | null;
   /** Elastic IPs allocated in the region, attached or not; null when unreadable. */
   addresses: string[] | null;
   /** CloudFront domain names AWS runs for API Gateway custom domains: they aren't in the account's distributions. null when unreadable. */
   apiDomains: string[] | null;
+  /**
+   * API Gateway's custom domain names, with the name DNS points at and the APIs mapped under each (apigateway.ts). null
+   * when unreadable, undefined in scans from before they were read.
+   */
+  apiCustomDomains?: AwsApiDomain[] | null;
+  /** API Gateway's REST, HTTP and WebSocket APIs (apigateway.ts). null when unreadable, undefined in scans from before they were read. */
+  apis?: AwsApi[] | null;
   /** Whether a GuardDuty detector is on; null when it couldn't be read. */
   guardDuty: boolean | null;
+  /**
+   * GuardDuty's active findings of medium severity and above, the most severe first, at most MAX_THREATS (detectors.ts).
+   * Empty where no detector is on; null when unreadable, undefined in scans from before they were read.
+   */
+  threats?: AwsThreat[] | null;
+  /** IAM Access Analyzer's analyzers in the region and their active findings (detectors.ts). Same nulls as `threats`. */
+  accessAnalysis?: AwsAccessAnalysis | null;
   // Every field below is null when it couldn't be read, and empty where the service isn't offered.
   trails?: AwsTrail[] | null;
   /** Whether AWS Config is recording. */
@@ -585,6 +769,22 @@ export interface AwsRegion {
   /** Systems Manager documents the account owns, and whether they are shared with everyone. */
   documents?: { name: string; public: boolean }[] | null;
   buildProjects?: { name: string; public: boolean; secret: FoundSecret | null }[] | null;
+  /** CloudFormation stacks: parameters (not NoEcho ones), outputs and the template, scanned for credentials. */
+  stacks?: ScannedConfig[] | null;
+  /** Parameter Store: how many parameters there are, and the plain-text ones named like a secret (names and types, never values). */
+  parameters?: { count: number; plain: { name: string; type: string }[] } | null;
+  /** Elastic Beanstalk environments' environment properties. */
+  beanstalkEnvironments?: ScannedConfig[] | null;
+  /** AWS Batch job definitions' container environment, across their active revisions. */
+  batchJobs?: ScannedConfig[] | null;
+  /** Step Functions state machines' definitions. */
+  stateMachines?: ScannedConfig[] | null;
+  /** Glue jobs' default and non-overridable arguments. */
+  glueJobs?: ScannedConfig[] | null;
+  /** Amplify apps' and their branches' environment variables. */
+  amplifyApps?: ScannedConfig[] | null;
+  /** App Runner services' runtime environment variables and build and start commands. */
+  appRunnerServices?: ScannedConfig[] | null;
   eventBuses?: { name: string; public: boolean }[] | null;
   notebooks?: { name: string; internet: boolean }[] | null;
   searchDomains?: AwsSearchDomain[] | null;
@@ -638,6 +838,8 @@ export interface AwsHostedZone {
   name: string;
   private: boolean;
   records: AwsRecord[] | null;
+  /** NS records below the zone's apex: the subdomains it delegates, with their nameservers. Absent from scans made before they were read. */
+  delegations?: { name: string; ns: string[] }[];
 }
 
 export interface AwsInventory {
@@ -666,6 +868,14 @@ export interface AwsInventory {
    * policies; null when unread.
    */
   escalations?: AwsEscalation[] | null;
+  /** Identities whose policies would give them administrator access or a way to escalate, which their limits take away. */
+  limited?: AwsLimited[] | null;
+  /** What each identity's policies and boundary allow, for the organization's policies to be applied at check time. Never stored. */
+  iamPowers?: AwsIdentityPower[] | null;
+  /** The organization the account is in: null when it isn't in one, undefined when that couldn't be read. */
+  organization?: AwsOrganization | null;
+  /** The organization's policies as they apply to this account, set when checks run (./limits.ts); absent when unknown. */
+  orgLimits?: AwsOrgLimits | null;
   /** undefined: unreadable. null: never set. */
   s3Block: PublicAccessBlock | null | undefined;
   buckets: AwsBucket[] | null;
@@ -677,12 +887,97 @@ export interface AwsInventory {
   /** IAM server certificates (for load balancers and CloudFront before ACM). */
   serverCertificates?: { name: string; expiresAt: number | null }[] | null;
   hostedZones: AwsHostedZone[] | null;
+  /** What public DNS says about the public zones' CNAME targets and delegated subdomains (src/core/dangling-dns.ts); absent when not asked. */
+  dangling?: DanglingLookups | null;
   /** Addresses this account was seen to give up on earlier scans, with when (set by the provider from the previous scan). */
   released: { ip: string; at: string }[];
   /** AWS's published EC2 address ranges, to recognise a record that points at an AWS address. Held for the scan, never stored. */
   ec2Prefixes: Prefixes | null;
   /** The images this scan looked at and what Trivy found in each, with the workloads known in the entity (set by the provider). */
   images?: { snapshot: ImagesSnapshot; scans: Map<string, ImageHighlights>; workloads: WorkloadLink[]; later?: ImageBacklog | null };
+  /** What is known from inside the running instances (./hosts.ts): one entry per instance whose inside was read. Undefined: not read. */
+  hosts?: AwsHost[];
+}
+
+/**
+ * What is known from inside an EC2 instance: Amazon Inspector's package vulnerability findings where Inspector scans it,
+ * else Systems Manager's inventory of installed packages matched with Grype. Only conclusions are kept.
+ */
+export interface AwsHost {
+  id: string;
+  region: string;
+  /** "scanner": Amazon Inspector. "inventory": Systems Manager's inventory, matched by Keelson with Grype. */
+  via: "scanner" | "inventory";
+  /** When Inspector last scanned it, or when its inventory was captured. */
+  scannedAt: string | null;
+  /** The operating system Systems Manager or Inspector reports ("Ubuntu 22.04"). */
+  os: string | null;
+  /** The installed packages of network software (SERVICE_PACKAGES in src/shared/hosts.ts); null without an inventory. */
+  software: HostPackage[] | null;
+  /** Vulnerabilities found, the worst first. */
+  vulns: HostVuln[];
+  /** Not everything was read (a findings or inventory limit, or a list that failed part way): nothing may pass on it. */
+  truncated: boolean;
 }
 
 export type { Related } from "../../core/types.ts";
+
+/**
+ * An active GuardDuty finding, reduced to what Keelson shows: never the finding itself, which carries addresses, user
+ * agents, API calls and the access key's full ID. GuardDuty folds repeats of one activity on one resource into one
+ * finding, so a finding here is stable across scans while it is active.
+ */
+export interface AwsThreat {
+  /** GuardDuty's finding type: "Backdoor:EC2/C&CActivity.B". */
+  type: string;
+  /** GuardDuty's severity, 1 to 10. */
+  severity: number;
+  /** GuardDuty's own title, at most 200 characters, with any access key ID cut to its last four characters. */
+  title: string;
+  /** What it is about, in GuardDuty's words: "Instance", "AccessKey", "S3Bucket"… */
+  kind: string;
+  /** Its ID or name: an instance ID, a user's name, a bucket's, a cluster's, a function's. */
+  resource: string;
+  /** The last four characters of the access key it names, if any. */
+  keyHint?: string;
+  /** How many times GuardDuty saw it. */
+  count: number;
+  firstSeen: string | null;
+  lastSeen: string | null;
+}
+
+/** An analyzer the account already has. Keelson never creates one. */
+export interface AwsAnalyzer {
+  name: string;
+  /** External access (outside the account or organization) or unused access. */
+  kind: "external" | "unused";
+  /** Whose analyzer: the organization's (its zone of trust is the organization) or the account's. */
+  organization: boolean;
+  /** Whether every active finding was read: only then is its silence about a resource worth saying. */
+  complete: boolean;
+}
+
+/** An active IAM Access Analyzer finding about one of the account's own resources, reduced. */
+export interface AwsAccessFinding {
+  analyzer: string;
+  kind: "external" | "unusedRole" | "unusedKey" | "unusedPassword";
+  /** "AWS::S3::Bucket", "AWS::IAM::Role"… */
+  resourceType: string;
+  /** The resource's name or ID, from its ARN: a bucket's name, a role's, a key's ID. */
+  resource: string;
+  /** External access: whether anyone may (a principal of "*" without a condition, as the analyzer judges it). */
+  public?: boolean;
+  /** External access: the 12-digit accounts it names, at most ten. */
+  accounts?: string[];
+  /** External access: other kinds of principal it names ("an identity provider", "a service"…). */
+  others?: string[];
+  /** External access: a condition narrows it (an address, an organization…). */
+  conditioned?: boolean;
+  /** External access: the first actions it allows. */
+  actions?: string[];
+}
+
+export interface AwsAccessAnalysis {
+  analyzers: AwsAnalyzer[];
+  findings: AwsAccessFinding[];
+}

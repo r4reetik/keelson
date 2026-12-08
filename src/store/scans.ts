@@ -69,7 +69,11 @@ export class ScanRepo {
         "INSERT INTO finding_history (fingerprint, first_seen, last_seen) VALUES (?, ?, ?) ON CONFLICT(fingerprint) DO UPDATE SET last_seen = excluded.last_seen, resolved_at = NULL",
       );
       for (const f of data.findings) {
-        const evidence = { ...(f.evidence || {}), ...(f.corroborated ? { securityCenter: f.corroborated } : {}) };
+        const evidence = {
+          ...(f.evidence || {}),
+          ...(f.corroborated ? { securityCenter: f.corroborated } : {}),
+          ...(f.alsoReported?.length ? { alsoReported: f.alsoReported } : {}),
+        };
         insert.run(
           id,
           f.fingerprint!,

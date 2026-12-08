@@ -65,7 +65,7 @@ test("Google Cloud check metadata: GC… IDs no other platform uses, shared cate
   assert.equal(providerOfUrl("https://console.cloud.google.com/iam-admin/iam"), "gcp");
 });
 
-test("a firewall rule is judged by the instances it reaches, and a deny rule of higher precedence takes the port back", () => {
+test("a firewall rule is judged by the instances it reaches, and a deny rule of higher precedence lowers it", () => {
   const ssh = rule({ name: "allow-ssh", rules: [{ protocol: "tcp", ports: ["22"] }] });
   const exposed = by(run(gcpInventory({ firewalls: [ssh] })), "GCN-001")[0];
   assert.equal(exposed.severity, "critical");
@@ -76,7 +76,12 @@ test("a firewall rule is judged by the instances it reaches, and a deny rule of 
   assert.equal(nothing.severity, "low", "low when no running instance has its tag");
   const deny = rule({ name: "deny-ssh", action: "deny", priority: 900, rules: [{ protocol: "tcp", ports: ["22"] }], targetTags: [] });
   const denied = by(run(gcpInventory({ firewalls: [ssh, deny] })), "GCN-001")[0];
-  assert.equal(denied.severity, "low", "a deny from anywhere with higher precedence leaves nothing reachable");
+  assert.equal(
+    denied.severity,
+    "high",
+    "a deny of the project's own with higher precedence: one step lower, since anyone who edits the VPC's rules can undo it",
+  );
+  assert.match(denied.detail, /firewall rule deny-ssh denies it/);
   // A rule that targets a service account applies only to instances that run as it.
   const bySa = { ...ssh, targetTags: [], targetServiceAccounts: ["other@shop-prod.iam.gserviceaccount.com"] };
   assert.equal(by(run(gcpInventory({ firewalls: [bySa] })), "GCN-001")[0].severity, "low");
@@ -194,7 +199,41 @@ test("Keelson's role never includes a permission that reads data or a secret", (
     assert.ok(!perms.includes(bad), bad);
   for (const p of perms) assert.match(p, /^[a-z]+\.[a-zA-Z]+\.[a-zA-Z]+$/, p);
   assert.ok(
-    perms.every((p) => /\.(list|get|getIamPolicy|query|downloadArtifacts)$/.test(p)),
+    // getRegionEffectiveFirewalls reads the firewall policies in force on a network.
+    perms.every((p) => /\.(list|get|getIamPolicy|getRegionEffectiveFirewalls|query|downloadArtifacts)$/.test(p)),
     "every permission reads",
   );
+});
+
+test("Security Command Center: threats are listed on their own, its misconfigurations only confirm Keelson's findings", () => {
+  const threat = run(GCP_CASES["GCT-001"]()).findings.find((f) => f.checkId === "GCT-001")!;
+  assert.equal(threat.source, "security_command_center");
+  assert.equal(threat.severity, "high");
+  assert.equal(threat.title, "Persistence: IAM Anomalous Grant");
+  assert.equal(threat.resource, "shop-prod (Persistence: IAM Anomalous Grant)");
+
+  const misconfig = (category: string, resource: string) => ({
+    class: "MISCONFIGURATION" as const,
+    category,
+    severity: "HIGH" as const,
+    resource,
+    resourceType: null,
+    eventTime: null,
+  });
+  const bucket = GCP_CASES["GCS-001"]();
+  const name = bucket.buckets![0].name;
+  bucket.securityCommandCenter = [misconfig("PUBLIC_BUCKET_ACL", name), misconfig("OS_LOGIN_DISABLED", "shop-prod")];
+  const out = run(bucket);
+  assert.deepEqual(out.findings.find((f) => f.checkId === "GCS-001" && f.resource.startsWith(name))?.alsoReported, [
+    { by: "security_command_center", what: "PUBLIC_BUCKET_ACL" },
+  ]);
+  assert.deepEqual(
+    out.findings.filter((f) => f.source !== "custom"),
+    [],
+    "a misconfiguration Keelson judges passing isn't listed: Keelson reads that setting itself",
+  );
+  const osLogin = GCP_CASES["GCC-006"]();
+  osLogin.securityCommandCenter = [misconfig("OS_LOGIN_DISABLED", "123456789")];
+  assert.deepEqual(run(osLogin).findings.find((f) => f.checkId === "GCC-006")?.alsoReported, [{ by: "security_command_center", what: "OS_LOGIN_DISABLED" }]);
+  assert.deepEqual(run(GCP_CASES["GCT-001"]()).categories, run(gcpInventory()).categories, "never scored");
 });

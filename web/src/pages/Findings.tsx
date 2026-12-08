@@ -43,6 +43,7 @@ import {
   SEVERITY_WEIGHT,
   STATUS_VIEWS,
   STATUS_VIEW_LABEL,
+  SEEN_LABEL,
   type Finding,
   type FindingFilters,
   type FindingsResponse,
@@ -58,6 +59,7 @@ import { SearchBox } from "../components/search.tsx";
 import { usePaged } from "../components/paging.tsx";
 import { isSettled, effectiveStatus } from "../../../src/shared/triage.ts";
 import { groupBy } from "../../../src/shared/collections.ts";
+import { DETECTORS, sourceLabel } from "../../../src/shared/detectors.ts";
 
 const ALL = "all";
 /** Findings drawn at once under a group that is opened: fewer than a list's page, since it opens inside one. */
@@ -85,7 +87,8 @@ const SEVERITY_FILTERS: Record<string, string> = {
   medium: "Medium",
   low: "Low",
 };
-const SOURCE_LABEL: Record<string, string> = { custom: "Keelson checks", security_center: "Security Center" };
+// Keelson's checks, and every platform detector whose findings Keelson reads (src/shared/detectors.ts).
+const SOURCE_LABEL: Record<string, string> = Object.fromEntries(["custom", ...Object.keys(DETECTORS)].map((k) => [k, sourceLabel(k)]));
 const CONFIDENCE_LABEL: Record<string, string> = { confirmed: "Confirmed", likely: "Likely", config: "From configuration" };
 const SPANS_LABEL: Record<string, string> = { "1": "Compares platforms" };
 
@@ -141,7 +144,11 @@ export function FindingsPage() {
       anySpans: findings.some((x) => x.spans.length > 0),
       // Who the findings' rules let in, by the known addresses' tags and the built-in labels.
       admitted: labelsIn(findings.map((x) => x.admits)),
-      anyInsights: findings.some((x) => x.source === "security_center"),
+      anyInsights: findings.some((x) => x.source !== "custom"),
+      // Keelson's checks and the detectors that reported something here, so the menu offers only what narrows the list.
+      reporters: Object.fromEntries(Object.entries(SOURCE_LABEL).filter(([k]) => k === "custom" || findings.some((x) => x.source === k))),
+      // Findings Sonar's view of the internet speaks to: only then is "Seen from the internet" offered.
+      anySightings: findings.some((x) => x.sightings),
     }),
     [findings, mixed],
   );
@@ -217,7 +224,7 @@ export function FindingsPage() {
     );
   };
   const hiddenSelected = [...selected].filter((fp) => !shownSet.has(fp)).length;
-  const { categories, zones, accounts, anySpans, admitted, anyInsights } = facets;
+  const { categories, zones, accounts, anySpans, admitted, anyInsights, reporters, anySightings } = facets;
   const setFilter = (key: keyof FindingFilters, v: string | null) =>
     setParams({ [FILTER_PARAMS[key]]: v === ALL ? null : v, ...(key === "status" ? { new: null } : {}) });
 
@@ -228,6 +235,7 @@ export function FindingsPage() {
     filters.source && { label: `Reported by: ${SOURCE_LABEL[filters.source]}`, clear: () => setFilter("source", null) },
     filters.spans && { label: SPANS_LABEL[filters.spans], clear: () => setFilter("spans", null) },
     filters.admits && { label: `Lets in: ${filters.admits}`, clear: () => setFilter("admits", null) },
+    filters.seen && { label: `Seen from the internet: ${SEEN_LABEL[filters.seen] ?? filters.seen}`, clear: () => setFilter("seen", null) },
     filters.checkId && { label: `Check: ${filters.checkId}`, clear: () => setFilter("checkId", null) },
     filters.zone && { label: `${zoneLabel}: ${filters.zone === "account" ? "Account-wide" : filters.zone}`, clear: () => setFilter("zone", null) },
   ].filter((c): c is { label: string; clear: () => void } => !!c);
@@ -370,7 +378,7 @@ export function FindingsPage() {
                   onPick={(v) => setFilter("category", v)}
                 />
                 <FilterMenu label="Confidence" value={filters.confidence} options={CONFIDENCE_LABEL} onPick={(v) => setFilter("confidence", v)} />
-                {anyInsights && <FilterMenu label="Reported by" value={filters.source} options={SOURCE_LABEL} onPick={(v) => setFilter("source", v)} />}
+                {anyInsights && <FilterMenu label="Reported by" value={filters.source} options={reporters} onPick={(v) => setFilter("source", v)} />}
                 {anySpans && <FilterMenu label="Correlation" value={filters.spans} options={SPANS_LABEL} onPick={(v) => setFilter("spans", v)} />}
                 {(admitted.length > 0 || filters.admits) && (
                   <FilterMenu
@@ -379,6 +387,9 @@ export function FindingsPage() {
                     options={Object.fromEntries([...new Set([...admitted, ...(filters.admits ? [filters.admits] : [])])].map((l) => [l, l]))}
                     onPick={(v) => setFilter("admits", v)}
                   />
+                )}
+                {(anySightings || filters.seen) && (
+                  <FilterMenu label="Seen from the internet" value={filters.seen} options={SEEN_LABEL} onPick={(v) => setFilter("seen", v)} />
                 )}
               </DropdownMenu.Group>
               <DropdownMenu.Separator />
@@ -429,6 +440,7 @@ export function FindingsPage() {
                     confidence: null,
                     spans: null,
                     admits: null,
+                    seen: null,
                     check: null,
                   })
                 }
@@ -755,11 +767,11 @@ function groupRows(rows: Finding[], by: Exclude<GroupBy, "none">, multi: boolean
           ...counted,
           why: first.why,
           fix: first.fix,
-          title: first.title,
+          title: first.checkTitle ?? first.title,
           tag: (
             <>
               <PlatformMark provider={platforms(items)} spans={first.spans} />
-              <Tag info={first.source === "security_center"}>{first.source === "security_center" ? "Security Center" : first.checkId}</Tag>
+              <Tag info={first.source !== "custom"}>{first.source === "security_center" ? sourceLabel(first.source) : first.checkId}</Tag>
             </>
           ),
           subtitle: `${multi ? (accounts > 1 ? `${accounts} accounts · ` : `${first.account} · `) : ""}${sample}`,

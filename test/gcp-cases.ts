@@ -9,6 +9,7 @@ import type {
   GcpBucket,
   GcpCluster,
   GcpFirewallRule,
+  GcpPolicyRule,
   GcpInstance,
   GcpInventory,
   GcpLoadBalancer,
@@ -16,6 +17,7 @@ import type {
   GcpSqlInstance,
 } from "../src/providers/gcp/types.ts";
 import { imageCase } from "./helpers/images.ts";
+import { OIDC_JOB } from "./aws-cases.ts";
 
 export const NOW = Date.parse("2026-06-01T00:00:00Z");
 const days = (n: number) => NOW + n * 86_400_000;
@@ -76,6 +78,24 @@ export const rule = (extra: Partial<GcpFirewallRule> = {}): GcpFirewallRule => (
   targetTags: ["web"],
   targetServiceAccounts: [],
   logging: false,
+  ...extra,
+});
+
+/** A rule of a firewall policy: by default, SSH allowed from the whole internet. */
+export const policyRule = (extra: Partial<GcpPolicyRule> = {}): GcpPolicyRule => ({
+  priority: 1000,
+  name: null,
+  action: "allow",
+  disabled: false,
+  sources: ["0.0.0.0/0", "::/0"],
+  unresolved: [],
+  internalOnly: false,
+  rules: [{ protocol: "tcp", ports: ["22"] }],
+  targetServiceAccounts: [],
+  bySecureTags: false,
+  targetNetworks: [],
+  forLoadBalancers: false,
+  destination: false,
   ...extra,
 });
 
@@ -197,6 +217,26 @@ export function gcpInventory(extra: Partial<GcpInventory> = {}): GcpInventory {
     templates: [{ name: "web-template", secrets: [], publicIp: false, serviceAccount: sa("web"), fullApiAccess: false }],
     firewalls: [rule(), rule({ name: "allow-iap-ssh", sources: ["35.235.240.0/20"], rules: [{ protocol: "tcp", ports: ["22"] }], targetTags: [] })],
     networks: [{ name: "prod", legacy: false, subnets: [{ name: "prod-us", region: R, flowLogs: true, privateGoogleAccess: true }] }],
+    // The organization's policy keeps telnet out everywhere and hands the rest to the VPC's rules.
+    firewallPolicies: [
+      {
+        network: "prod",
+        region: R,
+        order: "after",
+        policies: [
+          {
+            id: "111",
+            name: "org-baseline",
+            kind: "hierarchy",
+            priority: null,
+            rules: [
+              policyRule({ priority: 100, action: "deny", rules: [{ protocol: "tcp", ports: ["23"] }] }),
+              policyRule({ priority: 2147483645, action: "goto_next", rules: [{ protocol: "all", ports: [] }] }),
+            ],
+          },
+        ],
+      },
+    ],
     addresses: [{ address: "203.0.113.10", name: "web-ip", region: R, type: "EXTERNAL", status: "IN_USE", users: ["web-1"] }],
     images: [{ name: "golden", public: null, sharedWith: [] }],
     loadBalancers: [lb(), lb({ name: "web-lb-http", protocol: "http", ports: ["80-80"], tls: null, hosts: [], backends: [], redirectsToHttps: true })],
@@ -317,6 +357,20 @@ export const GCP_CASES: Record<GcpCheckId, () => GcpInventory> = {
   "GCI-012": () => gcpInventory({ orgPolicies: { ...gcpInventory().orgPolicies, "iam.allowedPolicyMemberDomains": { enforced: false, allowed: null } } }),
   "GCI-013": () => gcpInventory({ orgPolicies: { ...gcpInventory().orgPolicies, "iam.disableServiceAccountKeyCreation": { enforced: false, allowed: null } } }),
   "GCI-014": () => gcpInventory({ securityContacts: 0 }),
+  // A threat Security Command Center's Event Threat Detection reports, which stands on its own.
+  "GCT-001": () =>
+    gcpInventory({
+      securityCommandCenter: [
+        {
+          class: "THREAT",
+          category: "Persistence: IAM Anomalous Grant",
+          severity: "HIGH",
+          resource: PROJECT,
+          resourceType: "google.cloud.resourcemanager.Project",
+          eventTime: "2026-05-30T00:00:00Z",
+        },
+      ],
+    }),
   "GCI-015": () => gcpInventory({ apiKeys: [{ id: "k1", name: "old", created: days(-10), apis: [], clients: false }] }),
   "GCI-016": () =>
     gcpInventory({
@@ -329,6 +383,7 @@ export const GCP_CASES: Record<GcpCheckId, () => GcpInventory> = {
   "GCI-020": () => withPool([`${POOL_SET}/*`], null),
   "XP-045": () => withPool([`${POOL_SET}/attribute.repository/other-org/app`]),
   "XP-046": () => withPool([`${POOL_SET}/attribute.repository/example-org/shop`]),
+  "XP-054": () => withPool([`${POOL_SET}/attribute.repository/example-org/shop`]),
   "XP-047": () => withGitlabPool("assertion.namespace_path == 'vendor'", `${GITLAB_POOL_SET}/*`),
   "XP-048": () => withGitlabPool("assertion.namespace_path == 'example'"),
   "GCS-001": () => gcpInventory({ buckets: [bucket({ publicRoles: [{ member: "allUsers", role: "roles/storage.objectViewer" }] })] }),
@@ -428,6 +483,17 @@ export const GCP_CASES: Record<GcpCheckId, () => GcpInventory> = {
   "GCZ-002": () => gcpInventory({ dnsZones: [{ ...gcpInventory().dnsZones![0], algorithms: ["rsasha1"] }] }),
   "GCZ-003": () => withRecord("assets", "CNAME", "old-assets.storage.googleapis.com"),
   "GCZ-004": () => gcpInventory({ ...withRecord("api.example.com", "A", "203.0.113.99"), released: [{ ip: "203.0.113.99", at: "2026-05-01T00:00:00.000Z" }] }),
+  "GCZ-005": () => ({
+    ...withRecord("blog.example.com", "CNAME", "retired-blog.ghost.io"),
+    dangling: { targets: { "retired-blog.ghost.io": 3 }, delegations: {} },
+  }),
+  "GCZ-006": () => ({
+    ...withRecord("lab.example.com", "NS", "ns1-01.azure-dns.com"),
+    dangling: {
+      targets: {},
+      delegations: { "lab.example.com": { ns: ["ns1-01.azure-dns.com"], status: "lame", detail: "Delegated nameservers answer REFUSED for lab.example.com." } },
+    },
+  }),
   "XP-040": () => withRecord("app.example.com", "CNAME", "cname.vercel-dns.com"),
   "XP-041": () => withRecord("cdn.example.com", "CNAME", "d1old.cloudfront.net"),
   "XP-042": () => withRecord("files.example.com", "CNAME", "gone-bucket.oss-cn-hangzhou.aliyuncs.com"),
@@ -468,6 +534,12 @@ export const GCP_CASE_OPTS: Partial<Record<GcpCheckId, Partial<EngineOptions>>> 
   "GCD-008": { orgDomains: ["example.com"] },
   "XP-045": { related: GITHUB_ENTITY },
   "XP-046": { related: GITHUB_ENTITY },
+  "XP-054": {
+    related: {
+      ...GITHUB_ENTITY,
+      githubOidcJobs: [{ ...OIDC_JOB, repo: "example-org/shop", subjects: ["repo:example-org/shop:ref:refs/heads/main"], assumes: [] }],
+    },
+  },
   "XP-047": { related: GITLAB_ENTITY },
   "XP-048": { related: GITLAB_ENTITY },
   "XP-040": { related: { vercelDomains: [{ host: "www.example.com", project: "web", projectId: "prj_1", protectsDeploymentUrls: true }] } },

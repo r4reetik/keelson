@@ -28,5 +28,7 @@ export function evaluateGcp(inv: GcpInventory, opts: EngineOptions): Evaluation 
     internal: internalDomains(inv, opts),
   };
   for (const m of GCP_MODULES as readonly CheckModule<string, GcpContext, GcpSourceKey>[]) ev.runWith(m, ctx, inv.unreadable);
-  return summarize(inv.accountId, ev.results, opts, GCP_CHECK_BY_ID);
+  const out = summarize(inv.accountId, ev.results, opts, GCP_CHECK_BY_ID);
+  // How many findings Security Command Center reported, when it was read.
+  return { ...out, securityCenter: { ...out.securityCenter, total: inv.securityCommandCenter?.length ?? null } };
 }

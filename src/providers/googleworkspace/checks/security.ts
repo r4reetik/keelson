@@ -17,7 +17,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://support.google.com/a/answer/9176657",
       requires: ["policies"],
-      attackPath: true,
       title: "2-Step Verification isn't enforced",
       why: "People may sign in with a password alone. Phishing, password reuse and leaked password lists then lead straight into mail, files and everything signed in with Google, including Google Cloud.",
       fix: "In the Admin console, go to Security → Authentication → 2-Step Verification, turn on Enforcement for the organization (with a short new-user enrollment period), and remove exceptions for organizational units and groups.",

@@ -8,6 +8,8 @@
 // the Cloudflare mock, the data is deliberately imperfect so every check family
 // has something to find, and dates are relative to now.
 
+import { EXISTS, mockDoh, NXDOMAIN, type MockDoh } from "./dns.ts";
+
 const DAY = 86_400_000;
 const ago = (days: number) => Date.now() - days * DAY;
 const ahead = (days: number) => Date.now() + days * DAY;
@@ -255,6 +257,31 @@ const TOKENS = {
   [MOCK_VERCEL_TOKEN_2]: [{ id: "tok4", name: "laptop", createdAt: ago(40), activeAt: ago(1), scopes: [{ type: "user" }] }],
 } as Record<string, unknown[]>;
 
+/** Vercel DNS's records for the domain whose DNS it serves, named relative to the domain as Vercel names them. */
+const dnsRecord = (id: string, name: string, type: string, value: string) => ({
+  id,
+  slug: `${name || "@"}-${type}`,
+  name,
+  type,
+  value,
+  creator: "system",
+  createdAt: ago(200),
+  ttl: 60,
+});
+const DNS_RECORDS: Record<string, ReturnType<typeof dnsRecord>[]> = {
+  "mock-web.dev": [
+    dnsRecord("rec_1", "", "ALIAS", "cname.vercel-dns.com"),
+    dnsRecord("rec_2", "www", "CNAME", "cname.vercel-dns.com"),
+    // A Ghost blog that was deleted, whose name anyone can create again (VDM-004).
+    dnsRecord("rec_3", "blog", "CNAME", "mock-old-blog.ghost.io"),
+    dnsRecord("rec_4", "", "MX", "10 mx.mock-web.dev"),
+    dnsRecord("rec_5", "", "TXT", "v=spf1 -all"),
+  ],
+};
+
+/** What public DNS says about the names Vercel DNS's records point at (dev/mock/dns.ts). */
+const DOH: MockDoh = { "cname.vercel-dns.com": EXISTS, "mock-old-blog.ghost.io": NXDOMAIN };
+
 /** What a token reaches: the team, or the personal account. */
 const reach = (token: string) => (token === MOCK_VERCEL_TOKEN ? "team" : token === MOCK_VERCEL_TOKEN_2 ? "personal" : null);
 
@@ -262,6 +289,8 @@ export function installMockVercel(o: MockOptions = {}): () => void {
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    const doh = mockDoh(url, DOH);
+    if (doh) return doh;
     if (url.hostname !== "api.vercel.com") return real(input as string, init);
     o.onRequest?.(url, init);
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -317,6 +346,11 @@ export function installMockVercel(o: MockOptions = {}): () => void {
     }
     const data = teamId ? TEAM_DATA : null;
     if (path === "/v5/domains") return json({ domains: data?.domains ?? [], pagination: { count: data?.domains.length ?? 0, next: null, prev: null } });
+    m = /^\/v5\/domains\/([^/]+)\/records$/.exec(path);
+    if (m) {
+      const records = (data && DNS_RECORDS[decodeURIComponent(m[1])]) ?? null;
+      return records ? json({ records, pagination: { count: records.length, next: null, prev: null } }) : fail(404, "Not found");
+    }
     if (path === "/v8/certs") return json({ certs: data?.certs ?? [], pagination: { count: data?.certs.length ?? 0, next: null, prev: null } });
     if (path === "/v1/drains") return json({ drains: data?.drains ?? [] });
     if (path === "/v1/webhooks") return json(data?.webhooks ?? []);

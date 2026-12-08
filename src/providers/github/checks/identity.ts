@@ -13,7 +13,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-two-factor-authentication-for-your-organization/requiring-two-factor-authentication-in-your-organization",
       requires: ["orgSettings"],
-      attackPath: true,
       title: "Organization doesn't require two-factor authentication",
       why: "Members can sign in with a password alone. A phished or reused password then gives someone your code, your Actions secrets and whatever those workflows deploy to.",
       fix: "1. Open the organization's Settings → Authentication security. 2. Tick Require two-factor authentication for everyone. Members without it are removed until they set it up, so tell them first.",

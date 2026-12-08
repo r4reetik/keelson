@@ -23,6 +23,7 @@ import {
   type KnownAddressRow,
 } from "../../shared/known-addresses.ts";
 import type { NewKnownAddress } from "../../store/repo.ts";
+import { PUBLIC_LIST_BY_ID, type PublicListId, type PublishedRangesResponse } from "../../shared/public-ranges.ts";
 
 export function addressRoutes(r: Routes, { repo }: AppContext) {
   const keep = r.with(requirePermission("addresses"));
@@ -38,6 +39,7 @@ export function addressRoutes(r: Routes, { repo }: AppContext) {
     return {
       entries: visible(c),
       builtIn: BUILT_IN_LABELS,
+      published: repo.addresses.publishedStatus(),
       editable: { everyone: keeps && !user.entities, entities: keeps ? viewOf(repo, c).entities.map((e) => e.id) : [] },
     };
   };
@@ -60,6 +62,14 @@ export function addressRoutes(r: Routes, { repo }: AppContext) {
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((t, i) => t === b[i]);
 
   r.get("/api/addresses", (c) => c.json(list(c) satisfies KnownAddressesResponse));
+
+  /** One vendor's list as Keelson last read it: public data, the same for everyone. */
+  r.get("/api/addresses/published/:id", (c) => {
+    const id = param(c, "id");
+    const l = Object.hasOwn(PUBLIC_LIST_BY_ID, id) ? PUBLIC_LIST_BY_ID[id as PublicListId] : null;
+    if (!l) throw notFound("Keelson reads no list by that name.");
+    return c.json({ id: l.id, label: l.label, ranges: repo.addresses.publishedRanges(l.id) } satisfies PublishedRangesResponse);
+  });
 
   /**
    * Adds entries, or imports a list: { entries: [{ cidr, tags, note?, entityId }], replace? }. An entry for a range the

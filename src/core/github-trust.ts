@@ -8,6 +8,7 @@
 // they are judged by their names like the others.
 
 import type { ProviderLinks } from "../shared/api.ts";
+import type { GithubOidcJob, WorkflowAssume } from "../shared/workflows.ts";
 
 /** "repo:org@123/app@456:ref:…" → "repo:org/app:ref:…"; other subjects are unchanged. */
 export const withoutIds = (sub: string) => sub.replace(/^repo:([^/@:]*)(?:@[^/:]*)?\/([^/@:]*)(?:@[^:]*)?(?=:|$)/, "repo:$1/$2");
@@ -75,4 +76,39 @@ export function pushReasons(v: GithubTrustVerdict): string[] {
     v.anyBranch?.length ? `any branch or pull request of ${shortList(v.anyBranch)}` : null,
     v.unreviewed?.length ? `the unreviewed default branch of ${shortList(v.unreviewed)}` : null,
   ].filter((r): r is string => !!r);
+}
+
+/**
+ * The jobs of the entity's workflows that someone outside its GitHub organizations can start and whose OIDC tokens a
+ * role trusts: the role's subjects allow a subject the job's tokens carry, or the job names the role and the role
+ * trusts some subject of the job's repository (GitHub's subject for pull_request_target isn't documented, and an
+ * organization can change which claims make the subject, which Keelson can't read).
+ */
+export function outsiderJobs(withIds: string[], jobs: GithubOidcJob[], names: (a: WorkflowAssume) => boolean): GithubOidcJob[] {
+  const subjects = withIds.map(withoutIds);
+  const patterns = subjects.map(glob);
+  const allows = (sub: string) => patterns.some((p) => p.test(sub));
+  const anyOf = (repo: string) =>
+    subjects.some((s) => s.startsWith(`repo:${repo}:`)) ||
+    [`ref:refs/heads/${SOME_BRANCH}`, "pull_request", `environment:${SOME_BRANCH}`].some((x) => allows(`repo:${repo}:${x}`));
+  return jobs.filter((j) => j.subjects.some(allows) || (j.assumes.some(names) && anyOf(j.repo)));
+}
+
+/** "org/app: workflow .github/workflows/x.yml, job test (pull_request_target)" for each job. */
+export const jobList = (jobs: GithubOidcJob[]) => shortList(jobs.map((j) => `${j.repo} ${j.workflow} (job ${j.job}, ${j.events.join(", ")})`));
+
+/** Critical when anyone can start one of the jobs without waiting for a maintainer; high when every one is private or gated. */
+export const jobSeverity = (jobs: GithubOidcJob[]) => (jobs.some((j) => j.public && !j.gated) ? "critical" : "high");
+
+/** Each job, step by step, for a finding's evidence. */
+export function jobChain(jobs: GithubOidcJob[]): { label: string; value: string }[] {
+  return jobs
+    .slice(0, 5)
+    .flatMap((j) => [
+      { label: "Workflow", value: `${j.repo}: ${j.workflow}, job ${j.job} (line ${j.line})` },
+      { label: "Started by", value: `${j.events.join(", ")}${j.public ? ", in a public repository" : ""}` },
+      { label: "Then", value: j.how === "code" ? "runs the pull request's code" : "puts an outsider's text into a script" },
+      { label: "Token subject", value: j.subjects.join(", ") },
+      ...(j.gated ? [{ label: "Waits for", value: "a maintainer's label, or an environment's protection rules" }] : []),
+    ]);
 }

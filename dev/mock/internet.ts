@@ -10,10 +10,11 @@
 //  - mock-legacy.example (one of the entity's own domains) has its DNS at a registrar Keelson doesn't read; the
 //    logs name shop.mock-legacy.example, at 203.0.113.90, where Shodan has seen Redis and a known vulnerability.
 //  - The AWS account's Elastic IP, the origin of the proxied origin-api.mock.example, is listed on Shodan with that
-//    hostname and PostgreSQL open.
+//    hostname and PostgreSQL open, and two vulnerabilities guessed from PostgreSQL's banner: Amazon Inspector reports
+//    one of them on the instance, and the instance's Ubuntu package isn't vulnerable to the other.
 //  - Amass (mocked: the real one never runs here) finds vpn.mock.example, which nothing else knows, at the staging address.
 
-import { MOCK_AWS_IP } from "./aws.ts";
+import { MOCK_AWS_DB_IP, MOCK_AWS_IP, MOCK_HOST_CVE } from "./aws.ts";
 import { amass } from "../../src/providers/internet/amass.ts";
 
 export const MOCK_SHODAN_KEY = "mockShodanKey0000000000000000000";
@@ -83,14 +84,29 @@ const DNS: Record<string, Record<string, [number, string][]>> = {
 /** What Shodan has seen: InternetDB's shape, and the full API's extras. */
 const HOSTS: Record<
   string,
-  { ports: number[]; hostnames: string[]; vulns: string[]; products?: Record<number, [string, string]>; cvss?: Record<string, number> }
+  {
+    ports: number[];
+    hostnames: string[];
+    vulns: string[];
+    products?: Record<number, [string, string]>;
+    cvss?: Record<string, number>;
+    /** The ports whose banner lists each vulnerability; every port when not said. */
+    vulnPorts?: Record<string, number[]>;
+    /** InternetDB's CPEs for the software it saw. */
+    cpes?: string[];
+  }
 > = {
   [MOCK_AWS_IP]: {
     ports: [443, 5432],
     hostnames: ["origin-api.mock.example", "unrelated.other-company.example"],
-    vulns: [],
+    vulns: [MOCK_HOST_CVE.both, MOCK_HOST_CVE.shodanOnly],
     products: { 5432: ["PostgreSQL", "14.2"] },
+    cvss: { [MOCK_HOST_CVE.both]: 7.5, [MOCK_HOST_CVE.shodanOnly]: 9.8 },
+    vulnPorts: { [MOCK_HOST_CVE.both]: [5432], [MOCK_HOST_CVE.shodanOnly]: [5432] },
+    cpes: ["cpe:/a:postgresql:postgresql:14.2"],
   },
+  // The public RDS database whose security group lets anyone reach 5432: Shodan confirms it from outside (ANW-002, ADB-001).
+  [MOCK_AWS_DB_IP]: { ports: [5432], hostnames: [], vulns: [], products: { 5432: ["PostgreSQL", "15.4"] } },
   "203.0.113.40": { ports: [22, 443], hostnames: ["staging.mock.example"], vulns: [], products: { 22: ["OpenSSH", "8.9p1"] } },
   "203.0.113.90": {
     ports: [80, 6379],
@@ -136,7 +152,9 @@ export function installMockInternet(o: MockOptions = {}): () => void {
     if (url.hostname === "internetdb.shodan.io") {
       const ip = decodeURIComponent(url.pathname.slice(1));
       const h = HOSTS[ip];
-      return h ? json({ ip, ports: h.ports, hostnames: h.hostnames, cpes: [], tags: [], vulns: h.vulns }) : json({ detail: "No information available" }, 404);
+      return h
+        ? json({ ip, ports: h.ports, hostnames: h.hostnames, cpes: h.cpes ?? [], tags: [], vulns: h.vulns })
+        : json({ detail: "No information available" }, 404);
     }
 
     // Shodan's API: every request carries the key.
@@ -163,7 +181,9 @@ export function installMockInternet(o: MockOptions = {}): () => void {
           version: h.products?.[port]?.[1],
           // Banners are dropped by Keelson; this one proves it.
           data: "MOCK-BANNER-CONTENT",
-          vulns: Object.fromEntries(h.vulns.map((id) => [id, { cvss: h.cvss?.[id] ?? null, verified: false }])),
+          vulns: Object.fromEntries(
+            h.vulns.filter((id) => !h.vulnPorts?.[id] || h.vulnPorts[id].includes(port)).map((id) => [id, { cvss: h.cvss?.[id] ?? null, verified: false }]),
+          ),
         })),
       });
     }

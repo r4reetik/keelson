@@ -9,10 +9,16 @@ import type { Role } from "./roles.ts";
 import type { ImageBuildLink, ImagesSnapshot, WorkloadLink } from "./images.ts";
 import type { ScannerToolKey } from "./tools.ts";
 import type { AdmitsView } from "./known-addresses.ts";
+import type { SightingsView } from "./sightings.ts";
+import type { ChangesView, LastChange } from "./changes.ts";
+import type { AttackChain, AttackRating, IdentityReach } from "./attack.ts";
 import type { SignInOptions, UserIdentity } from "./sso.ts";
+import type { GithubOidcJob } from "./workflows.ts";
+import type { HostVulnLink } from "./hosts.ts";
+import type { AlsoReported, FindingSource, NotReported } from "./detectors.ts";
 
 export type Confidence = "confirmed" | "likely";
-export type FindingSource = "custom" | "security_center";
+export type { FindingSource } from "./detectors.ts";
 
 /** One step of a finding's evidence, shown as a numbered list. */
 export interface EvidenceStep {
@@ -25,6 +31,10 @@ export interface Evidence {
   chain?: EvidenceStep[];
   /** Security Center insight classes that report the same problem. */
   securityCenter?: string[];
+  /** Other platforms' detectors that report the same problem (src/shared/detectors.ts). */
+  alsoReported?: AlsoReported[];
+  /** Detectors that are on where the problem is and don't report it: said, never a reason to pass. */
+  notReported?: NotReported[];
   /**
    * The address ranges the rule or allowlist the finding is about lets in (0.0.0.0/0 included), as the platform names
    * them. Labelled with the known addresses when the finding is read (`Finding.admits`), never when it is stored.
@@ -50,6 +60,8 @@ export interface Finding {
   zone: string | null;
   resource: string;
   title: string;
+  /** A platform detector's finding has its own title: this is its check's, which names the group it is listed in. */
+  checkTitle?: string;
   detail: string;
   /** Where to fix it in the provider's dashboard. */
   link: string | null;
@@ -72,6 +84,18 @@ export interface Finding {
   due: string | null;
   /** Whose addresses the rule it is about lets in, from `evidence.admits` and the known addresses its entity sees; null when it names none. */
   admits: AdmitsView | null;
+  /**
+   * What Sonar's latest scan of the entity saw answering on the addresses a finding about a rule that lets someone in is
+   * about, joined when the finding is read (src/server/sightings.ts). Absent when Sonar doesn't watch the entity, or the
+   * finding names no address Keelson can tie to it.
+   */
+  sightings?: SightingsView;
+  /**
+   * Who last changed the resource the finding is about, from the platform's activity log (AWS CloudTrail's event
+   * history), looked up by the account's scan and joined when the finding is read (src/server/changes.ts). Absent when
+   * the scan has no answer for it.
+   */
+  lastChange?: LastChange;
 }
 
 /** A finding in a short list (Overview, notifications). */
@@ -406,10 +430,6 @@ export interface TriageCounts {
   reopened: number;
 }
 
-export interface AttackPath extends FindingBrief {
-  detail: string;
-}
-
 /** Before the first scan finishes, only `scan: null` and the accounts waiting for one. */
 export type Overview = { scan: null; unscanned: Unscanned[] } | OverviewData;
 
@@ -428,8 +448,10 @@ export interface OverviewData {
   previousAt: string | null;
   /** Open critical and high findings grouped by check, most urgent first. */
   fixFirst: FindingGroup[];
-  attackPaths: AttackPath[];
-  attackPathCount: number;
+  /** The worst attack paths in view (src/shared/attack.ts), critical and high only, worst first. */
+  attackPaths: AttackChain[];
+  /** Every attack path in view, by rating. */
+  attackPathCounts: Record<AttackRating, number>;
   newSince: FindingBrief[];
   newSinceCount: number;
   resolvedSince: FindingBrief[];
@@ -792,6 +814,8 @@ export interface ScanSnapshot {
   surface?: SurfaceView;
   /** AWS and Alibaba Cloud: the public addresses the account held at its last complete scan, and the ones seen to leave it since. */
   addressHistory?: AddressHistory;
+  /** AWS: who last changed the resources of the scan's failing findings, from CloudTrail's event history (src/providers/aws/changes.ts). */
+  changes?: ChangesView;
   /** Domains the account owns, when no other part of the snapshot lists them (AWS's public hosted zones, Alibaba Cloud DNS's domains). */
   ownedDomains?: string[];
   /** AWS, Alibaba Cloud and GitHub: the container images the scan looked at, with what Trivy found in each. */
@@ -808,6 +832,18 @@ export interface ScanSnapshot {
  * the entity's other accounts. A list is absent when its scan couldn't read all of
  * it, so an incomplete list is never mistaken for "nothing there".
  */
+/**
+ * What an AWS Organization's policies take away from one member account, reduced as the checks need it: the actions that
+ * let an identity escalate or hold administrator access which a service control policy denies (or doesn't allow at some
+ * level), and the services whose resources a resource control policy keeps from anyone outside the organization. Never a
+ * policy document, a condition or a resource.
+ */
+export interface AwsOrgPolicyLink {
+  account: string;
+  scp: { action: string; by: string }[];
+  rcp: { service: string; by: string }[];
+}
+
 export interface ProviderLinks {
   /** Cloudflare DNS records whose target is Vercel. */
   toVercel?: { host: string; zone: string; type: string; target: string; proxied: boolean }[];
@@ -831,12 +867,24 @@ export interface ProviderLinks {
   awsReleased?: { ip: string; at: string }[];
   /** The AWS account's own ID, so its siblings can tell a role trusted inside the entity from one trusted outside it. */
   awsAccounts?: string[];
+  /**
+   * What an AWS Organization's service and resource control policies take away from each member account, published by
+   * the scan that could read them (the management account, or a delegated administrator for policies). Every other AWS
+   * account publishes an empty list, so the merged list is complete once each has been scanned. An account missing from
+   * it is unknown, never unrestricted or restricted.
+   */
+  awsOrgPolicies?: AwsOrgPolicyLink[];
   /** Custom domains of a GitHub organization's Pages sites, with the repository that serves each. */
   githubPages?: { host: string; repo: string }[];
   /** The GitHub organization's login, lowercase, so AWS roles can tell a repository inside the entity from one outside it. */
   githubOrgs?: string[];
   /** Every repository of a GitHub organization ("org/name", lowercase), its default branch, and whether a change there needs a reviewed pull request. */
   githubRepos?: { repo: string; defaultBranch: string; reviewed: boolean }[];
+  /**
+   * Jobs in a GitHub organization's workflows that someone outside it can start, that run their code or text, and that
+   * can get an OIDC token, with the subjects those tokens carry: for cloud roles that trust GitHub.
+   */
+  githubOidcJobs?: GithubOidcJob[];
   /** Custom domains of a GitLab group's Pages sites, with the project that serves each. */
   gitlabPages?: { host: string; repo: string }[];
   /** The GitLab group's full path, lowercase, with the host of the instance it is on, so cloud roles can tell a project inside the entity from one outside it. */
@@ -855,6 +903,8 @@ export interface ProviderLinks {
   awsLoadBalancers?: AwsLoadBalancerLink[];
   /** Every public address an AWS account holds, with what owns it and what its security groups let anyone reach. */
   awsExposure?: AwsExposureLink[];
+  /** An AWS account's API Gateway APIs: the names each answers at and what its routes send requests to, so the map can follow them. */
+  awsApis?: AwsApiLink[];
   /** Cloudflare DNS records whose target is an Alibaba Cloud endpoint (an OSS bucket, a load balancer, a CDN domain). */
   toAlibaba?: { host: string; zone: string; target: string; kind: AlibabaEndpointKind; name: string; proxied: boolean }[];
   /** Endpoints an Alibaba Cloud account has: OSS buckets, ALB and NLB DNS names, CDN domains. */
@@ -880,6 +930,12 @@ export interface ProviderLinks {
   alibabaExposure?: AwsExposureLink[];
   /** An AWS account's workloads that run container images (ECS services), each with its images and how the internet reaches it. */
   awsWorkloads?: WorkloadLink[];
+  /**
+   * What an AWS account knows from inside its EC2 instances that have a public address: the vulnerabilities Amazon Inspector
+   * reports, or that Grype finds in Systems Manager's package inventory, and the network software installed. Only instances
+   * whose inside was read are listed: one that isn't listed is unknown, never clean.
+   */
+  awsHostVulns?: HostVulnLink[];
   /** An Alibaba Cloud account's workloads that run container images (ECI container groups, Function Compute functions, SAE applications). */
   alibabaWorkloads?: WorkloadLink[];
   /** The images a GitHub organization's workflows build and push, by repository. */
@@ -948,9 +1004,31 @@ export interface AwsLoadBalancerLink {
   ranges?: string[];
 }
 
+/**
+ * An API Gateway API as the map follows it: from the custom domains and the default endpoint it answers at, through its
+ * routes, to the functions, load balancers and hosts they send requests to. Names only, never an ARN or a policy.
+ */
+export interface AwsApiLink {
+  id: string;
+  name: string;
+  /** "REST API", "HTTP API" or "WebSocket API": the kind of its resource row. */
+  kind: string;
+  /** The AWS account's alias, or its ID without one. */
+  account: string;
+  region: string;
+  /** Its default endpoint's host while that endpoint answers anyone; null when it is off, or the API is private. */
+  endpoint: string | null;
+  /** The custom domains that map it, with the base path ("" for the root). */
+  domains: { name: string; path: string }[];
+  /** Where its routes send requests, at most 50: a Lambda function or load balancer by name, or an HTTP target by its host. */
+  targets: { kind: "lambda" | "loadBalancer" | "http"; id: string; routes: { route: string; open: boolean }[] }[];
+}
+
 export interface AwsListenerLink {
   port: number | null;
   protocol: string;
+  /** The network ACLs and routes of every subnet the load balancer is in let nobody on the internet reach this listener. Absent: they do, or it isn't known. */
+  blocked?: true;
   /** Its routes in the order the load balancer tries them, the default last; null when they couldn't be read. */
   routes: AwsRouteLink[] | null;
 }
@@ -1061,9 +1139,11 @@ export const LINK_KEYS = [
   "awsOrigins",
   "awsReleased",
   "awsAccounts",
+  "awsOrgPolicies",
   "githubPages",
   "githubOrgs",
   "githubRepos",
+  "githubOidcJobs",
   "gitlabPages",
   "gitlabGroups",
   "gitlabProjects",
@@ -1073,6 +1153,7 @@ export const LINK_KEYS = [
   "route53Dns",
   "awsLoadBalancers",
   "awsExposure",
+  "awsApis",
   "toAlibaba",
   "alibabaEndpoints",
   "alibabaAddresses",
@@ -1084,6 +1165,7 @@ export const LINK_KEYS = [
   "alibabaLoadBalancers",
   "alibabaExposure",
   "awsWorkloads",
+  "awsHostVulns",
   "alibabaWorkloads",
   "githubImageBuilds",
   "gcpProjects",
@@ -1113,9 +1195,11 @@ export const LINK_PROVIDER: Record<LinkKey, ProviderId> = {
   awsOrigins: "aws",
   awsReleased: "aws",
   awsAccounts: "aws",
+  awsOrgPolicies: "aws",
   githubPages: "github",
   githubOrgs: "github",
   githubRepos: "github",
+  githubOidcJobs: "github",
   gitlabPages: "gitlab",
   gitlabGroups: "gitlab",
   gitlabProjects: "gitlab",
@@ -1125,6 +1209,7 @@ export const LINK_PROVIDER: Record<LinkKey, ProviderId> = {
   route53Dns: "aws",
   awsLoadBalancers: "aws",
   awsExposure: "aws",
+  awsApis: "aws",
   toAlibaba: "cloudflare",
   alibabaEndpoints: "alibaba",
   alibabaAddresses: "alibaba",
@@ -1136,6 +1221,7 @@ export const LINK_PROVIDER: Record<LinkKey, ProviderId> = {
   alibabaLoadBalancers: "alibaba",
   alibabaExposure: "alibaba",
   awsWorkloads: "aws",
+  awsHostVulns: "aws",
   alibabaWorkloads: "alibaba",
   githubImageBuilds: "github",
   gcpProjects: "gcp",
@@ -1204,6 +1290,10 @@ export interface ResourceRow {
   ranges?: string[];
   /** Whose addresses those ranges are, by the known addresses of the row's entity; joined on read, never stored. */
   admits?: AdmitsView | null;
+  /** What the identity it runs as can do (src/shared/attack.ts): an instance's, a task's or a function's role. */
+  identity?: IdentityReach;
+  /** The IDs of the rows that guard it (an instance's or a service's security groups): a finding about one is about it too. */
+  guardedBy?: string[];
   /**
    * Set when the platform's findings name this row by its `id` and nothing else (`namedById`): its name, where it
    * has another, is one anything else in the same place can share. Absent: a finding may name it by its name too.
@@ -1418,8 +1508,20 @@ export interface SurfaceAddressRow {
   hosts: string[];
   /** Whether a proxied hostname uses it as its origin. */
   origin: boolean;
-  /** What Shodan has seen: null when it couldn't be asked, `seen: false` when it knows nothing. */
-  shodan: { seen: boolean; ports: number[]; products: string[]; vulns: number; lastSeen: string | null } | null;
+  /**
+   * What Shodan has seen: null when it couldn't be asked, `seen: false` when it knows nothing. `services` (each port
+   * with what answered, when Shodan named it) and `via` (which Shodan answered) are absent in scans made before
+   * findings were shown with what Sonar saw.
+   */
+  shodan: {
+    seen: boolean;
+    ports: number[];
+    products: string[];
+    vulns: number;
+    lastSeen: string | null;
+    services?: { port: number; transport: string | null; product: string | null }[];
+    via?: "api" | "internetdb";
+  } | null;
   /** What has the address in AWS ("instance web-1 (i-…)"), when an AWS account in the entity holds it. */
   resource?: string | null;
   /** What its security groups let anyone reach ("tcp 443", "all traffic"); null when unknown or not held in AWS. */

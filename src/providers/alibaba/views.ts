@@ -11,6 +11,7 @@ import type { Result } from "../../core/types.ts";
 import { admitsOn, dash, isServer, opens, opensWeb, usedBy } from "./checks/define.ts";
 import { originRanges, rangesField } from "../../core/admits.ts";
 import { publicThrough, serviceBucket } from "./checks/storage.ts";
+import { closedTo, firewallReach, groupThrough, groupsThrough, type Placement } from "./paths.ts";
 import { GLOBAL, type AlibabaInventory, type AlibabaLoadBalancer, type AlibabaRegion, type AlibabaSecurityGroup } from "./types.ts";
 
 export { addressHistory } from "../../core/addresses.ts";
@@ -117,18 +118,25 @@ export function resourceView(inv: AlibabaInventory, failures: Result[]): Resourc
 
   for (const r of inv.regions) {
     const zone = r.name;
+    const groupsOf = (ids: string[]) => (r.securityGroups ?? []).filter((g) => ids.includes(g.id));
+    // Groups as something at this placement sees them: its vSwitch's network ACL and Cloud Firewall narrow what the rules let in.
+    const seen = (at: Placement, ids: string[]) => groupsThrough(inv, r, at, groupsOf(ids));
     for (const i of r.instances ?? []) {
       const nics = (r.interfaces ?? []).filter((n) => n.owner === i.id);
       const address = i.publicIp ?? nics.find((n) => n.publicIp)?.publicIp ?? null;
+      const closed = address ? closedTo(inv, r, { vSwitchId: i.vSwitchId ?? nics.find((n) => n.publicIp === address)?.vSwitchId, publicIp: address }) : null;
       add({
         kind: "ECS instance",
         group: "Compute",
         id: i.id,
         name: i.name ?? i.id,
         region: zone,
-        exposure: address ? `Public address ${address}` : null,
-        // Who its security groups let in, on any port, for known addresses.
-        ...rangesField(admitsOn(r.securityGroups?.filter((g) => [...i.securityGroups, ...nics.flatMap((n) => n.securityGroups)].includes(g.id)) ?? [], "any")),
+        exposure: address ? `Public address ${address}${closed ? `, but ${closed}` : ""}` : null,
+        // Who its security groups let in, on any port, through its network ACL and Cloud Firewall, for known addresses.
+        ...rangesField([
+          ...admitsOn(seen({ vSwitchId: i.vSwitchId, publicIp: i.publicIp }, i.securityGroups), "any"),
+          ...nics.flatMap((n) => admitsOn(seen(n, n.securityGroups), "any")),
+        ]),
         facts: [
           i.running ? "" : "Stopped",
           i.os ? (i.os === "linux" ? (i.keyPair ? "Linux, key pair" : "Linux, password") : "Windows") : "",
@@ -154,7 +162,8 @@ export function resourceView(inv: AlibabaInventory, failures: Result[]): Resourc
     }
     for (const g of r.securityGroups ?? []) {
       const attached = usedBy(r, g.id).filter(isServer);
-      const reachable = attached.filter((n) => n.publicIp).length;
+      // A public address its network ACL or Cloud Firewall keeps the internet out of isn't a way in.
+      const reachable = attached.filter((n) => n.publicIp && groupThrough(inv, r, n, g).group.open.length).length;
       const open = g.open.map((x) => (x.protocol === "all" ? "all traffic" : `${x.protocol} ${x.from === x.to ? x.from : `${x.from}-${x.to}`}`));
       add({
         kind: "Security group",
@@ -305,11 +314,11 @@ export function ownOrigins(inv: AlibabaInventory): AwsOrigin[] | null {
   for (const r of inv.regions) {
     const groupsOf = (ids: string[]) => r.securityGroups!.filter((g) => ids.includes(g.id));
     for (const lb of r.loadBalancers!) {
-      const access = lb.securityGroups.length ? webAccess(groupsOf(lb.securityGroups)) : null;
+      const access = lb.securityGroups.length ? webAccess(groupsThrough(inv, r, { publicIp: lb.address }, groupsOf(lb.securityGroups))) : null;
       if (access && lb.dnsName) out.push({ kind: "elb", name: lb.dnsName.toLowerCase(), region: r.name, resource: `load balancer ${lb.name}`, ...access });
     }
     for (const i of r.interfaces!) {
-      const access = i.publicIp ? webAccess(groupsOf(i.securityGroups)) : null;
+      const access = i.publicIp ? webAccess(groupsThrough(inv, r, i, groupsOf(i.securityGroups))) : null;
       if (access) out.push({ kind: "ip", name: i.publicIp!, region: r.name, resource: resourceOf(r, i.kind, i.owner, i.id), ...access });
     }
   }
@@ -328,8 +337,9 @@ export function loadBalancerLinks(inv: AlibabaInventory): AwsLoadBalancerLink[] 
   const account = inv.accountName ?? inv.accountId;
   return inv.regions.flatMap((r) => {
     const groupsOf = (ids: string[]) => (r.securityGroups ?? []).filter((g) => ids.includes(g.id));
-    const openOn = (ids: string[], port: number | null): boolean | null =>
-      !r.securityGroups || port == null ? null : groupsOf(ids).some((g) => opens(g, port));
+    // A target's groups as its placement sees them: whether anyone can reach it without the load balancer.
+    const openOn = (at: Placement, ids: string[], port: number | null): boolean | null =>
+      !r.securityGroups || port == null ? null : groupsThrough(inv, r, at, groupsOf(ids)).some((g) => opens(g, port));
     const server = (s: { id: string; ip: string | null; port: number | null; type: string }, group: string): AwsTargetLink => {
       const inst = r.instances?.find((i) => i.id === s.id);
       if (inst)
@@ -341,7 +351,7 @@ export function loadBalancerLinks(inv: AlibabaInventory): AwsLoadBalancerLink[] 
           port: s.port,
           health: null,
           publicIp: inst.publicIp,
-          openOnPort: openOn(inst.securityGroups, s.port),
+          openOnPort: openOn({ vSwitchId: inst.vSwitchId, publicIp: inst.publicIp }, inst.securityGroups, s.port),
         };
       const eni = r.interfaces?.find((i) => i.id === s.id || (s.ip && i.privateIp === s.ip));
       return {
@@ -352,7 +362,7 @@ export function loadBalancerLinks(inv: AlibabaInventory): AwsLoadBalancerLink[] 
         port: s.port,
         health: null,
         publicIp: eni?.publicIp ?? null,
-        openOnPort: eni ? openOn(eni.securityGroups, s.port) : null,
+        openOnPort: eni ? openOn(eni, eni.securityGroups, s.port) : null,
       };
     };
     const targetsOf = (lb: AlibabaLoadBalancer, groups: string[], port: number | null): AwsTargetLink[] | null => {
@@ -366,8 +376,10 @@ export function loadBalancerLinks(inv: AlibabaInventory): AwsLoadBalancerLink[] 
       }
       return out;
     };
-    return r.loadBalancers!.map(
-      (lb): AwsLoadBalancerLink => ({
+    return r.loadBalancers!.map((lb): AwsLoadBalancerLink => {
+      // Cloud Firewall, when it protects the load balancer's address, applies before its own security groups.
+      const lbGroups = groupsThrough(inv, r, { publicIp: lb.address }, groupsOf(lb.securityGroups));
+      return {
         provider: "alibaba",
         name: lb.name,
         dnsName: (lb.dnsName ?? lb.address ?? lb.id).toLowerCase(),
@@ -375,12 +387,13 @@ export function loadBalancerLinks(inv: AlibabaInventory): AwsLoadBalancerLink[] 
         region: r.name,
         type: AWS_TYPE[lb.type],
         internetFacing: lb.internetFacing,
-        web: lb.securityGroups.length && r.securityGroups ? (webAccess(groupsOf(lb.securityGroups))?.web ?? null) : null,
-        ...rangesField(r.securityGroups ? admitsOn(groupsOf(lb.securityGroups), "any") : []),
+        web: lb.securityGroups.length && r.securityGroups ? (webAccess(lbGroups)?.web ?? null) : null,
+        ...rangesField(r.securityGroups ? admitsOn(lbGroups, "any") : []),
         waf: null,
         listeners: (lb.listeners ?? []).map((l) => ({
           port: l.port,
           protocol: l.protocol,
+          ...(lb.internetFacing && firewallReach(inv, lb.address, l.protocol, l.port).reaches === false ? { blocked: true as const } : {}),
           routes: l.rules
             ? l.rules.map((rule) => ({
                 rule: rule.priority,
@@ -394,8 +407,8 @@ export function loadBalancerLinks(inv: AlibabaInventory): AwsLoadBalancerLink[] 
               }))
             : null,
         })),
-      }),
-    );
+      };
+    });
   });
 }
 
@@ -406,12 +419,12 @@ export function exposureLinks(inv: AlibabaInventory): AwsExposureLink[] | null {
   return inv.regions.flatMap((r) =>
     r.interfaces!.flatMap((i): AwsExposureLink[] => {
       if (!i.publicIp) return [];
+      // Its groups as its placement sees them: a rule its network ACL or Cloud Firewall keeps the internet from isn't a way in.
+      const groups = groupsThrough(inv, r, i, r.securityGroups?.filter((g) => i.securityGroups.includes(g.id)) ?? []);
       const open = r.securityGroups
-        ? r.securityGroups
-            .filter((g) => i.securityGroups.includes(g.id))
-            .flatMap((g) =>
-              g.open.map((rule) => ({ protocol: rule.protocol === "all" ? "-1" : rule.protocol, from: rule.from, to: rule.to, groups: [g.name || g.id] })),
-            )
+        ? groups.flatMap((g) =>
+            g.open.map((rule) => ({ protocol: rule.protocol === "all" ? "-1" : rule.protocol, from: rule.from, to: rule.to, groups: [g.name || g.id] })),
+          )
         : null;
       // The same rule in two groups is one way in.
       const merged = open?.reduce<NonNullable<AwsExposureLink["open"]>>((acc, o) => {
@@ -421,7 +434,7 @@ export function exposureLinks(inv: AlibabaInventory): AwsExposureLink[] | null {
         return acc;
       }, []);
       // Who else its groups let in, on any port, for known addresses.
-      const ranges = rangesField(admitsOn(r.securityGroups?.filter((g) => i.securityGroups.includes(g.id)) ?? [], "any"));
+      const ranges = rangesField(admitsOn(groups, "any"));
       return [{ ip: i.publicIp, account, region: r.name, resource: resourceOf(r, i.kind, i.owner, i.id), open: merged ?? null, ...ranges }];
     }),
   );

@@ -17,7 +17,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages",
       requires: ["dnsRecords"],
-      attackPath: true,
       title: "DNS record points at GitHub Pages, but no Pages site in the entity uses it",
       why: "The record sends visitors to GitHub Pages, yet none of the entity's GitHub organizations has a Pages site with this hostname. Anyone can create a Pages site in their own account with this hostname as its custom domain and serve content under it, unless the domain is verified for your organization.",
       fix: "1. If the site moved or was retired, delete the DNS record in Cloudflare. 2. If it should be live, set the hostname as the custom domain in the repository's Settings → Pages. 3. Verify the domain under the organization's Settings → Pages, so nobody else can use it. 4. If the site is in a GitHub organization that isn't in Keelson, add it to this entity.",

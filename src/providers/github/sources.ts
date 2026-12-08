@@ -67,7 +67,7 @@ const DEFS = {
     probe: (c) => c.raw(`/orgs/${c.org}/code-scanning/alerts?per_page=1`),
   },
   manifests: {
-    label: "Manifest and lock files, for each repository's SBOM (never the code)",
+    label: "Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code)",
     permission: "Repository permissions → Contents: Read-only",
   },
   syft: {

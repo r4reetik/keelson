@@ -15,7 +15,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address",
       requires: ["route53"],
-      attackPath: true,
       title: "Route 53 record points at a Google Cloud resource or address the entity doesn't have",
       why: "The record names a Cloud Storage bucket that none of the entity's Google Cloud projects has, or an address Keelson saw leave them. Google hands released addresses to other customers, and a deleted bucket with a plain name can be created again by anyone, so someone else may answer for your hostname.",
       fix: "1. If the site moved or was retired, delete the record in Route 53. 2. If it should be live, recreate the resource or point the record at the current one. 3. If it belongs to a Google Cloud project that isn't in Keelson, add the project to this entity.",

@@ -6,12 +6,28 @@
 // A label only names; it never changes a finding's severity.
 
 import { memo, useMemo, useRef, useState } from "react";
-import { Button, Dialog, DropdownMenu, Empty, Input, InputArea, LayerCard, Pagination, Select, Table, TagInput, useKumoToastManager } from "@cloudflare/kumo";
+import {
+  Button,
+  Dialog,
+  DropdownMenu,
+  Empty,
+  Input,
+  InputArea,
+  LayerCard,
+  Link,
+  Pagination,
+  Select,
+  Table,
+  TagInput,
+  useKumoToastManager,
+} from "@cloudflare/kumo";
 import { AddressBookIcon, DotsThreeIcon, PencilSimpleIcon, PlusIcon, TrashIcon, UploadSimpleIcon } from "@phosphor-icons/react";
 import {
   ago,
   api,
   EVERY_ENTITY,
+  num,
+  PUBLIC_LIST_GROUPS,
   haystack,
   holds,
   holdsWords,
@@ -30,12 +46,15 @@ import {
   type KnownAddressesResponse,
   type KnownAddressInput,
   type KnownAddressRow,
+  type PublicListGroup,
+  type PublicListStatus,
+  type PublishedRangesResponse,
 } from "../lib.ts";
 import { SearchBox } from "../components/search.tsx";
 import { useShell } from "../shell.tsx";
 import { DialogHeader, FormGrid, ListCard, Page, PageState } from "../components/ui.tsx";
 import { CopyMenu, DownloadCsvButton, downloadCsv, SelectionBar, SelectPage, SelectRow, useSelection } from "../components/selection.tsx";
-import { MoreNames } from "../components/full-list.tsx";
+import { MoreLink, MoreNames, namesList } from "../components/full-list.tsx";
 import { LabelBadge } from "../components/admits.tsx";
 
 const TITLE = "Known addresses";
@@ -291,6 +310,8 @@ export function AddressesPage() {
           </Table.Body>
         </Table>
       </ListCard>
+
+      <VendorLists lists={data.published} />
 
       {modal?.kind === "add" && (
         <AddDialog
@@ -750,5 +771,90 @@ function RemoveDialog({ entries, onClose, onConfirm }: { entries: KnownAddressRo
         </div>
       </Dialog>
     </Dialog.Root>
+  );
+}
+
+/**
+ * The address ranges vendors publish about themselves, which Keelson reads from each vendor's own file and labels
+ * with like Cloudflare's: what each is, where it is read from, how many ranges it holds (opening them all, from the
+ * server), and when it was last read or what went wrong.
+ */
+function VendorLists({ lists }: { lists: PublicListStatus[] }) {
+  const groups = (Object.keys(PUBLIC_LIST_GROUPS) as PublicListGroup[])
+    .map((g) => ({ group: g, lists: lists.filter((l) => l.group === g) }))
+    .filter((g) => g.lists.length);
+  return (
+    <ListCard
+      title="Published by vendors"
+      footer={
+        <span className="text-pretty">
+          Read daily from each vendor's own file and checked before use: a file that is broken, too short, or names private or very wide ranges is set aside,
+          and its last good copy stays. A vendor's name says whose the addresses are, not that a rule is safe: most of these ranges are shared by all its
+          customers.
+        </span>
+      }
+    >
+      <Table layout="auto">
+        <Table.Header variant="compact">
+          <Table.Row>
+            <Table.Head>Label</Table.Head>
+            <Table.Head>What it names</Table.Head>
+            <Table.Head>Ranges</Table.Head>
+            <Table.Head>Read</Table.Head>
+          </Table.Row>
+        </Table.Header>
+        <Table.Body>
+          {groups.map((g) => [
+            <Table.Row key={g.group}>
+              <Table.Cell colSpan={4} className="bg-kumo-tint text-xs font-medium uppercase tracking-wide text-kumo-subtle">
+                {PUBLIC_LIST_GROUPS[g.group]}
+              </Table.Cell>
+            </Table.Row>,
+            ...g.lists.map((l) => (
+              <Table.Row key={l.id}>
+                <Table.Cell>
+                  <LabelBadge label={l.label} />
+                </Table.Cell>
+                <Table.Cell className="max-w-xl text-kumo-default">
+                  <div>{l.description}</div>
+                  <div className="text-sm text-kumo-subtle">
+                    From {l.hosts.join(", ")} ·{" "}
+                    <Link href={l.docs} target="_blank" rel="noreferrer">
+                      What it is
+                    </Link>
+                  </div>
+                </Table.Cell>
+                <Table.Cell className="whitespace-nowrap">
+                  {l.count ? (
+                    <MoreLink
+                      list={() => ({
+                        ...namesList(`${l.label} ranges`, ["range", "ranges"], []),
+                        rows: () => api<PublishedRangesResponse>(`/api/addresses/published/${encodeURIComponent(l.id)}`).then((r) => r.ranges),
+                        file: `keelson-${l.id}-ranges`,
+                      })}
+                    >
+                      {num(l.count)} {l.count === 1 ? "range" : "ranges"}
+                    </MoreLink>
+                  ) : (
+                    <span className="text-kumo-subtle">Not read yet</span>
+                  )}
+                </Table.Cell>
+                <Table.Cell className="min-w-40 text-sm">
+                  {l.error ? (
+                    <span className="text-kumo-danger" title={l.error}>
+                      {l.count ? "Last read failed; using the copy before" : "Couldn't read it"}: {l.error}
+                    </span>
+                  ) : l.updatedAt ? (
+                    <span className="text-kumo-subtle">{ago(l.updatedAt)}</span>
+                  ) : (
+                    <span className="text-kumo-subtle">Not yet</span>
+                  )}
+                </Table.Cell>
+              </Table.Row>
+            )),
+          ])}
+        </Table.Body>
+      </Table>
+    </ListCard>
   );
 }

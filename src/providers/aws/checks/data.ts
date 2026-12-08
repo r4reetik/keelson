@@ -1,8 +1,10 @@
 // RDS databases: reachable from the internet, stored unencrypted, or without
 // automated backups. A public database whose security group also lets the
-// internet reach its port is the worst case, and is reported as such.
+// internet reach its port is the worst case, and is reported as such, unless the
+// network ACL or routes of its subnets keep the internet out.
 
 import { admitsOn, defineChecks, opens } from "./define.ts";
+import { groupsThrough, whyThrough } from "../paths.ts";
 import { withAdmits } from "../../../core/admits.ts";
 
 export default defineChecks(
@@ -12,7 +14,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html#USER_VPC.Hiding",
       requires: ["databases", "securityGroups"],
-      attackPath: true,
       title: "Database is publicly accessible",
       why: "The database has a public address. Only its security group and its password keep the internet out, and one loosened rule exposes it.",
       fix: "1. In RDS → the database → Modify → Connectivity → Additional configuration, choose Not publicly accessible. 2. Reach it from inside the VPC, through a VPN, or with Session Manager port forwarding.",
@@ -40,8 +41,12 @@ export default defineChecks(
     for (const r of inv.regions) {
       for (const db of r.databases ?? []) {
         const base = { zone: r.name, resource: db.id, link: d.database(r.name, db.id) };
-        const groups = (r.securityGroups ?? []).filter((g) => db.securityGroups.includes(g.id));
+        const own = (r.securityGroups ?? []).filter((g) => db.securityGroups.includes(g.id));
+        // The groups as the database's subnets see them: their network ACLs and routes may keep the internet out.
+        const groups = groupsThrough(r, db.subnets, own);
         const open = db.port != null ? groups.filter((g) => opens(g, db.port!)) : [];
+        const ruled = db.port != null ? own.filter((g) => opens(g, db.port!)) : [];
+        const kept = ruled.length && !open.length ? whyThrough(r, db.subnets, ruled, db.port!).why : [];
         report("ADB-001", {
           ...base,
           pass: !db.public,
@@ -50,7 +55,9 @@ export default defineChecks(
           detail: db.public
             ? open.length
               ? `Public address, and ${open.map((g) => g.name).join(", ")} allows port ${db.port} from the internet`
-              : "Has a public address. Its security groups keep the internet out today, so one loosened rule exposes it"
+              : ruled.length
+                ? `Has a public address, and ${ruled.map((g) => g.name).join(", ")} allows port ${db.port} from the internet, but its subnets keep the internet out: ${kept.join("; ") || "nothing gets through"}`
+                : "Has a public address. Its security groups keep the internet out today, so one loosened rule exposes it"
             : "",
           // Who the groups let in on the port, open or not: a public database reachable only from a known partner says so.
           evidence: withAdmits(

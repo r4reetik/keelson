@@ -42,7 +42,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://cloud.google.com/iam/docs/best-practices-service-accounts#restrict-admin-privileges",
       requires: ["instances", "iam"],
-      attackPath: true,
       title: "Internet-facing instance runs as a service account that can take over the project",
       why: "The instance has a public address and its service account holds Owner, Editor or a role that grants roles, with access to every API. A bug in anything listening on it hands an attacker the account's token from the metadata server, and with it the project.",
       fix: "1. Give the instance a service account with only the roles its software needs. 2. Remove its public address and put it behind a load balancer, or reach it through Identity-Aware Proxy.",

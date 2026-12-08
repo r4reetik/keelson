@@ -25,6 +25,8 @@ import { parseSubs } from "../src/providers/internet/amass.ts";
 import { CATEGORIES } from "../src/core/categories.ts";
 import { INTERNET_CASES, INTERNET_OPTS, address, domain, host, internetInventory, loadBalancer, route, target } from "./internet-cases.ts";
 import { opts } from "./fixtures/inventory.ts";
+import type { HostVulnLink } from "../src/shared/hosts.ts";
+import type { ShodanService, ShodanVuln } from "../src/providers/internet/types.ts";
 
 const judge = (inv: ReturnType<typeof internetInventory>) => evaluateInternet(inv, opts(INTERNET_OPTS));
 
@@ -342,4 +344,87 @@ test("a network load balancer in front of an application one: the hostname reach
   const failed = ev.findings.filter((f) => !f.pass).map((f) => `${f.checkId} ${f.severity}`);
   assert.ok(failed.includes("XP-013 critical"), `the application load balancer's target is judged: ${failed.join(", ")}`);
   assert.ok(!failed.some((f) => f.startsWith("XP-015")), "the rule's hostname does reach it, through the network load balancer");
+});
+
+test("what the cloud knows from inside a server confirms Shodan's vulnerabilities, sets aside the ones its packages are fixed for, and changes nothing it can't speak to", () => {
+  const IP = "203.0.113.10";
+  const SSH: ShodanService = { port: 22, transport: "tcp", product: "OpenSSH", version: "8.9p1" };
+  const WEB: ShodanService = { port: 443, transport: "tcp", product: "nginx", version: "1.18.0" };
+  const api = (vulns: ShodanVuln[], services = [SSH, WEB]) =>
+    address({ shodan: { seen: true, ports: services.map((x) => x.port), services, vulns, hostnames: [], lastSeen: null, via: "api" } });
+  const fromInside = (extra: Partial<HostVulnLink> = {}): HostVulnLink => ({
+    ip: IP,
+    provider: "aws",
+    account: "example",
+    region: "eu-west-1",
+    resource: "i-0example000000001",
+    via: "scanner",
+    source: "Amazon Inspector",
+    scannedAt: "2026-05-31T00:00:00.000Z",
+    os: "Ubuntu 22.04",
+    software: [{ name: "openssh-server", version: "1:8.9p1-3ubuntu0.6" }],
+    vulns: [],
+    ids: [],
+    truncated: false,
+    ...extra,
+  });
+  const nsv = (a: ReturnType<typeof address>, inside: HostVulnLink[]) =>
+    judge(internetInventory({ addresses: [a], inside })).results.find((r) => r.checkId === "NSV-003")!;
+  const step = (r: ReturnType<typeof nsv>, label: string) => r.evidence?.chain?.find((x) => x.label === label)?.value;
+  const old = { id: "CVE-2023-38408", cvss: 9.8, ports: [22] };
+  const web = { id: "CVE-2026-1111", cvss: 7.5, ports: [443] };
+
+  // Reported from inside too: confirmed, with the package it is in.
+  const reported = {
+    id: web.id,
+    aliases: ["USN-0000-1"],
+    pkg: "nginx-core",
+    version: "1.18.0-6ubuntu14.4",
+    fixedIn: "1.18.0-6ubuntu14.5",
+    severity: "high" as const,
+    kev: false,
+  };
+  const confirmed = nsv(api([web]), [fromInside({ vulns: [reported], ids: [web.id, "USN-0000-1"] })]);
+  assert.deepEqual([confirmed.pass, confirmed.confidence, confirmed.severity], [false, "confirmed", "medium"]);
+  assert.match(step(confirmed, "Confirmed") ?? "", /CVE-2026-1111 \(nginx-core 1\.18\.0-6ubuntu14\.4, fixed in 1\.18\.0-6ubuntu14\.5\)/);
+  // A vulnerability past the published ones is still known by its ID.
+  assert.equal(nsv(api([web]), [fromInside({ ids: [web.id] })]).confidence, "confirmed");
+
+  // OpenSSH is installed and Inspector, which reads Ubuntu's own fixes, doesn't report the CVE: set aside. The score of
+  // what was set aside no longer makes the finding high.
+  const mixed = nsv(api([old, web]), [fromInside({ vulns: [reported], ids: [web.id] })]);
+  assert.deepEqual([mixed.pass, mixed.confidence, mixed.severity], [false, "confirmed", "medium"]);
+  assert.equal(mixed.detail, "CVE-2026-1111; 1 set aside from inside the server");
+  assert.match(step(mixed, "Set aside") ?? "", /^CVE-2023-38408: the server has openssh-server 1:8\.9p1-3ubuntu0\.6, and Amazon Inspector/);
+
+  // Every one set aside: a pass, from what was read, with the reason kept.
+  const cleared = nsv(api([old]), [fromInside()]);
+  assert.equal(cleared.pass, true);
+  assert.match(cleared.detail ?? "", /^Every vulnerability Shodan listed is set aside: Amazon Inspector on i-0example000000001/);
+  assert.ok(step(cleared, "Set aside"));
+
+  // Nothing the inside view can't speak to changes: the same as without it.
+  const alone = nsv(api([old]), []);
+  assert.deepEqual([alone.pass, alone.confidence, alone.severity], [false, "likely", "high"]);
+  const same = (a: ReturnType<typeof address>, inside: HostVulnLink[], why: string) => {
+    const r = nsv(a, inside);
+    assert.deepEqual([r.pass, r.confidence, r.severity, r.detail], [false, "likely", "high", "CVE-2023-38408"], why);
+    return r;
+  };
+  same(api([old]), [fromInside({ ip: "203.0.113.99" })], "another address's inside view");
+  assert.match(step(same(api([old]), [fromInside({ truncated: true })], "read in part"), "Not known from inside") ?? "", /read only in part/);
+  assert.match(step(same(api([old]), [fromInside({ software: null })], "no package list"), "Not known from inside") ?? "", /lists no packages/);
+  same(api([{ ...old, ports: [22] }], [{ ...SSH, product: "Dropbear sshd" }]), [fromInside()], "software Keelson can't tie to a package");
+  same(api([{ ...old, ports: [22] }], [{ ...SSH, product: null }]), [fromInside()], "a banner without a product");
+  same(api([{ ...old, ports: [443] }]), [fromInside()], "nginx isn't in the server's packages");
+  same(api([{ ...old, ports: undefined }]), [fromInside()], "a vulnerability on no banner is about every service, and nginx isn't installed");
+
+  // InternetDB names software by CPE for the whole address: every product must be installed for a vulnerability to be set aside.
+  const idb = (products: string[]) =>
+    address({
+      shodan: { seen: true, ports: [22], services: [], products, vulns: [{ id: old.id, cvss: null }], hostnames: [], lastSeen: null, via: "internetdb" },
+    });
+  assert.equal(nsv(idb(["openbsd:openssh"]), [fromInside()]).pass, true);
+  assert.equal(nsv(idb(["openbsd:openssh", "f5:nginx"]), [fromInside()]).confidence, "likely");
+  assert.equal(nsv(idb([]), [fromInside()]).confidence, "likely", "InternetDB named no software");
 });

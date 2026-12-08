@@ -4,12 +4,11 @@
 import { defineChecks } from "./define.ts";
 import { isHostRecord } from "../dns-util.ts";
 import { TUNNEL_CNAME } from "../cf-constants.ts";
+import { TAKEOVER_PRONE } from "../dangling-dns.ts";
 import { groupBy } from "../../shared/collections.ts";
 import { DAY_MS } from "../../shared/time.ts";
 import type { Tunnel } from "../cf-types.ts";
 
-const TAKEOVER_PRONE =
-  /(amazonaws\.com|cloudfront\.net|elasticbeanstalk\.com|azurewebsites\.net|azureedge\.net|cloudapp\.(net|azure\.com)|trafficmanager\.net|blob\.core\.windows\.net|herokuapp\.com|herokudns\.com|github\.io|vercel|netlify|aliyuncs\.com|storage\.googleapis\.com|appspot\.com|firebaseapp\.com|web\.app|pages\.dev|workers\.dev|fly\.dev|railway\.app|onrender\.com|myshopify\.com|wpengine\.com|ghost\.io|zendesk\.com|readme\.io|webflow\.io|surge\.sh|bitbucket\.io)\.?$/i;
 const PRIVATE_V4 = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/;
 const PRIVATE_V6 = /^(fc|fd|fe80|::1$)/i;
 const _MAIL_FROM_LABEL = /^(send|rsend|bounce|bounces|mail-from|mailfrom|em\d+|mta)\./i;
@@ -93,7 +92,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://developers.cloudflare.com/load-balancing/understand-basics/proxy-modes/",
       requires: ["loadBalancers", "lbPools"],
-      attackPath: true,
       title: "DNS-only load balancer publishes its origin addresses",
       why: "A load balancer that isn't proxied answers DNS queries with the origins' real IP addresses, so anyone can bypass Cloudflare and attack them directly.",
       fix: "Turn on Proxied for the load balancer under Traffic → Load Balancing, unless it serves non-HTTP traffic that needs DNS-only mode.",

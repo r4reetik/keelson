@@ -12,6 +12,8 @@
 import { gunzipSync } from "node:zlib";
 import { AwsError, type AwsClient, type Json } from "./client.ts";
 import { AWS_SOURCES, AWS_SOURCE_KEYS, HOME_REGION, type AwsSourceKey } from "./sources.ts";
+import { readApis, readCustomDomains } from "./apigateway.ts";
+import { readStored } from "./stored.ts";
 import { at, bool, find, items, text, time, type XmlNode } from "../../core/xml.ts";
 import type {
   AwsAdmin,
@@ -20,11 +22,15 @@ import type {
   AwsDistribution,
   AwsEscalation,
   AwsFunction,
+  AwsIdentityPower,
+  AwsLimited,
   AwsHostedZone,
   AwsInstance,
   AwsInterface,
   AwsInventory,
   AwsLoadBalancer,
+  AwsNetworkAcl,
+  AwsRouteTable,
   AwsRule,
   AwsTargetGroup,
   AwsPolicy,
@@ -39,10 +45,31 @@ import type {
 import type { ProgressEvent } from "../../core/types.ts";
 import { fetchEc2Prefixes } from "../../core/aws-ranges.ts";
 import { inCloudflare, isInternal } from "../../core/cloudflare-ranges.ts";
+import { readAccessAnalysis, readThreats } from "./detectors.ts";
 import { secretInVariables, secretKindIn } from "../../core/secret-patterns.ts";
-import { allowsAnyone, deniesPlainHttp, escalationPaths, list, otherAccounts, type Statement } from "./policy.ts";
+import {
+  allowsAnyone,
+  conditionReach,
+  DANGEROUS,
+  dataOf,
+  deniesPlainHttp,
+  LIMITED,
+  list,
+  otherAccounts,
+  reduce,
+  reduceLimit,
+  type Reduced,
+  type Statement,
+} from "./policy.ts";
+import { judgeAll } from "./limits.ts";
+import { readOrganization } from "./organization.ts";
+import type { AccountCache } from "../../store/cache.ts";
 import { readServices } from "./services.ts";
+import { protocolName, type AclRule, type RouteRule } from "../../core/network-acl.ts";
 import { noteKubernetes } from "./kubernetes.ts";
+import { lookupDangling, type DanglingLookups } from "../../core/dangling-dns.ts";
+import { route53Zones } from "./checks/dangling.ts";
+import type { DataKind } from "../../shared/attack.ts";
 
 const REGION_CONCURRENCY = 4;
 const ITEM_CONCURRENCY = 6;
@@ -54,10 +81,8 @@ const MAX_ZONES = 200;
 const MAX_FUNCTION_URLS = 150;
 /** Start-up scripts cost a request per instance, so they're scanned only up to this many running instances in a region. */
 const MAX_USER_DATA = 400;
-/** AWS policies that amount to full control: IAMFullAccess can grant itself everything else. */
-const ADMIN_POLICY = /:policy\/(AdministratorAccess|IAMFullAccess)$/;
 
-export async function collectAws(client: AwsClient, onProgress: (p: ProgressEvent) => void = () => {}): Promise<AwsInventory> {
+export async function collectAws(client: AwsClient, onProgress: (p: ProgressEvent) => void = () => {}, cache?: AccountCache): Promise<AwsInventory> {
   onProgress({ phase: "Reading the account" });
   const identity = await client.query("sts", HOME_REGION, "GetCallerIdentity");
   client.note("identity", true);
@@ -73,17 +98,18 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
     .catch(() => null);
 
   onProgress({ phase: "Reading IAM" });
-  const [root, passwordPolicy, users, details, serverCertificates] = await Promise.all([
+  const [root, passwordPolicy, users, details, serverCertificates, organization] = await Promise.all([
     client.read("iamSummary", () => client.query("iam", HOME_REGION, "GetAccountSummary")).then((d) => (d ? toRoot(d) : null)),
     client.readOptional("passwordPolicy", () => client.query("iam", HOME_REGION, "GetAccountPasswordPolicy")).then((d) => (d ? toPasswordPolicy(d) : d)),
     readUsers(client),
-    client.read("iamDetails", () => readDetails(client)),
+    client.read("iamDetails", () => readDetails(client, cache)),
     client.read("serverCertificates", async () =>
       (await queryAll(client, "iam", HOME_REGION, "ListServerCertificates", "ServerCertificateMetadataList", IAM_PAGE)).map((c) => ({
         name: text(c, "ServerCertificateName") ?? "",
         expiresAt: time(c, "Expiration"),
       })),
     ),
+    client.readOptional("organization", () => readOrganization(client, accountId, cache)),
   ]);
 
   onProgress({ phase: "Reading S3" });
@@ -119,6 +145,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
     client.read("route53", () => readZones(client)),
     client.read("ipRanges", fetchEc2Prefixes),
   ]);
+  const dangling = hostedZones ? await lookupRoute53(client, hostedZones) : null;
 
   return {
     accountId,
@@ -134,6 +161,9 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
     roles: details?.roles ?? null,
     policies: details?.policies ?? null,
     escalations: details?.escalations ?? null,
+    limited: details?.limited ?? null,
+    iamPowers: details?.powers,
+    organization,
     serverCertificates,
     s3Block,
     buckets,
@@ -141,6 +171,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
     skippedRegions: skippedRegions.sort(),
     distributions,
     hostedZones,
+    dangling,
     released: [],
     ec2Prefixes,
   };
@@ -281,7 +312,8 @@ export function trustOf(st: Statement[]): AwsTrust[] {
   const out: AwsTrust[] = [];
   for (const s of st) {
     if (s.Effect !== "Allow") continue;
-    const conditional = !!s.Condition && Object.keys(s.Condition as object).length > 0;
+    // A condition that only says something about the request (aws:SecureTransport) narrows nobody.
+    const conditional = conditionReach(s.Condition).narrows;
     if (s.Principal === "*") out.push({ principal: "*", kind: "anyone", conditional });
     else if (s.Principal && typeof s.Principal === "object") {
       for (const p of list(s.Principal.AWS))
@@ -301,7 +333,84 @@ export function trustOf(st: Statement[]): AwsTrust[] {
   return out;
 }
 
-async function readDetails(client: AwsClient): Promise<{ admins: AwsAdmin[]; roles: AwsRole[]; policies: AwsPolicy[]; escalations: AwsEscalation[] }> {
+/** What one policy amounts to, as identity policies (`r`, and the data it reaches, `d`) and as a limit on them (a permission boundary). */
+interface PolicyPower {
+  name: string;
+  /** An AWS managed policy, so its wording can say so. */
+  aws: boolean;
+  r: Reduced;
+  /** Absent in what an earlier version kept in the cache: such an entry is read again. */
+  d?: Partial<Record<DataKind, string[]>>;
+  limit: { allow: string[]; deny: string[] };
+}
+
+/** The data several policies reach together, by kind: every one when any of them reaches every one. */
+function dataUnion(parts: Partial<Record<DataKind, string[]>>[]): Partial<Record<DataKind, string[]>> {
+  const out: Partial<Record<DataKind, string[]>> = {};
+  for (const part of parts)
+    for (const [kind, names] of Object.entries(part) as [DataKind, string[]][]) {
+      const all = [...(out[kind] ?? []), ...names];
+      out[kind] = all.includes("*") ? ["*"] : [...new Set(all)].sort();
+    }
+  return out;
+}
+
+const powerOfPolicy = (name: string, aws: boolean, st: Statement[]): PolicyPower => ({ name, aws, r: reduce(st), d: dataOf(st), limit: reduceLimit(st) });
+
+/** AWS managed policies Keelson knows amount to full control, for when their documents couldn't be read. */
+const FALLBACK: Record<string, PolicyPower["r"]> = {
+  AdministratorAccess: { full: true, allow: DANGEROUS, deny: [] },
+  IAMFullAccess: { full: true, allow: DANGEROUS.filter((a) => a.startsWith("iam:")), deny: [] },
+};
+
+const policyName = (arn: string) => arn.split("/").pop() ?? arn;
+
+/**
+ * The documents of the AWS managed policies identities have attached or use as a boundary, reduced. A version of an AWS
+ * managed policy never changes, so each is read once and kept in the account's cache by ARN and version; AWS makes a new
+ * version when it changes one. A failure is a coverage gap of its own, and the policies it left out are judged as before:
+ * AdministratorAccess and IAMFullAccess by name, the others as granting nothing.
+ */
+async function readAwsManaged(client: AwsClient, arns: Set<string>, cache: AccountCache | undefined): Promise<Map<string, PolicyPower>> {
+  const out = new Map<string, PolicyPower>();
+  if (!arns.size) return out;
+  await client.read("iamManagedPolicies", async () => {
+    const versions = new Map<string, string>();
+    for (const p of await queryAll(client, "iam", HOME_REGION, "ListPolicies", "Policies", IAM_PAGE, { Scope: "AWS", OnlyAttached: "true", MaxItems: "1000" }))
+      if (arns.has(text(p, "Arn") ?? "")) versions.set(text(p, "Arn")!, text(p, "DefaultVersionId") ?? "");
+    // A policy used only as a permission boundary isn't counted as attached.
+    for (const arn of arns)
+      if (!versions.has(arn)) {
+        const p = await client.optional(() => client.query("iam", HOME_REGION, "GetPolicy", { PolicyArn: arn }));
+        const v = p ? text(find(p, "Policy"), "DefaultVersionId") : null;
+        if (v) versions.set(arn, v);
+      }
+    await pool([...versions], ITEM_CONCURRENCY, async ([arn, version]) => {
+      const key = `awsmanaged:${arn}@${version}`;
+      let power = cache?.get<PolicyPower>(key) ?? null;
+      // A policy kept before its data was reduced, or before limits covered data, is read again once.
+      if (!power?.d) {
+        const doc = await client.query("iam", HOME_REGION, "GetPolicyVersion", { PolicyArn: arn, VersionId: version });
+        power = powerOfPolicy(policyName(arn), true, statements(text(find(doc, "PolicyVersion"), "Document")));
+        cache?.put(key, power);
+      }
+      out.set(arn, power);
+    });
+  });
+  return out;
+}
+
+async function readDetails(
+  client: AwsClient,
+  cache?: AccountCache,
+): Promise<{
+  admins: AwsAdmin[];
+  roles: AwsRole[];
+  policies: AwsPolicy[];
+  escalations: AwsEscalation[];
+  limited: AwsLimited[];
+  powers: AwsIdentityPower[];
+}> {
   const docs = await pages(
     (t) =>
       client.query("iam", HOME_REGION, "GetAccountAuthorizationDetails", {
@@ -316,65 +425,97 @@ async function readDetails(client: AwsClient): Promise<{ admins: AwsAdmin[]; rol
   );
   const all = (name: string) => docs.flatMap((d) => items(find(d, name)));
 
-  const adminArns = new Set<string>();
-  /** Customer managed policies' statements by ARN, for escalation paths. Held only for this function. */
-  const managed = new Map<string, { name: string; st: Statement[] }>();
+  /** Customer managed policies, reduced, by ARN. Their documents are held only for this function. */
+  const local = new Map<string, PolicyPower>();
   const policies: AwsPolicy[] = all("Policies").map((p) => {
     const current = items(p, "PolicyVersionList").find((v) => bool(v, "IsDefaultVersion"));
     const st = statements(text(current, "Document"));
-    managed.set(text(p, "Arn") ?? "", { name: text(p, "PolicyName") ?? "", st });
-    const fullAdmin = grantsEverything(st);
-    if (fullAdmin) adminArns.add(text(p, "Arn") ?? "");
-    return { name: text(p, "PolicyName") ?? "", fullAdmin, attachments: Number(text(p, "AttachmentCount") ?? 0) };
+    local.set(text(p, "Arn") ?? "", powerOfPolicy(text(p, "PolicyName") ?? "", false, st));
+    return { name: text(p, "PolicyName") ?? "", fullAdmin: grantsEverything(st), attachments: Number(text(p, "AttachmentCount") ?? 0) };
   });
-  /** How a user, group or role holds administrator access, or null. */
-  const adminVia = (node: XmlNode, inline: string): string | null => {
-    const attached = items(node, "AttachedManagedPolicies").find(
-      (a) => ADMIN_POLICY.test(text(a, "PolicyArn") ?? "") || adminArns.has(text(a, "PolicyArn") ?? ""),
-    );
-    if (attached) return `the ${text(attached, "PolicyName")} policy`;
-    const own = items(node, inline).find((i) => grantsEverything(statements(text(i, "PolicyDocument"))));
-    return own ? `the inline policy ${text(own, "PolicyName")}` : null;
+  const users = all("UserDetailList");
+  const groups = all("GroupDetailList");
+  const roleNodes = all("RoleDetailList");
+  const boundaryOf = (n: XmlNode) => text(n, "PermissionsBoundary", "PermissionsBoundaryArn");
+  const wanted = new Set<string>();
+  for (const n of [...users, ...groups, ...roleNodes])
+    for (const arn of [...items(n, "AttachedManagedPolicies").map((a) => text(a, "PolicyArn") ?? ""), boundaryOf(n) ?? ""])
+      if (arn && !local.has(arn)) wanted.add(arn);
+  const awsManaged = await readAwsManaged(client, wanted, cache);
+  const policyAt = (arn: string): PolicyPower | null => {
+    const known = local.get(arn) ?? awsManaged.get(arn);
+    if (known) return known;
+    const fallback = FALLBACK[policyName(arn)];
+    return fallback && /:iam::aws:policy\//.test(arn) ? { name: policyName(arn), aws: true, r: fallback, limit: { allow: LIMITED, deny: [] } } : null;
   };
-  const adminGroups = new Map(all("GroupDetailList").flatMap((g) => (adminVia(g, "GroupPolicyList") ? [[text(g, "GroupName") ?? "", true] as const] : [])));
 
-  const admins: AwsAdmin[] = all("UserDetailList").flatMap((u) => {
-    const group = items(u, "GroupList").find((g) => adminGroups.has(g.text.trim()));
-    const via = adminVia(u, "UserPolicyList") ?? (group ? `the group ${group.text.trim()}` : null);
-    return via ? [{ user: text(u, "UserName") ?? "", via }] : [];
-  });
-  const roles: AwsRole[] = all("RoleDetailList").map((r) => ({
+  /** Each policy an identity holds, with the words findings name it by. */
+  const sourcesOf = (n: XmlNode, inline: string) => [
+    ...items(n, "AttachedManagedPolicies").flatMap((a) => {
+      const p = policyAt(text(a, "PolicyArn") ?? "");
+      const name = text(a, "PolicyName") ?? p?.name ?? "";
+      return p ? [{ via: p.aws ? `the AWS managed policy ${name}` : `the policy ${name}`, admin: `the ${name} policy`, r: p.r, d: p.d ?? {} }] : [];
+    }),
+    ...items(n, inline).map((i) => {
+      const label = `the inline policy ${text(i, "PolicyName")}`;
+      const st = statements(text(i, "PolicyDocument"));
+      return { via: label, admin: label, r: reduce(st), d: dataOf(st) };
+    }),
+  ];
+  type Source = ReturnType<typeof sourcesOf>[number];
+  const tally = (sources: Source[], pick: (r: Reduced) => string[]) => {
+    const out: Record<string, string[]> = {};
+    for (const s of sources) for (const a of pick(s.r)) out[a] = [...(out[a] ?? []), s.via];
+    return out;
+  };
+  const boundary = (n: XmlNode): AwsIdentityPower["boundary"] => {
+    const arn = boundaryOf(n);
+    const p = arn ? policyAt(arn) : null;
+    // A boundary whose document couldn't be read limits nothing Keelson can name.
+    return p ? { name: p.name, ...p.limit } : null;
+  };
+  const powerOf = (kind: AwsIdentityPower["kind"], name: string, own: Source[], inherited: Source[], n: XmlNode | null): AwsIdentityPower => {
+    const every = [...own, ...inherited];
+    return {
+      kind,
+      name,
+      adminVia: own.find((s) => s.r.full)?.admin ?? inherited.find((s) => s.r.full)?.admin ?? null,
+      grants: tally(every, (r) => r.allow),
+      ...(inherited.length ? { ownGrants: tally(own, (r) => r.allow) } : {}),
+      denies: tally(every, (r) => r.deny),
+      boundary: n ? boundary(n) : null,
+      data: dataUnion(every.map((s) => s.d)),
+    };
+  };
+
+  const groupSources = new Map(groups.map((g) => [text(g, "GroupName") ?? "", sourcesOf(g, "GroupPolicyList")]));
+  const powers: AwsIdentityPower[] = [
+    ...users.map((u) => {
+      // A group's policies count for what its members can do; its escalation paths are reported on the group itself.
+      const inherited = items(u, "GroupList").flatMap((g) => {
+        const group = g.text.trim();
+        return (groupSources.get(group) ?? []).map((s) => ({ ...s, via: `the group ${group}`, admin: `the group ${group}` }));
+      });
+      return powerOf("user", text(u, "UserName") ?? "", sourcesOf(u, "UserPolicyList"), inherited, u);
+    }),
+    ...groups.map((g) => powerOf("group", text(g, "GroupName") ?? "", groupSources.get(text(g, "GroupName") ?? "") ?? [], [], null)),
+    ...roleNodes.map((r) => ({
+      ...powerOf("role", text(r, "RoleName") ?? "", sourcesOf(r, "RolePolicyList"), [], r),
+      serviceLinked: (text(r, "Path") ?? "").startsWith("/aws-service-role/"),
+    })),
+  ];
+  const roles: AwsRole[] = roleNodes.map((r) => ({
     name: text(r, "RoleName") ?? "",
     trust: trustOf(statements(text(r, "AssumeRolePolicyDocument"))),
-    admin: !!adminVia(r, "RolePolicyList"),
+    admin: false,
     serviceLinked: (text(r, "Path") ?? "").startsWith("/aws-service-role/"),
     profiles: items(r, "InstanceProfileList").flatMap((p) => text(p, "InstanceProfileName") ?? []),
     lastUsedAt: time(r, "RoleLastUsed", "LastUsedDate"),
   }));
-  // Who can give themselves more access through their own policies. Administrators already have it all.
-  const escalations: AwsEscalation[] = [];
-  const escalation = (kind: AwsEscalation["kind"], name: string, node: XmlNode, inline: string) => {
-    const sources = [
-      ...items(node, "AttachedManagedPolicies").flatMap((a) => {
-        const m = managed.get(text(a, "PolicyArn") ?? "");
-        return m ? [{ via: `the policy ${m.name}`, st: m.st }] : [];
-      }),
-      ...items(node, inline).map((i) => ({ via: `the inline policy ${text(i, "PolicyName")}`, st: statements(text(i, "PolicyDocument")) })),
-    ];
-    const paths = escalationPaths(sources.flatMap((x) => x.st));
-    if (!paths.length) return;
-    const via = sources.filter((x) => escalationPaths(x.st).length || x.st.some((st) => list(st.Action).some((a) => /^iam:(PassRole|\*)$/i.test(a))));
-    escalations.push({ kind, name, via: (via.length ? via : sources).map((x) => x.via).join(", "), paths });
-  };
-  for (const u of all("UserDetailList"))
-    if (!admins.some((a) => a.user === text(u, "UserName"))) escalation("user", text(u, "UserName") ?? "", u, "UserPolicyList");
-  for (const g of all("GroupDetailList"))
-    if (!adminGroups.has(text(g, "GroupName") ?? "")) escalation("group", text(g, "GroupName") ?? "", g, "GroupPolicyList");
-  for (const r of all("RoleDetailList")) {
-    const role = roles.find((x) => x.name === text(r, "RoleName"));
-    if (role && !role.admin && !role.serviceLinked) escalation("role", role.name, r, "RolePolicyList");
-  }
-  return { admins, roles, policies, escalations };
+  // Who is an administrator, who can give themselves more access, and who would but for a limit, before the organization's
+  // policies, which are applied when the checks run (./limits.ts).
+  const judged = judgeAll(powers, roles, null);
+  return { admins: judged.admins, roles: judged.roles, policies, escalations: judged.escalations, limited: judged.limited, powers };
 }
 
 // ---- S3
@@ -568,6 +709,7 @@ function toInstance(i: XmlNode): AwsInstance {
     running: text(i, "instanceState", "name") === "running",
     publicIp: text(i, "ipAddress"),
     vpcId: text(i, "vpcId"),
+    subnetId: text(i, "subnetId"),
     securityGroups: items(i, "groupSet").flatMap((g) => text(g, "groupId") ?? []),
     imdsV2: text(meta, "httpEndpoint") === "disabled" ? null : text(meta, "httpTokens") === "required",
     // "arn:aws:iam::<account>:instance-profile/<path>/<name>"
@@ -597,6 +739,7 @@ function toInterface(n: XmlNode): AwsInterface {
     id: text(n, "networkInterfaceId") ?? "",
     publicIp: text(n, "association", "publicIp"),
     privateIp: text(n, "privateIpAddress"),
+    subnetId: text(n, "subnetId"),
     securityGroups: items(n, "groupSet").flatMap((g) => text(g, "groupId") ?? []),
     kind,
     owner: instance ?? (description || null),
@@ -618,6 +761,57 @@ export function secretInUserData(encoded: string | null): string | null {
   }
 }
 
+/** A network ACL's entries, inbound and outbound, in rule-number order (the default `*` rule, 32767, last). */
+export function toNetworkAcl(n: XmlNode): AwsNetworkAcl {
+  const entries = items(n, "entrySet")
+    .map((e) => ({ e, n: Number(text(e, "ruleNumber") ?? 32767) }))
+    .sort((a, b) => a.n - b.n);
+  const rule = ({ e }: { e: XmlNode }): AclRule => ({
+    action: text(e, "ruleAction") === "allow" ? "allow" : "deny",
+    protocol: protocolName(text(e, "protocol")),
+    from: port(text(e, "portRange", "from")),
+    to: port(text(e, "portRange", "to")),
+    cidr: text(e, "cidrBlock") ?? text(e, "ipv6CidrBlock") ?? "",
+  });
+  return {
+    id: text(n, "networkAclId") ?? "",
+    vpcId: text(n, "vpcId"),
+    subnets: items(n, "associationSet").flatMap((a) => text(a, "subnetId") ?? []),
+    inbound: entries.filter(({ e }) => bool(e, "egress") !== true).map(rule),
+    outbound: entries.filter(({ e }) => bool(e, "egress") === true).map(rule),
+  };
+}
+
+/**
+ * Where a route sends replies to an address: an internet gateway is the internet; a gateway load balancer or firewall
+ * endpoint, an appliance's interface or instance, a carrier or local gateway may lead there and isn't followed; a NAT
+ * gateway, a transit gateway, a peering connection, a virtual private gateway, an egress-only gateway (outbound only)
+ * and the VPC itself don't lead back to someone on the internet. A route whose target is gone (blackhole) leads nowhere.
+ */
+function routeTo(r: XmlNode): RouteRule["to"] {
+  if (text(r, "state") === "blackhole") return "no";
+  const gateway = text(r, "gatewayId") ?? "";
+  if (gateway.startsWith("igw-")) return "internet";
+  if (gateway.startsWith("vpce-") || text(r, "networkInterfaceId") || text(r, "instanceId") || text(r, "carrierGatewayId") || text(r, "localGatewayId"))
+    return "maybe";
+  return "no";
+}
+
+/** A route table's routes by destination range (prefix-list destinations, which name AWS services, are left out). */
+export function toRouteTable(n: XmlNode): AwsRouteTable {
+  const associations = items(n, "associationSet");
+  return {
+    id: text(n, "routeTableId") ?? "",
+    vpcId: text(n, "vpcId"),
+    main: associations.some((a) => bool(a, "main") === true),
+    subnets: associations.flatMap((a) => text(a, "subnetId") ?? []),
+    routes: items(n, "routeSet").flatMap((r) => {
+      const cidr = text(r, "destinationCidrBlock") ?? text(r, "destinationIpv6CidrBlock");
+      return cidr ? [{ cidr, to: routeTo(r) }] : [];
+    }),
+  };
+}
+
 function toDatabase(d: XmlNode): AwsDatabase {
   return {
     id: text(d, "DBInstanceIdentifier") ?? "",
@@ -631,6 +825,7 @@ function toDatabase(d: XmlNode): AwsDatabase {
     vpcId: text(d, "DBSubnetGroup", "VpcId"),
     securityGroups: items(d, "VpcSecurityGroups").flatMap((g) => text(g, "VpcSecurityGroupId") ?? []),
     port: port(text(d, "Endpoint", "Port")),
+    subnets: items(d, "DBSubnetGroup", "Subnets").flatMap((x) => text(x, "SubnetIdentifier") ?? []),
   };
 }
 
@@ -649,7 +844,7 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
     vpcNodes = [];
   }
 
-  const [flowLogs, groups, reservations, ebs, databases, loadBalancers, functions, guardDuty, network, apiDomains] = await Promise.all([
+  const [flowLogs, groups, reservations, ebs, databases, loadBalancers, functions, detectors, network, customDomains, paths, apis] = await Promise.all([
     client.read("vpcs", () => ec2("DescribeFlowLogs", "flowLogSet")),
     client.read("securityGroups", () => ec2("DescribeSecurityGroups", "securityGroupInfo", { MaxResults: "1000" })),
     client.read("instances", () => ec2("DescribeInstances", "reservationSet", { MaxResults: "1000" })),
@@ -672,10 +867,11 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
     ),
     client.read("loadBalancers", () => readLoadBalancers(client, region)),
     client.read("functions", () => readFunctions(client, region)),
+    // Whether a detector is on, and every detector's ID: one suspended since keeps the findings it made, read below.
     client.read("guardduty", async () => {
       const ids: string[] = (await client.json("guardduty", region, "/detector"))?.detectorIds ?? [];
       const detectors = await Promise.all(ids.map((id) => client.json("guardduty", region, `/detector/${id}`)));
-      return detectors.some((d) => d?.status === "ENABLED");
+      return { ids, on: detectors.some((d) => d?.status === "ENABLED") };
     }),
     client.read("networkInterfaces", async () => {
       const [interfaces, addresses] = await Promise.all([
@@ -684,14 +880,14 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
       ]);
       return { interfaces: interfaces.map(toInterface), addresses: addresses.flatMap((a) => text(a, "publicIp") ?? []) };
     }),
-    client.read("apiDomains", async () => {
-      // Edge-optimised custom domains get a CloudFront distribution that AWS owns: it is real, but not in ListDistributions.
-      const body = await client.json("apigateway", region, "/domainnames", { limit: "500" });
-      const list = body?.item ?? body?._embedded?.item ?? [];
-      return (Array.isArray(list) ? list : [list]).flatMap((d: Json) =>
-        typeof d?.distributionDomainName === "string" ? d.distributionDomainName.toLowerCase() : [],
-      );
+    // Custom domain names, with the APIs each maps. Edge-optimised ones get a CloudFront distribution that AWS owns: it
+    // is real, but not in ListDistributions.
+    client.read("apiDomains", () => readCustomDomains(client, region)),
+    client.read("networkAcls", async () => {
+      const [acls, tables] = await Promise.all([ec2("DescribeNetworkAcls", "networkAclSet"), ec2("DescribeRouteTables", "routeTableSet")]);
+      return { acls: acls.map(toNetworkAcl), tables: tables.map(toRouteTable) };
     }),
+    client.readIn("apiGateway", [], () => readApis(client, region)),
   ]);
 
   const securityGroups = groups ? groups.map(toSecurityGroup) : null;
@@ -719,9 +915,16 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
     );
 
   const logged = flowLogs ? new Set(flowLogs.filter((f) => text(f, "flowLogStatus") === "ACTIVE").flatMap((f) => text(f, "resourceId") ?? [])) : null;
-  const services = await readServices(client, region, databases);
+  const [services, stored, threats, accessAnalysis] = await Promise.all([
+    readServices(client, region, databases),
+    readStored(client, region),
+    // What GuardDuty found: nothing where there is no detector, unknown where the detectors couldn't be read.
+    detectors?.ids.length ? client.read("threats", () => readThreats(client, region, detectors.ids)) : Promise.resolve(detectors ? [] : null),
+    client.readIn("accessAnalyzer", { analyzers: [], findings: [] }, () => readAccessAnalysis(client, region)),
+  ]);
   return {
     ...services,
+    ...stored,
     name: region,
     securityGroups,
     instances,
@@ -738,8 +941,14 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
     functions,
     interfaces: network?.interfaces ?? null,
     addresses: network?.addresses ?? null,
-    apiDomains,
-    guardDuty,
+    networkAcls: paths?.acls ?? null,
+    routeTables: paths?.tables ?? null,
+    apiDomains: customDomains ? customDomains.flatMap((d) => (d.endpoint === "EDGE" && d.target ? [d.target] : [])) : null,
+    apiCustomDomains: customDomains,
+    apis,
+    guardDuty: detectors ? detectors.on : null,
+    threats,
+    accessAnalysis,
   };
 }
 
@@ -774,6 +983,7 @@ async function readLoadBalancers(client: AwsClient, region: string): Promise<Aws
       internetFacing: text(lb, "Scheme") === "internet-facing",
       vpcId: text(lb, "VpcId"),
       securityGroups: groups(lb),
+      subnets: items(lb, "AvailabilityZones").flatMap((z) => text(z, "SubnetId") ?? []),
       accessLogs: bool(
         items(find(attributes, "Attributes")).find((a) => text(a, "Key") === "access_logs.s3.enabled"),
         "Value",
@@ -803,6 +1013,9 @@ async function readLoadBalancers(client: AwsClient, region: string): Promise<Aws
       internetFacing: text(lb, "Scheme") === "internet-facing",
       vpcId: text(lb, "VPCId"),
       securityGroups: groups(lb),
+      subnets: items(lb, "Subnets")
+        .map((x) => x.text.trim())
+        .filter(Boolean),
       accessLogs: bool(find(attributes, "AccessLog"), "Enabled"),
       instances: items(lb, "Instances").flatMap((i) => text(i, "InstanceId") ?? []),
       // A classic listener can't redirect, and its TLS policy is a named policy rather than a version: neither is judged.
@@ -1043,8 +1256,12 @@ async function readZones(client: AwsClient): Promise<AwsHostedZone[]> {
       (t) => r53(`/2013-04-01/hostedzone/${z.id}/rrset`, { maxitems: "300", ...(t ? { name: t.split(" ")[0], type: t.split(" ")[1] } : {}) }),
       (d) => (bool(d, "IsTruncated") && text(d, "NextRecordName") ? `${text(d, "NextRecordName")} ${text(d, "NextRecordType")}` : null),
     );
-    z.records = recordDocs
-      .flatMap((d) => items(d, "ResourceRecordSets"))
+    const sets = recordDocs.flatMap((d) => items(d, "ResourceRecordSets"));
+    // NS records below the apex delegate a subdomain: kept apart, for the dangling delegation check (ADN-005).
+    z.delegations = sets
+      .filter((r) => text(r, "Type") === "NS" && hostname(text(r, "Name") ?? "") !== z.name)
+      .map((r) => ({ name: hostname(text(r, "Name") ?? ""), ns: items(r, "ResourceRecords").map((v) => hostname(text(v, "Value") ?? "")) }));
+    z.records = sets
       .filter((r) => RECORD_TYPES.has(text(r, "Type") ?? ""))
       .map((r): AwsRecord => {
         const alias = text(r, "AliasTarget", "DNSName");
@@ -1057,6 +1274,13 @@ async function readZones(client: AwsClient): Promise<AwsHostedZone[]> {
       });
   });
   return zones.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** What public DNS says about the public zones' CNAME targets and delegated subdomains, for ADN-004 and ADN-005. */
+async function lookupRoute53(client: AwsClient, zones: AwsHostedZone[]): Promise<DanglingLookups> {
+  const { lookups, error } = await lookupDangling(route53Zones(zones));
+  client.note("doh", !error, error ?? undefined);
+  return lookups;
 }
 
 async function pool<T>(list: T[], limit: number, fn: (item: T) => Promise<void>): Promise<void> {

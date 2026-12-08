@@ -375,7 +375,7 @@ export function RoutesView({ routes }: { routes: RouteMap }) {
         )}
         {styles.has("skips") && (
           <span className="inline-flex items-center gap-1.5">
-            <Stroke colour={DANGER} /> Skips Cloudflare or a load balancer
+            <Stroke colour={DANGER} /> Skips Cloudflare, a load balancer or an API's custom domain
           </span>
         )}
         {styles.has("idle") && (

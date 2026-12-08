@@ -4,6 +4,7 @@
 // check fail.
 
 import { imageCase } from "./helpers/images.ts";
+import { readWorkflow } from "../src/core/workflows.ts";
 import type { GithubCheckId } from "../src/providers/github/checks/index.ts";
 import type { EngineOptions } from "../src/core/types.ts";
 import type { DependencyInventory, DepPackage, DepVuln, GithubInventory, GithubRepo, RepoDependencies } from "../src/providers/github/types.ts";
@@ -125,6 +126,72 @@ export function vuln(extra: Partial<DepVuln> = {}): DepVuln {
   };
 }
 
+/**
+ * A workflow anyone can start that does it safely: pull_request_target and comments check out the base branch's own
+ * code, and the pull request's title reaches the script through an environment variable.
+ */
+export const SAFE_WORKFLOW = `name: Triage
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+  issue_comment:
+    types: [created]
+permissions:
+  pull-requests: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Label
+        env:
+          TITLE: \${{ github.event.pull_request.title }}
+          GH_TOKEN: \${{ secrets.LABEL_TOKEN }}
+        run: ./scripts/label.sh "$TITLE"
+`;
+
+/** A workflow anyone can start by commenting "/test" on a pull request, which runs the pull request's code with secrets. */
+export const PWN_WORKFLOW = `name: Test on comment
+on:
+  issue_comment:
+    types: [created]
+jobs:
+  test:
+    if: github.event.issue.pull_request && startsWith(github.event.comment.body, '/test')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check out the pull request
+        run: gh pr checkout \${{ github.event.issue.number }}
+        env:
+          GH_TOKEN: \${{ github.token }}
+      - name: Test
+        run: npm ci && npm test
+        env:
+          NPM_TOKEN: \${{ secrets.NPM_TOKEN }}
+`;
+
+/** A workflow that writes a new issue's title into a shell script. */
+export const INJECTION_WORKFLOW = `name: Welcome
+on:
+  issues:
+    types: [opened]
+permissions:
+  issues: write
+jobs:
+  greet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Reply
+        run: |
+          echo "Thanks for reporting \${{ github.event.issue.title }}"
+          gh issue comment \${{ github.event.issue.number }} --body "Thanks"
+`;
+
+export const workflow = (text: string, path = ".github/workflows/triage.yml") => readWorkflow(path, text);
+const withWorkflow = (text: string) =>
+  githubInventory({ dependencies: dependencies([repoDeps({ workflows: [workflow(SAFE_WORKFLOW), workflow(text, ".github/workflows/x.yml")] })]) });
+
 /** The repository "web": one npm project with its lock file, one clean package, and a workflow pinned to a commit. */
 export function repoDeps(extra: Partial<RepoDependencies> = {}): RepoDependencies {
   return {
@@ -146,6 +213,7 @@ export function repoDeps(extra: Partial<RepoDependencies> = {}): RepoDependencie
     ],
     packages: [pkg()],
     actions: [{ action: "docker/login-action", ref: "0123456789abcdef0123456789abcdef01234567", workflow: ".github/workflows/ci.yml" }],
+    workflows: [workflow(SAFE_WORKFLOW)],
     partial: false,
     ...extra,
   };
@@ -201,6 +269,8 @@ export const GITHUB_CASES: Record<GithubCheckId, () => GithubInventory> = {
   "GAC-003": () => githubInventory({ actions: { ...base.actions!, allowedActions: "all" } }),
   "GAC-004": () => githubInventory({ forkPrs: { ...base.forkPrs!, private: { runs: true, secrets: true, writeTokens: false, needsApproval: false } } }),
   "GAC-005": () => withRepo({ runners: [{ name: "docs-2", os: "Linux", ephemeral: false, groupId: null }] }),
+  "GAC-006": () => withWorkflow(PWN_WORKFLOW),
+  "GAC-007": () => withWorkflow(INJECTION_WORKFLOW),
 
   "GHK-001": () => githubInventory({ hooks: [{ id: 2, endpoint: "https://siem.example.com", insecureSsl: true, active: true }] }),
   "GHK-002": () => withRepo({ hooks: [{ id: 1, endpoint: "http://ci.example.com", insecureSsl: false, active: true }] }),

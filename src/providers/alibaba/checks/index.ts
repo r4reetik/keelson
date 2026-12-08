@@ -13,7 +13,9 @@ import images from "./images.ts";
 import secrets from "./secrets.ts";
 import edge from "./edge.ts";
 import dns from "./dns.ts";
+import dangling from "./dangling.ts";
 import monitoring from "./monitoring.ts";
+import detectors from "./detectors.ts";
 import cloudflareLinks from "./cloudflare-links.ts";
 import gitlabLinks from "./gitlab-links.ts";
 import gcpLinks from "./gcp-links.ts";
@@ -31,7 +33,9 @@ export const ALIBABA_MODULES = [
   secrets,
   edge,
   dns,
+  dangling,
   monitoring,
+  detectors,
   cloudflareLinks,
   gitlabLinks,
   gcpLinks,

@@ -7,6 +7,7 @@
 import { admitsOn, defineChecks, list, opensWeb } from "./define.ts";
 import { withAdmits } from "../../../core/admits.ts";
 import { ownerText } from "./network.ts";
+import { groupsThrough } from "../paths.ts";
 import type { AlibabaSecurityGroup } from "../types.ts";
 
 export default defineChecks(
@@ -17,7 +18,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/",
       requires: ["loadBalancers", "securityGroups", "networkInterfaces"],
-      attackPath: true,
       title: "Alibaba Cloud origin behind Cloudflare accepts traffic from the whole internet",
       why: "Visitors reach this origin through Cloudflare, where your WAF, rate limits and bot rules run. Its security group also lets anyone connect to it directly, and origin addresses are easy to find (certificate logs, old DNS records, internet scans). An attacker who connects directly skips every Cloudflare protection and can flood the origin itself.",
       fix: "1. In the security group, replace 0.0.0.0/0 on ports 80 and 443 with Cloudflare's address ranges (cloudflare.com/ips); a prefix list keeps them in one place. 2. Or connect the origin through Cloudflare Tunnel and remove the inbound rule altogether. 3. Turn on Authenticated Origin Pulls in Cloudflare so the origin can refuse requests that didn't come through your zone.",
@@ -32,7 +32,14 @@ export default defineChecks(
 
     for (const region of inv.regions) {
       if (!region.securityGroups || !region.loadBalancers || !region.interfaces) continue;
-      const groupsOf = (ids: string[]) => region.securityGroups!.filter((g) => ids.includes(g.id));
+      // Groups as an origin's placement sees them: its vSwitch's network ACL and Cloud Firewall may keep the internet out.
+      const groupsOf = (ids: string[], at: { vSwitchId?: string | null; publicIp?: string | null }) =>
+        groupsThrough(
+          inv,
+          region,
+          at,
+          region.securityGroups!.filter((g) => ids.includes(g.id)),
+        );
       const judge = (resource: string, hosts: string[], groups: AlibabaSecurityGroup[], what: string, link: string) => {
         const open = groups.filter(opensWeb);
         report("XP-018", {
@@ -62,7 +69,8 @@ export default defineChecks(
       for (const lb of region.loadBalancers) {
         const hosts = (lb.dnsName ? viaName.get(lb.dnsName) : undefined) ?? (lb.address ? viaIp.get(lb.address) : undefined);
         // A load balancer without security groups of its own (a CLB, or an NLB without them) is judged through its backends' addresses.
-        if (hosts && lb.securityGroups.length) judge(lb.name, hosts, groupsOf(lb.securityGroups), "load balancer", d.loadBalancer(region.name, lb.type, lb.id));
+        if (hosts && lb.securityGroups.length)
+          judge(lb.name, hosts, groupsOf(lb.securityGroups, { publicIp: lb.address }), "load balancer", d.loadBalancer(region.name, lb.type, lb.id));
       }
       for (const i of region.interfaces) {
         const hosts = i.publicIp ? viaIp.get(i.publicIp) : undefined;
@@ -70,7 +78,7 @@ export default defineChecks(
         judge(
           ownerText(region, i),
           hosts,
-          groupsOf(i.securityGroups),
+          groupsOf(i.securityGroups, i),
           i.kind,
           i.kind === "instance" && i.owner ? d.instance(region.name, i.owner) : d.securityGroup(region.name, i.securityGroups[0] ?? ""),
         );

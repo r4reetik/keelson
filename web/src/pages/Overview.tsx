@@ -21,10 +21,10 @@ import {
   type FindingBrief,
   type FindingGroup,
   type Overview,
+  type OverviewData,
+  ATTACK_RATINGS,
   withScope,
   PROVIDER_INFO,
-  providerList,
-  type ProviderId,
   withProvider,
   coverageFix,
   coverageNeed,
@@ -46,6 +46,7 @@ import {
   PlatformMark,
 } from "../components/ui.tsx";
 import { TrendCharts } from "../components/charts.tsx";
+import { AttackChainSteps } from "../components/attack-paths.tsx";
 
 const TITLE = "Overview";
 
@@ -124,7 +125,7 @@ export function OverviewPage() {
         />
       )}
 
-      {data.attackPaths.length > 0 && <AttackPaths data={data} multi={multi} />}
+      {data.attackPaths.length > 0 && <AttackPaths data={data} entities={!view.entity} />}
 
       <Row cols={4}>
         <Stat
@@ -268,38 +269,31 @@ export function OverviewPage() {
           ? `${plural(data.scan.accounts, "account")} scanned between ${dateTime(data.scan.oldestFinishedAt)} and ${dateTime(data.scan.finishedAt)}, with ${num(data.scan.apiCalls)} read-only API calls.`
           : `Scanned ${dateTime(data.scan.finishedAt)} with ${num(data.scan.apiCalls)} read-only API calls.`}
         {data.securityCenter.total != null &&
-          ` Includes ${num(data.securityCenter.imported)} Cloudflare Security Center insights; ${num(data.securityCenter.corroborated)} more confirm Keelson's own findings.`}
+          ` Includes ${num(data.securityCenter.imported)} ${data.securityCenter.imported === 1 ? "finding" : "findings"} the platforms' own detectors reported, and they confirm ${num(data.securityCenter.corroborated)} of Keelson's own.`}
       </p>
     </Page>
   );
 }
 
-/** What each provider's attack paths are correlated from. */
-const PATH_SOURCES: Record<ProviderId, string> = {
-  cloudflare: "DNS, rules, tunnels, Access, traffic and the audit log",
-  vercel: "deployment protection, secrets, the firewall and domains",
-  aws: "IAM, security groups, buckets, databases and DNS",
-  alibaba: "RAM, security groups, OSS buckets, databases and DNS",
-  gcp: "IAM, service accounts, firewall rules, buckets, workload identity and Cloud DNS",
-  googleworkspace: "2-Step Verification, administrators, sharing settings and groups",
-  github: "organization settings, branch protection and code security alerts",
-  gitlab: "group settings, protected branches, webhooks, deploy keys and tokens, and dependencies",
-  gitea: "organization access, branch rules, webhooks and deploy keys",
-  internet: "certificate logs, public DNS and Shodan",
-};
-
-function AttackPaths({ data, multi }: { data: Extract<Overview, { trend: unknown }>; multi: boolean }) {
-  const providers = [...new Set(data.accounts.map((a) => a.provider))];
+/**
+ * The worst attack paths in view (critical and high), the Attack paths page's own list: who can send the request, the
+ * way in, and what the role the thing runs as reaches. Each opens its path on that page.
+ */
+function AttackPaths({ data, entities }: { data: OverviewData; entities: boolean }) {
+  const counts = data.attackPathCounts;
+  const total = ATTACK_RATINGS.reduce((n, r) => n + counts[r], 0);
+  const worst = [counts.critical ? `${num(counts.critical)} critical` : "", counts.high ? `${num(counts.high)} high` : ""].filter(Boolean).join(", ");
   return (
     <ListCard
       title="Attack paths"
       actions={
         <>
-          {/* One provider: what its paths are built from. Several: just their names, so the line stays short however many there are. */}
-          <Aside>Correlated from {providers.length === 1 ? PATH_SOURCES[providers[0]] : `your ${providerList(providers)} configuration`}</Aside>
-          {data.attackPathCount > data.attackPaths.length && (
-            <Button size="sm" variant="ghost" icon={<ArrowRightIcon />} onClick={() => navigate("/findings?category=Attack%20surface")}>
-              All {num(data.attackPathCount)}
+          <Aside>
+            {worst} of {plural(total, "path")} · where a way in meets a role that reaches more
+          </Aside>
+          {total > data.attackPaths.length && (
+            <Button size="sm" variant="ghost" icon={<ArrowRightIcon />} onClick={() => navigate("/attack-paths")}>
+              All {num(total)}
             </Button>
           )}
         </>
@@ -307,29 +301,31 @@ function AttackPaths({ data, multi }: { data: Extract<Overview, { trend: unknown
     >
       <ul className="divide-y divide-kumo-hairline">
         {data.attackPaths.map((p) => (
-          <li key={p.fingerprint}>
+          <li key={p.key}>
             <a
-              {...link(`/findings/${p.fingerprint}`)}
+              {...link(`/attack-paths?thing=${encodeURIComponent(p.key)}`)}
               className="flex flex-col items-start gap-2 px-4 py-3 hover:bg-kumo-tint focus-visible:bg-kumo-tint focus-visible:outline-none sm:flex-row sm:gap-3"
             >
-              <div className="shrink-0 pt-0.5 sm:w-24">
-                <SeverityBadge severity={p.severity} />
+              <div className="flex shrink-0 flex-wrap items-start gap-1 pt-0.5 sm:w-24 sm:flex-col">
+                <SeverityBadge severity={p.rating} />
+                <ConfidenceBadge confidence={p.confidence} />
               </div>
               <div className="min-w-0 flex-1">
                 {/* In the text flow, not a wrapping flex row, so a long title wraps under itself and the icon stays beside it. */}
                 <div className="text-kumo-default">
                   <span className="mr-2 inline-flex align-middle empty:hidden">
-                    <PlatformMark provider={p.provider} spans={p.spans} />
+                    <PlatformMark provider={p.platforms} />
                   </span>
-                  <span className="font-medium">{p.title}</span>
-                  <span className="ml-2 inline-flex align-middle empty:hidden">
-                    <ConfidenceBadge confidence={p.confidence} />
-                  </span>
+                  <span className="font-medium text-pretty">{p.title}</span>
                 </div>
+                {/* The place names the account already; the entity only when several are in view. */}
                 <p className="mt-0.5 text-sm break-words text-kumo-subtle [overflow-wrap:anywhere]">
-                  {multi && <span className="font-medium text-kumo-default">{p.account}: </span>}
-                  {p.detail}
+                  {p.thing.kind} · {p.thing.place}
+                  {entities ? ` · ${p.entity}` : ""}
                 </p>
+                <div className="mt-2">
+                  <AttackChainSteps steps={p.steps} />
+                </div>
               </div>
               <ArrowRightIcon className="mt-1 hidden shrink-0 text-kumo-subtle sm:block" />
             </a>

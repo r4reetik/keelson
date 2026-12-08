@@ -4,9 +4,15 @@
 // and may assume a role in each account it scans, with the entity's external ID.
 // Give the key's user or the role AWS's managed SecurityAudit policy, and the three
 // ECR read actions for pulling images when Trivy should scan them (./images.ts).
+// What runs inside instances comes from Inspector and Systems Manager (./hosts.ts),
+// whose reads SecurityAudit already grants; who last changed what fails, from
+// CloudTrail's event history (./changes.ts).
 
 import { collectAws } from "./inventory.ts";
+import { withOrgLimits } from "./limits.ts";
 import { scanAwsImages } from "./images.ts";
+import { scanAwsHosts } from "./hosts.ts";
+import { readChanges } from "./changes.ts";
 import { evaluateAws } from "./engine.ts";
 import { AWS_CHECKS } from "./catalog.ts";
 import { awsMachineIdentity, awsTrust, clientFor, lenientRole, listAwsAccounts, probeAws, verifyAws } from "./permissions.ts";
@@ -29,7 +35,8 @@ export const aws: Provider = {
       onProgress({ phase: `Signing in (${client.signedInWith})` });
       await client.ready();
       await refusesOtherEntities(token, account.id, cache);
-      const inv = await collectAws(client, onProgress);
+      // Applied here too, so the resource rows say what the checks say about who is an administrator.
+      const inv = withOrgLimits(await collectAws(client, onProgress, cache), engine.related ?? {});
       if (inv.accountId !== account.id)
         throw new Error(`This ${client.signedInWith} reaches AWS account ${inv.accountId}, not ${account.id}. Replace the credential on the Accounts page.`);
       // Addresses the account held at its last complete scan and doesn't now were released: DNS that still points at them is dangling.
@@ -38,9 +45,12 @@ export const aws: Provider = {
       const history = addressHistory(before, inv.skippedRegions.length ? null : ownAddresses(inv), inv.now);
       inv.released = history.released;
       await scanAwsImages(client, inv, { cache, toolDir, related: engine.related ?? {}, onProgress, previous: previous?.images });
+      await scanAwsHosts(client, inv, { cache, toolDir, onProgress });
       onProgress({ phase: "Evaluating checks" });
       const evaluation = evaluateAws(inv, engine);
       const failures = evaluation.findings.filter((f) => !f.pass);
+      // Who last changed what fails, from CloudTrail's event history: never part of a check.
+      const changes = await readChanges(client, inv, failures, { cache, onProgress });
       return {
         accountName: inv.accountName,
         evaluation,
@@ -51,6 +61,8 @@ export const aws: Provider = {
           ownedDomains: hostedDomains(inv),
           addressHistory: history,
           images: inv.images?.snapshot,
+          securityCenter: evaluation.securityCenter,
+          changes,
         },
         coverage: [...client.coverage.values()].map((c) =>
           c.ok ? c : { ...c, skippedChecks: AWS_CHECKS.filter((ch) => ch.requires?.includes(c.key)).map((ch) => ch.id) },

@@ -207,3 +207,72 @@ export function addressesIn(text: string): { ranges: ParsedCidr[]; rest: string[
   }
   return { ranges, rest };
 }
+
+// Sets of addresses: what network ACLs and routes leave of the ranges a rule names. Each set is held as sorted,
+// separate intervals per family and handed back as the fewest CIDR ranges.
+
+type Interval = [bigint, bigint];
+
+function intervals(ranges: Cidr[], v6: boolean): Interval[] {
+  const parts = ranges
+    .filter((r) => r.v6 === v6)
+    .map((r): Interval => [r.start, r.end])
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const out: Interval[] = [];
+  for (const [s, e] of parts) {
+    const last = out[out.length - 1];
+    if (last && s <= last[1] + 1n) {
+      if (e > last[1]) last[1] = e;
+    } else out.push([s, e]);
+  }
+  return out;
+}
+
+const toCidrs = (parts: Interval[], v6: boolean): Cidr[] => parts.flatMap(([s, e]) => rangeToCidrs(s, e, v6));
+
+function eachFamily(f: (v6: boolean) => Interval[]): Cidr[] {
+  return [...toCidrs(f(false), false), ...toCidrs(f(true), true)];
+}
+
+/** Every address in any of the ranges, as the fewest CIDR ranges. */
+export const union = (ranges: Cidr[]): Cidr[] => eachFamily((v6) => intervals(ranges, v6));
+
+/** The addresses in both sets. */
+export function intersect(a: Cidr[], b: Cidr[]): Cidr[] {
+  return eachFamily((v6) => {
+    const x = intervals(a, v6);
+    const y = intervals(b, v6);
+    const out: Interval[] = [];
+    let i = 0;
+    let j = 0;
+    while (i < x.length && j < y.length) {
+      // biome-ignore lint/complexity/useMathMinMax: bigints, which Math.min and Math.max don't take
+      const s = x[i][0] > y[j][0] ? x[i][0] : y[j][0];
+      // biome-ignore lint/complexity/useMathMinMax: bigints, which Math.min and Math.max don't take
+      const e = x[i][1] < y[j][1] ? x[i][1] : y[j][1];
+      if (s <= e) out.push([s, e]);
+      if (x[i][1] < y[j][1]) i++;
+      else j++;
+    }
+    return out;
+  });
+}
+
+/** The addresses of `a` that aren't in `b`. */
+export function subtract(a: Cidr[], b: Cidr[]): Cidr[] {
+  return eachFamily((v6) => {
+    const cut = intervals(b, v6);
+    const out: Interval[] = [];
+    for (const [s0, e] of intervals(a, v6)) {
+      let s = s0;
+      for (const [cs, ce] of cut) {
+        if (ce < s || cs > e) continue;
+        if (cs > s) out.push([s, cs - 1n]);
+        s = ce + 1n;
+        if (s > e) break;
+      }
+      if (s <= e) out.push([s, e]);
+    }
+    return out;
+  });
+}

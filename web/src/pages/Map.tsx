@@ -34,6 +34,7 @@ import { useScopedApi } from "../shell.tsx";
 import {
   ago,
   BUILT_IN,
+  identityText,
   reachGraph,
   reachOf,
   type ReachGraph,
@@ -137,7 +138,9 @@ function wireText(w: MapWire): string {
     w.count > 1 ? `${num(w.count)} links` : "",
     lead,
     w.proxied ? "Through Cloudflare's proxy" : "",
-    w.bypass ? "What it forwards to has a public address anyone can reach on that port, so the load balancer can be skipped" : "",
+    w.bypass
+      ? "What it forwards to also answers anyone at an address of its own, so this step (a load balancer, or an API's custom domain) can be skipped"
+      : "",
   ]
     .filter(Boolean)
     .join(". ");
@@ -908,6 +911,16 @@ function Details({
             <p className="m-0 text-kumo-default">{vulns}</p>
           </div>
         )}
+        {node.identity && (
+          <div>
+            <Heading>Runs as</Heading>
+            <p className="m-0 text-kumo-default">
+              {node.identity.kind} {node.identity.name}, which {identityText(node.identity)}
+              {node.identity.limit ? `, limited by ${node.identity.limit}` : ""}.
+            </p>
+            <Link href={`/attack-paths?scope=${encodeURIComponent(`e:${entity.id}`)}&thing=${encodeURIComponent(node.id)}`}>Its attack paths</Link>
+          </div>
+        )}
         {node.facts.length > 0 && (
           <div>
             <Heading>About it</Heading>
@@ -952,7 +965,7 @@ function Legend() {
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       {sample(undefined, "text-kumo-subtle", "Leads or forwards to")}
       {sample("7 4", "text-kumo-subtle", "Through Cloudflare's proxy")}
-      {sample(undefined, "text-kumo-danger", "Can be reached past its load balancer")}
+      {sample(undefined, "text-kumo-danger", "Can be reached past what is in front of it")}
       {sample("1 5", "text-kumo-subtle", "Built from")}
     </div>
   );
@@ -1042,7 +1055,7 @@ function MapBody({ data, view, busy }: { data: MapResponse; view: MapView; busy:
   const allOpen = opened === "all";
 
   return (
-    <Page title={TITLE} description={DESCRIPTION} wide>
+    <Page title={TITLE} description={DESCRIPTION}>
       <ListCard
         toolbar={
           <>

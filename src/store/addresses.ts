@@ -1,9 +1,12 @@
 // Known addresses: address ranges people name with tags, for every entity or for
 // one (src/shared/known-addresses.ts). The list is small (a vendor's ranges, a
-// bank's, an office's), so it is read whole and labelled in memory.
+// bank's, an office's), so it is read whole and labelled in memory. Beside it,
+// the lists vendors publish about themselves (src/core/public-ranges.ts reads
+// them), which every book labels with and nothing stores in the database.
 
 import type { Store } from "./db.ts";
-import { AddressBook, type KnownAddressRow } from "../shared/known-addresses.ts";
+import { AddressBook, publishedEntries, type KnownAddressRow, type PublishedEntries } from "../shared/known-addresses.ts";
+import { listStatus, PUBLIC_LISTS, type PublicListId, type PublicListStatus, type PublishedList } from "../shared/public-ranges.ts";
 
 interface AddressRecord {
   id: number;
@@ -43,6 +46,9 @@ export class AddressRepo {
   #books = new Map<number | null, AddressBook>();
   #rows: KnownAddressRow[] | null = null;
   #version = "";
+  #published: PublishedList[] = [];
+  #publishedEntries: PublishedEntries = [];
+  #status: PublicListStatus[] | null = null;
 
   constructor(store: Store) {
     this.#s = store;
@@ -86,7 +92,10 @@ export class AddressRepo {
   book(entityId: number | null): AddressBook {
     let b = this.#books.get(entityId);
     if (!b) {
-      b = new AddressBook(this.list().filter((r) => r.entityId === null || r.entityId === entityId));
+      b = new AddressBook(
+        this.list().filter((r) => r.entityId === null || r.entityId === entityId),
+        this.#publishedEntries,
+      );
       this.#books.set(entityId, b);
     }
     return b;
@@ -95,6 +104,27 @@ export class AddressRepo {
   #changed() {
     this.#rows = null;
     this.#books.clear();
+  }
+
+  /** The vendors' lists as last read, and how each stands: every book labels with them from now on. */
+  setPublished(lists: PublishedList[], status: PublicListStatus[]): void {
+    this.#status = status;
+    // The same lists again (only a date or an error changed): the books stay as they are.
+    if (lists === this.#published) return;
+    this.#published = lists;
+    this.#publishedEntries = publishedEntries(lists);
+    this.#books.clear();
+  }
+
+  /** How each vendor's list stands; before any has been read, every one as never read. */
+  publishedStatus(): PublicListStatus[] {
+    // A list nobody has read yet: before the first download, or where Keelson doesn't read them (tests).
+    return this.#status ?? PUBLIC_LISTS.map((l) => listStatus(l.id, { count: 0, updatedAt: null, error: null }));
+  }
+
+  /** One vendor's list as last read: empty before it has been. */
+  publishedRanges(id: PublicListId): string[] {
+    return this.#published.find((l) => l.id === id)?.ranges ?? [];
   }
 
   /** Adds an entry, or replaces the tags and note of the one for the same range and entity. Returns its ID. */

@@ -70,22 +70,13 @@ export const AppLink = forwardRef<HTMLAnchorElement, LinkComponentProps>(functio
 });
 import { useShell } from "../shell.tsx";
 
-export function Page({
-  title,
-  description,
-  actions,
-  wide,
-  children,
-}: {
-  title: ReactNode;
-  description?: ReactNode;
-  actions?: ReactNode;
-  /** The page is a canvas that uses whatever width the window has (the map), not a column of cards. */
-  wide?: boolean;
-  children: ReactNode;
-}) {
+/**
+ * A page: its title, a line saying what it is for, its actions and its cards, across the whole width of the window, so
+ * tables keep their columns on a wide screen. Only the description is held to a reading width.
+ */
+export function Page({ title, description, actions, children }: { title: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
-    <div className={cn("mx-auto flex w-full flex-col gap-6 p-6 md:p-8 lg:px-10 lg:py-9", !wide && "max-w-[1400px]")}>
+    <div className="flex w-full min-w-0 flex-col gap-6 p-6 md:p-8 lg:px-10 lg:py-9">
       <header className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
         <div className="min-w-0">
           <h1 className="m-0 text-3xl font-semibold text-kumo-default">{title}</h1>

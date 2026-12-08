@@ -32,11 +32,16 @@ const DEFS = {
   projectDomains: { label: "Project domains", permission: ANY_ROLE },
   firewall: { label: "Firewall configuration", permission: "Developer, Member, Security or Owner" },
   domains: { label: "Domains", permission: ANY_ROLE, probe: () => "/v5/domains?limit=1" },
+  dnsRecords: { label: "DNS records of the domains whose DNS Vercel serves (CNAME, ALIAS and NS only)", permission: ANY_ROLE },
   certs: { label: "Custom certificates", permission: ANY_ROLE, probe: () => "/v8/certs" },
   drains: { label: "Drains", permission: "Member or Owner", probe: () => "/v1/drains" },
   webhooks: { label: "Webhooks", permission: "Member or Owner", probe: () => "/v1/webhooks" },
   integrations: { label: "Installed integrations", permission: ANY_ROLE, probe: () => "/v1/integrations/configurations?view=account" },
   sharedEnv: { label: "Shared environment variable names and types", permission: "Developer, Member or Owner", probe: () => "/v1/env?limit=1", teamOnly: true },
+  doh: {
+    label: "Public DNS lookups of Vercel DNS's CNAME targets and delegated subdomains (cloudflare-dns.com)",
+    permission: "None: public DNS queries, sent without the token",
+  },
 } satisfies Record<string, VercelSource>;
 
 export type VercelSourceKey = keyof typeof DEFS;

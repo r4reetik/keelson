@@ -206,7 +206,6 @@ export default defineChecks(
     "ATS-001": {
       category: "Attack surface",
       severity: "high",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/",
       requires: ["dnsRecords", "doh"],
       title: "Origin IP of a proxied host is exposed",
@@ -225,7 +224,6 @@ export default defineChecks(
     "ATS-003": {
       category: "Attack surface",
       severity: "high",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/cloudflare-one/applications/configure-apps/self-hosted-public-app/",
       requires: ["dnsRecords", "accessApps"],
       title: "Admin or internal tool reachable without Access",
@@ -235,7 +233,6 @@ export default defineChecks(
     "ATS-004": {
       category: "Attack surface",
       severity: "high",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/cloudflare-one/applications/non-http/",
       requires: ["tunnelConfigs", "accessApps"],
       title: "Tunnel publishes SSH, RDP or raw TCP without Access",
@@ -263,7 +260,6 @@ export default defineChecks(
     "ATS-007": {
       category: "Attack surface",
       severity: "critical",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/dns/manage-dns-records/troubleshooting/",
       requires: ["dnsRecords", "takeoverProbes"],
       title: "Subdomain can be taken over",
@@ -273,7 +269,6 @@ export default defineChecks(
     "ATS-008": {
       category: "Attack surface",
       severity: "high",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/dns/manage-dns-records/how-to/subdomains-outside-cloudflare/",
       requires: ["dnsRecords", "doh"],
       title: "Delegated subdomain's nameservers don't answer",
@@ -285,7 +280,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://developers.cloudflare.com/spectrum/reference/configuration-options/",
       requires: ["spectrum"],
-      attackPath: true,
       title: "Spectrum publishes SSH, RDP or another admin protocol to the internet",
       why: "Remote-administration ports behind Spectrum are still open to everyone: Spectrum proxies the connection but doesn't authenticate it.",
       fix: "Put the service behind Access (Cloudflare Tunnel with an Access application, or Access for Infrastructure) and delete the Spectrum application, or at least turn on its IP Access rules.",

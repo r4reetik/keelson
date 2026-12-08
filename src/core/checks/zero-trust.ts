@@ -204,7 +204,6 @@ export default defineChecks(
       severity: "medium",
       docs: `${ZT_DOCS}/connections/connect-networks/private-net/cloudflared/`,
       requires: ["privateRoutes"],
-      attackPath: true,
       title: "Tunnel routes a very broad private network",
       why: "A route this wide puts a whole network range in reach of every enrolled device; only Gateway network policies stand in the way.",
       fix: "Replace the route with the specific subnets or hosts users need, and add Gateway network policies that allow only named groups.",

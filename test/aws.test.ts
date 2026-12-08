@@ -13,17 +13,37 @@ import {
   installMockAws,
   MOCK_AWS_ACCOUNT,
   MOCK_AWS_BUILD_PASSWORD,
+  MOCK_AWS_STACK_KEY,
+  MOCK_AWS_TEMPLATE_PASSWORD,
+  MOCK_AWS_BEANSTALK_TOKEN,
+  MOCK_AWS_BEANSTALK_DB_PASSWORD,
+  MOCK_AWS_BATCH_TOKEN,
+  MOCK_AWS_BATCH_PASSWORD,
+  MOCK_AWS_STATES_BEARER,
+  MOCK_AWS_GLUE_PASSWORD,
+  MOCK_AWS_AMPLIFY_KEY,
+  MOCK_AWS_AMPLIFY_BRANCH_TOKEN,
+  MOCK_AWS_AMPLIFY_BASIC_AUTH,
+  MOCK_AWS_APPRUNNER_PASSWORD,
+  MOCK_AWS_APPRUNNER_COMMAND_TOKEN,
   MOCK_AWS_KEY_ID,
   MOCK_AWS_SECRET_VALUE,
   MOCK_AWS_SNS_SECRET,
   MOCK_AWS_TASK_TOKEN,
   MOCK_AWS_TOKEN,
   MOCK_AWS_USER_DATA_KEY,
+  MOCK_AWS_IP,
+  MOCK_AWS_BATCH_IP,
+  MOCK_AWS_REPORTS_IP,
+  MOCK_HOST_CVE,
+  MOCK_AWS_EXFIL_KEY,
   mockAws,
 } from "../dev/mock/aws.ts";
+import { MOCK_KEV } from "../dev/mock/trivy.ts";
+import type { HostVulnLink } from "../src/shared/hosts.ts";
 import { seedAccount, seedAws, seedVercel, testRepo } from "../dev/mock/accounts.ts";
 import { AWS_CHECKS } from "../src/providers/aws/catalog.ts";
-import { parseCredentials, READ_ACTION, READ_ACTIONS } from "../src/providers/aws/client.ts";
+import { isReadAction, NAMED_READS, parseCredentials, READ_ACTION, READ_ACTIONS, REST_POSTS, restPostAction } from "../src/providers/aws/client.ts";
 import { signGet, signPost } from "../src/providers/aws/sigv4.ts";
 import { parseXml, items, text, bool, find } from "../src/core/xml.ts";
 import { PROVIDER } from "../src/providers/index.ts";
@@ -51,6 +71,8 @@ describe("AWS scan against the mocked API", () => {
   /** POSTs that aren't a read action Keelson names: must stay empty. */
   const writes: string[] = [];
   const unsigned: string[] = [];
+  /** Every read action sent as a POST, as "<service> <action>". */
+  const posts: string[] = [];
   let restore: () => void;
   const install = (o: Parameters<typeof installMockAws>[0] = {}) => {
     const cf = installMockCloudflare();
@@ -62,10 +84,12 @@ describe("AWS scan against the mocked API", () => {
         methods.add(method);
         const target = new Headers(init?.headers).get("x-amz-target") ?? "";
         if (method === "POST") {
-          // A read of a POST-only API: its service's allowlisted read action, named in X-Amz-Target.
+          // A read of a POST-only API: its service's allowlisted read action, named in X-Amz-Target, or for a REST-JSON
+          // API that answers only POST (Inspector), by its path.
           const service = u.hostname.replace(/^api\./, "").split(".")[0];
-          const action = target.split(".").pop() ?? "";
-          if (!READ_ACTIONS[service]?.includes(action) || !READ_ACTION.test(action)) writes.push(`${service} ${target}`);
+          const action = target ? (target.split(".").pop() ?? "") : (restPostAction(service, u.pathname) ?? `POST ${u.pathname}`);
+          if (!isReadAction(service, action)) writes.push(`${service} ${target}`);
+          posts.push(`${service} ${action}`);
         } else if (init?.body != null || method !== "GET") writes.push(`${method} ${u.href}`);
         const auth = new Headers(init?.headers).get("authorization") ?? "";
         // AWS's address ranges are a public file: it must be read without the access key.
@@ -122,14 +146,114 @@ describe("AWS scan against the mocked API", () => {
     assert.ok(rows.length > 0);
     assert.deepEqual(
       [...new Set(rows.flatMap((r) => Object.keys(r)))].sort(),
-      ["byId", "exposure", "facts", "findings", "group", "id", "kind", "link", "name", "ranges", "region"],
+      ["byId", "exposure", "facts", "findings", "group", "guardedBy", "id", "identity", "kind", "link", "name", "ranges", "region"],
       "a row has no place for anything else",
     );
+    // What a role can do is kept as conclusions: never a policy, an action or an ARN.
+    const identities = rows.flatMap((r) => (r.identity ? [r.identity] : []));
+    assert.ok(identities.some((i) => i.name === "web-task" && i.data.some((d) => d.kind === "secrets" && d.all)));
+    assert.deepEqual([...new Set(identities.flatMap((i) => Object.keys(i)))].sort(), ["admin", "data", "escalates", "kind", "limit", "name"]);
+    assert.ok(!/arn:aws|secretsmanager:|"Statement"/.test(JSON.stringify(identities)));
     const kept = JSON.stringify(rows);
     assert.ok(!/Statement|Principal|Effect|arn:aws/.test(kept), "a row says what a policy amounts to, never the policy or the ARNs it names");
     for (const secret of [MOCK_AWS_SECRET_VALUE, MOCK_AWS_USER_DATA_KEY, MOCK_AWS_TASK_TOKEN, MOCK_AWS_BUILD_PASSWORD, MOCK_AWS_SNS_SECRET, MOCK_AWS_KEY_ID])
       assert.ok(!kept.includes(secret), `a row never holds a credential: ${secret}`);
     assert.ok(!/SECRET|TOKEN|PASSWORD|API_KEY/.test(kept), "nor a variable's name");
+  });
+
+  test("credentials stored in stacks, parameters and services' configuration are found by place and kind, never kept", async () => {
+    const { repo, scanner } = setup();
+    await scanner.start("test").done;
+    assert.deepEqual(writes, []);
+    assert.ok(!posts.some((p) => /^ssm GetParameter/.test(p)), "a parameter's value is never asked for");
+    const failing = (id: string) =>
+      Object.fromEntries(
+        findingsOf(repo)
+          .filter((f) => f.checkId === id)
+          .map((f) => [f.resource, { detail: f.detail, severity: f.severity, confidence: f.confidence }]),
+      );
+    assert.deepEqual(failing("ASC-010"), {
+      "billing-api": {
+        detail: "parameter StripeKey holds a Stripe secret key; template: MasterUserPassword holds a secret-looking value",
+        severity: "high",
+        confidence: null,
+      },
+    });
+    assert.deepEqual(failing("ASC-011"), {
+      "/billing/prod/db-password": { detail: "A String parameter, so its value is stored in clear text", severity: "medium", confidence: "likely" },
+    });
+    assert.deepEqual(failing("ASC-012"), {
+      "billing-web": { detail: "GITHUB_TOKEN holds a GitHub token; DBPassword holds a secret-looking value", severity: "high", confidence: null },
+    });
+    assert.deepEqual(failing("ASC-013"), {
+      "nightly-report": {
+        detail: "SLACK_TOKEN (revision 2) holds a Slack token; REPORT_PASSWORD (revision 1) holds a secret-looking value",
+        severity: "high",
+        confidence: null,
+      },
+    });
+    assert.deepEqual(failing("ASC-014"), { "order-flow": { detail: "definition holds a bearer token", severity: "high", confidence: null } });
+    assert.deepEqual(failing("ASC-015"), {
+      "etl-orders": {
+        detail: "argument --db-password holds a secret-looking value; argument --source-url holds a password in a URL",
+        severity: "high",
+        confidence: null,
+      },
+    });
+    assert.deepEqual(failing("ASC-016"), {
+      storefront: {
+        detail: "app variable STRIPE_SECRET_KEY holds a Stripe secret key; main branch variable API_TOKEN holds a secret-looking value",
+        severity: "high",
+        confidence: null,
+      },
+    });
+    assert.deepEqual(failing("ASC-017"), {
+      "billing-api": {
+        detail: "DATABASE_URL holds a password in a URL; start command holds a token passed on the command line",
+        severity: "high",
+        confidence: null,
+      },
+    });
+    // The places that keep their secrets elsewhere pass, and a terminated environment isn't judged.
+    const resources = new Set(
+      findingsOf(repo)
+        .filter((f) => /^ASC-01[0-7]$/.test(f.checkId))
+        .map((f) => f.resource),
+    );
+    for (const safe of [
+      "network",
+      "billing-worker",
+      "billing-old",
+      "cleanup",
+      "cleanup-flow",
+      "etl-clean",
+      "docs",
+      "status-page",
+      "/billing/prod/api-token",
+      "/billing/prod/log-level",
+    ])
+      assert.ok(!resources.has(safe), `${safe} keeps no credential in its configuration`);
+
+    const stored = JSON.stringify({ findings: findingsOf(repo), snap: snapshotOf(repo), scans: repo.scans.latest(MOCK_AWS_ACCOUNT) });
+    const basicAuth = Buffer.from(`preview:${MOCK_AWS_AMPLIFY_BASIC_AUTH}`).toString("base64");
+    for (const secret of [
+      MOCK_AWS_STACK_KEY,
+      MOCK_AWS_TEMPLATE_PASSWORD,
+      MOCK_AWS_BEANSTALK_TOKEN,
+      MOCK_AWS_BEANSTALK_DB_PASSWORD,
+      MOCK_AWS_BATCH_TOKEN,
+      MOCK_AWS_BATCH_PASSWORD,
+      MOCK_AWS_STATES_BEARER,
+      MOCK_AWS_GLUE_PASSWORD,
+      MOCK_AWS_AMPLIFY_KEY,
+      MOCK_AWS_AMPLIFY_BRANCH_TOKEN,
+      MOCK_AWS_AMPLIFY_BASIC_AUTH,
+      basicAuth,
+      MOCK_AWS_APPRUNNER_PASSWORD,
+      MOCK_AWS_APPRUNNER_COMMAND_TOKEN,
+    ])
+      assert.ok(!stored.includes(secret), `a credential found in configuration is reported by kind, never stored: ${secret}`);
+    assert.ok(!/basicAuth|MasterUserPassword: |StartCommand|StartAt|server\.js/.test(stored), "templates, definitions, commands and basic auth aren't kept");
   });
 
   test("every resource is kept as a row, with how the internet reaches it and who its security groups let in", async () => {
@@ -153,11 +277,13 @@ describe("AWS scan against the mocked API", () => {
         "ECS service",
         "EKS cluster",
         "ElastiCache cluster",
+        "HTTP API",
         "IAM role",
         "IAM user",
         "Lambda function",
         "OpenSearch domain",
         "RDS instance",
+        "REST API",
         "Redshift cluster",
         "S3 bucket",
         "Security group",
@@ -209,7 +335,10 @@ describe("AWS scan against the mocked API", () => {
     assert.equal(one("Lambda function", "thumbnailer").exposure, "Anyone can call its function URL");
     assert.equal(one("Lambda function", "billing-export").exposure, null);
     const service = one("ECS service", "web");
-    assert.deepEqual([service.id, service.exposure, service.facts], ["main/web", null, ["Cluster main", "2 running", "Behind load balancer web-alb"]]);
+    assert.deepEqual(
+      [service.id, service.exposure, service.facts],
+      ["main/web", null, ["Cluster main", "2 running", "Behind load balancer web-alb", "Tasks run as web-task"]],
+    );
     assert.equal(one("EKS cluster", "prod").exposure, "Public endpoint open to anyone");
     const narrowed = one("EKS cluster", "legacy");
     assert.deepEqual([narrowed.region, narrowed.exposure, narrowed.ranges], ["us-east-1", "Public endpoint, 1 allowed range", ["203.0.113.0/24"]]);
@@ -345,6 +474,49 @@ describe("AWS scan against the mocked API", () => {
     );
   });
 
+  test("GuardDuty's and Access Analyzer's findings are listed or confirm Keelson's, and keep no raw finding or full key ID", async () => {
+    const { repo, scanner } = setup();
+    await scanner.start("test").done;
+    const findings = findingsOf(repo);
+    const of = (id: string) => findings.filter((f) => f.checkId === id);
+    assert.deepEqual(
+      of("AMO-008")
+        .map((f) => [f.source, f.severity, f.resource])
+        .sort(),
+      [
+        ["guardduty", "high", "app-server (key …0077, UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS)"],
+        ["guardduty", "high", "i-0web00000000000001 (Backdoor:EC2/C&CActivity.B!DNS)"],
+      ],
+      "below the floor and archived findings aren't listed, and the bucket's is shown on Keelson's own",
+    );
+    assert.match(of("AMO-008").find((f) => f.resource.startsWith("app-server"))!.title, /app-server \(…0077\)/);
+    const bucket = of("AS3-002").find((f) => f.resource === "mock-public-assets")!;
+    assert.deepEqual(bucket.evidence?.alsoReported, [
+      { by: "guardduty", what: "Policy:S3/BucketAnonymousAccessGranted" },
+      { by: "access_analyzer", what: "public access" },
+    ]);
+    assert.deepEqual(
+      of("AID-017").map((f) => [f.source, f.zone, f.resource, f.severity]),
+      [["access_analyzer", "eu-west-1", "fs-0mockshared000001", "medium"]],
+      "another account's resource in the organization's analyzer is that account's",
+    );
+    assert.deepEqual(
+      of("AID-018").map((f) => f.resource),
+      ["vendor-monitoring"],
+    );
+    assert.deepEqual(of("AID-006").find((f) => f.resource === "sam")?.evidence?.alsoReported, [{ by: "access_analyzer", what: "unused console password" }]);
+    // Keelson's other public resources in the region, which the analyzer read in full and didn't report.
+    const silent = findings.filter((f) => f.evidence?.notReported);
+    assert.ok(silent.length > 0 && silent.every((f) => f.zone === "eu-west-1" && f.source === "custom"));
+    assert.deepEqual(silent[0].evidence!.notReported, [{ by: "access_analyzer", where: "the analyzer mock-account in eu-west-1" }]);
+
+    const stored = JSON.stringify([snapshotOf(repo), findings]);
+    assert.ok(!stored.includes(MOCK_AWS_EXFIL_KEY), "an access key is named by its last four characters");
+    assert.ok(!stored.includes("203.0.113.50"), "nothing of a finding's activity is kept");
+    assert.ok(!stored.includes("someone-elses-bucket"));
+    assert.deepEqual(snapshotOf(repo).securityCenter, { imported: 4, corroborated: 2, total: 7 });
+  });
+
   test("findings carry their region, the judgement behind them and a console link", async () => {
     const { repo, scanner } = setup();
     await scanner.start("test").done;
@@ -398,10 +570,73 @@ describe("AWS scan against the mocked API", () => {
     const rows = Object.fromEntries(snap.regions.map((r: { name: string }) => [r.name, r]));
     assert.deepEqual(Object.keys(rows), ["Global", "eu-west-1", "us-east-1"]);
     assert.equal(rows["eu-west-1"].guardDuty, false);
-    assert.ok(rows["eu-west-1"].resources.some((x: { label: string; count: number }) => x.label === "Instances" && x.count === 2));
+    assert.ok(rows["eu-west-1"].resources.some((x: { label: string; count: number }) => x.label === "Instances" && x.count === 4));
     assert.ok(rows.Global.findings.critical > 0);
     assert.deepEqual(snap.ownedDomains, ["mock-aws.example"]);
     assert.ok(snap.coverage.every((c: { ok: boolean }) => c.ok));
+  });
+
+  test("a subnet's network ACL and route table narrow what a security group lets in, everywhere reachability is judged", async () => {
+    const { repo, scanner } = setup();
+    await scanner.start("test").done;
+    const findings = findingsOf(repo);
+    const of = (id: string, group: string) => findings.find((f) => f.checkId === id && f.resource.startsWith(`${group} (`))!;
+
+    // reports-1's group lets anyone reach SSH and MySQL; its subnet's ACL lets only the office reach SSH and denies MySQL.
+    const ssh = of("ANW-001", "reports");
+    assert.equal(ssh.severity, "medium", "one step lower: the ACL keeps the internet out");
+    assert.match(
+      ssh.detail,
+      /the internet doesn't reach the one with a public address on these ports: network ACL acl-0reports00000001 lets only some addresses in on tcp 22/,
+    );
+    assert.deepEqual(ssh.evidence?.admits, [MOCK_KNOWN.office], "who really reaches SSH: the office, through the ACL");
+    assert.ok(ssh.evidence?.chain?.some((c) => c.label === "Kept out by its subnet" && c.value.includes(MOCK_AWS_REPORTS_IP)));
+    const mysql = of("ANW-002", "reports");
+    assert.equal(mysql.severity, "medium");
+    assert.match(mysql.detail, /network ACL acl-0reports00000001 denies tcp 3306/);
+    assert.equal(mysql.evidence?.admits, undefined, "nobody reaches MySQL through the ACL");
+
+    // batch-1's group lets anyone reach RDP, but its subnet's routes send replies to a NAT gateway.
+    const rdp = of("ANW-001", "batch");
+    assert.equal(rdp.severity, "medium");
+    assert.match(rdp.detail, /route table rtb-0private000000001 has no route to an internet gateway/);
+    assert.ok(!rdp.evidence?.admits?.includes("0.0.0.0/0"), "the internet isn't among who reaches it");
+
+    // The default ACL and the main route table let everything through: web-1's SSH is as before.
+    assert.equal(of("ANW-001", "admin-access").severity, "high");
+    assert.match(of("ANW-001", "admin-access").detail, /reachable on 1 public address: web-1/);
+
+    const snap = snapshotOf(repo);
+    assert.ok(snap.coverage.find((c: { key: string }) => c.key === "networkAcls").ok);
+    const exposure = (ip: string) => (snap.links as NonNullable<ScanSnapshot["links"]>).awsExposure!.find((e) => e.ip === ip)!;
+    assert.deepEqual(exposure(MOCK_AWS_REPORTS_IP).open, [], "nothing on reports-1 is open to anyone once its ACL is applied");
+    assert.deepEqual(exposure(MOCK_AWS_REPORTS_IP).ranges, [MOCK_KNOWN.office]);
+    assert.deepEqual(exposure(MOCK_AWS_BATCH_IP).open, []);
+    const row = (id: string) => (snap.resources as { rows: ResourceRow[] }).rows.find((r) => r.id === id)!;
+    assert.deepEqual(row("i-0reports000000001").ranges, [MOCK_KNOWN.office], "the instance's row lets in what its subnet lets through");
+    assert.match(
+      row("i-0batch0000000001").exposure!,
+      /^Public address 198\.51\.100\.82, but its subnet's route table rtb-0private000000001 has no route to an internet gateway$/,
+    );
+    assert.equal(row("i-0web00000000000001").exposure, `Public address ${MOCK_AWS_IP}`);
+  });
+
+  test("without the network ACLs and route tables, reachability is judged from security groups alone, and the missing read is a gap", async () => {
+    restore();
+    install({ deny: [/Action=DescribeNetworkAcls/] });
+    const { repo, scanner } = setup();
+    await scanner.start("test").done;
+    const snap = snapshotOf(repo);
+    const gap = snap.coverage.find((c: { key: string }) => c.key === "networkAcls");
+    assert.equal(gap.ok, false);
+    assert.match(gap.permission, /ec2:DescribeNetworkAcls/);
+    const findings = findingsOf(repo);
+    const of = (id: string, group: string) => findings.find((f) => f.checkId === id && f.resource.startsWith(`${group} (`))!;
+    assert.equal(of("ANW-001", "reports").severity, "high", "never passed or lowered on what wasn't read");
+    assert.deepEqual(of("ANW-001", "reports").evidence?.admits, ["0.0.0.0/0"]);
+    assert.equal(of("ANW-001", "batch").severity, "high");
+    restore();
+    install();
   });
 
   test("a region that refuses the access key is skipped, and the rest of the account is still checked", async () => {
@@ -440,6 +675,129 @@ describe("AWS scan against the mocked API", () => {
     );
     restore();
     install();
+  });
+
+  test("what is inside instances comes from Inspector, or from Systems Manager's inventory matched with Grype, and only conclusions are kept", async () => {
+    const WEB = "i-0web00000000000001";
+    const WORKER = "i-0worker0000000001";
+    const { repo, scanner } = setup();
+    posts.length = 0;
+    await scanner.start("test").done;
+    const of = (id: string, instance: string) => findingsOf(repo).find((f) => f.checkId === id && f.resource.includes(instance));
+    // web-1: Inspector scans it, and anyone reaches it on its public address.
+    const web = of("AEC-016", WEB)!;
+    assert.deepEqual([web.severity, web.confidence], ["critical", null], "Inspector's own findings aren't a guess");
+    assert.match(web.detail, new RegExp(`openssl 3\\.0\\.2-0ubuntu1\\.10 → 0:3\\.0\\.2-0ubuntu1\\.12 \\(${MOCK_KEV}\\)`));
+    assert.match(of("AEC-017", WEB)!.detail, new RegExp(MOCK_HOST_CVE.both));
+    // worker-1: a tag keeps Inspector off it, so its inventory is matched with Grype, given Amazon Linux 2023 to read its advisories.
+    const worker = of("AEC-016", WORKER)!;
+    assert.equal(worker.confidence, "likely");
+    assert.match(worker.detail, /openssh-server 8\.7p1-38\.amzn2023\.0\.4/);
+    assert.ok(of("AEC-017", WORKER), "curl's high vulnerability with a fix");
+
+    // Published for Sonar: what has a public address, with its network software's versions and every ID found.
+    const snap = snapshotOf(repo) as ScanSnapshot;
+    const links = snap.links!.awsHostVulns as HostVulnLink[];
+    assert.deepEqual(
+      links.map((l) => [l.ip, l.resource, l.via, l.truncated]),
+      [[MOCK_AWS_IP, WEB, "scanner", false]],
+    );
+    assert.deepEqual(links[0].software?.map((p) => p.name).sort(), ["libssl3", "nginx-core", "openssh-server", "openssl", "postgresql-14"]);
+    assert.ok(links[0].ids.includes(MOCK_HOST_CVE.both) && links[0].ids.includes("USN-9301-1"), "every ID, aliases included");
+    assert.ok(!JSON.stringify(snap).includes("mock-lib"), "an instance's other packages aren't kept");
+    assert.ok(snap.coverage.every((c: { ok: boolean }) => c.ok));
+
+    // A second scan reads one page of each unchanged inventory: the rest is kept from the first.
+    const pages = () => posts.filter((p) => p === "ssm ListInventoryEntries").length;
+    const first = pages();
+    assert.ok(first > 2, "web-1's inventory is more than a page");
+    posts.length = 0;
+    await scanner.start("test").done;
+    assert.equal(pages(), 2, "one page each for web-1 and worker-1");
+    assert.ok(of("AEC-016", WORKER), "and worker-1 is still judged from it");
+  });
+
+  test("without Grype or Inspector, what the other reads is still judged, and the one missing is a coverage gap", async () => {
+    restore();
+    install({ anchore: { missing: ["grype"] } });
+    let { repo, scanner } = setup();
+    await scanner.start("test").done;
+    let snap = snapshotOf(repo);
+    assert.equal(snap.coverage.find((c: { key: string }) => c.key === "grype")?.ok, false);
+    assert.ok(
+      findingsOf(repo).some((f) => f.checkId === "AEC-016" && f.resource.includes("i-0web00000000000001")),
+      "Inspector's instance is judged",
+    );
+    assert.ok(!findingsOf(repo).some((f) => f.resource.includes("i-0worker0000000001") && /^AEC-01[67]$/.test(f.checkId)), "the other isn't");
+    assert.ok(snap.checks["AEC-016"], "a missing Grype doesn't skip the checks");
+
+    restore();
+    install({ deny: [/^inspector2\./] });
+    ({ repo, scanner } = setup());
+    await scanner.start("test").done;
+    snap = snapshotOf(repo);
+    const gap = snap.coverage.find((c: { key: string }) => c.key === "inspector");
+    assert.equal(gap?.ok, false);
+    assert.match(gap.permission, /inspector2:ListFindings/);
+    // Without Inspector both instances' inventories are matched with Grype (whose mock knows nothing in web-1's packages).
+    assert.ok(findingsOf(repo).some((f) => f.checkId === "AEC-017" && f.resource.includes("i-0worker0000000001") && f.confidence === "likely"));
+    assert.ok(!findingsOf(repo).some((f) => f.resource.includes("i-0web00000000000001") && /^AEC-01[67]$/.test(f.checkId)));
+    const link = (snap.links.awsHostVulns as HostVulnLink[]).find((l) => l.ip === MOCK_AWS_IP)!;
+    assert.deepEqual([link.via, link.source, link.ids], ["inventory", "Systems Manager inventory, matched with Grype", []]);
+    restore();
+    install();
+  });
+
+  test("API Gateway: open routes, protection an API's own endpoint skips, a private API anyone can reach, old TLS, and Cloudflare skipped", async () => {
+    const { repo, scanner } = setup({ cloudflare: true });
+    await scanner.start("setup").done;
+    await scanner.start("manual").done;
+    const findings = findingsOf(repo);
+    const of = (id: string) =>
+      findings
+        .filter((f) => f.checkId === id)
+        .map((f) => `${f.resource}: ${f.severity}`)
+        .sort();
+    // One finding per API, rated by what its open routes can do; the office-only API isn't one.
+    assert.deepEqual(of("AAG-001"), ["orders-api (a1b2c3d4e5): medium", "storefront (s7f8r0nt01): low"]);
+    const orders = findings.find((f) => f.checkId === "AAG-001" && f.resource.startsWith("orders-api"))!;
+    assert.match(orders.detail, /POST \/orders, ANY \/\{proxy\+\}$/, "the routes, without the CORS preflight or the mock");
+    assert.equal(orders.confidence, "likely");
+    assert.deepEqual(of("AAG-002"), ["storefront (s7f8r0nt01): medium"]);
+    assert.match(findings.find((f) => f.checkId === "AAG-002")!.detail, /E2MOCKDIST00002.*s7f8r0nt01\.execute-api\.eu-west-1\.amazonaws\.com/);
+    assert.deepEqual(of("AAG-003"), ["internal-admin (pr1v4teap1): high"]);
+    assert.deepEqual(of("AAG-004"), ["gateway.mock-aws.example: medium"]);
+    assert.deepEqual(of("AAG-005"), ["orders-api (a1b2c3d4e5): low"], "the storefront is behind a web ACL, and its only route reads");
+    assert.deepEqual(of("XP-055"), ["partners (h7t7p9api1): medium"]);
+    assert.match(findings.find((f) => f.checkId === "XP-055")!.detail, /partners\.mock\.example .*d-p4rtn3rs00\.execute-api/);
+
+    // Who a resource policy lets in is kept as ranges: the reports API answers only the office.
+    const snap = snapshotOf(repo) as ScanSnapshot;
+    const results = Object.keys(snap.checks ?? {});
+    assert.ok(results.includes("AAG-001"));
+    const reports = snap.resources!.rows.find((r) => r.kind === "REST API" && r.name === "reports")!;
+    assert.deepEqual([reports.id, reports.ranges], ["r3p0rtsap1", [MOCK_KNOWN.office]]);
+    assert.match(reports.exposure!, /^Internet-facing at r3p0rtsap1\.execute-api\.eu-west-1\.amazonaws\.com$/);
+    const partners = snap.resources!.rows.find((r) => r.kind === "HTTP API")!;
+    assert.equal(partners.exposure, null, "its default endpoint is off: only its custom domain answers");
+    assert.ok(partners.facts.includes("At partners.mock-aws.example") && partners.facts.includes("To load balancer web-alb"));
+    const internal = snap.resources!.rows.find((r) => r.name === "internal-admin")!;
+    assert.ok(internal.findings.high > 0, "a row counts the findings that name its ID");
+    const domain = snap.resources!.rows.find((r) => r.kind === "API Gateway custom domain" && r.id === "partners.mock-aws.example")!;
+    assert.equal(domain.exposure, "Internet-facing at d-p4rtn3rs00.execute-api.eu-west-1.amazonaws.com");
+
+    // What the map follows: the names each API answers at, and where its routes lead, never an ARN or a policy.
+    const apis = snap.links!.awsApis!;
+    const store = apis.find((a) => a.id === "s7f8r0nt01")!;
+    assert.deepEqual(store.domains, [{ name: "gateway.mock-aws.example", path: "" }]);
+    assert.equal(store.endpoint, "s7f8r0nt01.execute-api.eu-west-1.amazonaws.com");
+    assert.deepEqual(store.targets, [{ kind: "http", id: "web-alb-1234567890.eu-west-1.elb.amazonaws.com", routes: [{ route: "GET /products", open: true }] }]);
+    assert.deepEqual(
+      apis.find((a) => a.id === "a1b2c3d4e5")!.targets.map((t) => [t.kind, t.id, t.routes.map((r) => r.route)]),
+      [["lambda", "thumbnailer", ["POST /orders", "ANY /{proxy+}"]]],
+    );
+    const kept = JSON.stringify(apis) + JSON.stringify(snap.resources!.rows.filter((r) => /API|custom domain/.test(r.kind)));
+    assert.ok(!/arn:aws|Statement|execute-api:Invoke/.test(kept), "no ARN and no policy is kept");
   });
 
   test("checks that span providers compare AWS with the entity's Cloudflare and Vercel accounts", async () => {
@@ -682,7 +1040,14 @@ test("requests are signed as AWS's published example is", () => {
 });
 
 test("the AWS client sends a POST only for a read action it names", async () => {
-  for (const [service, actions] of Object.entries(READ_ACTIONS)) for (const a of actions) assert.match(a, READ_ACTION, `${service}:${a} reads`);
+  // Every read action starts with a read verb, except the few named in NAMED_READS (CloudTrail's LookupEvents), each also in READ_ACTIONS.
+  for (const [service, actions] of Object.entries(READ_ACTIONS))
+    for (const a of actions) if (!NAMED_READS[service]?.includes(a)) assert.match(a, READ_ACTION, `${service}:${a} reads`);
+  for (const [service, actions] of Object.entries(NAMED_READS))
+    for (const a of actions) assert.ok(READ_ACTIONS[service]?.includes(a), `${service}:${a} is listed`);
+  assert.deepEqual(NAMED_READS, { cloudtrail: ["LookupEvents"] }, "a read action without a read verb is added only after checking it reads");
+  for (const a of ["StopLogging", "DeleteTrail", "CreateTrail", "PutEventSelectors", "UpdateTrail", "StartLogging", "LookupEventsAndDelete"])
+    assert.equal(isReadAction("cloudtrail", a), false, `cloudtrail:${a} is refused`);
   const { AwsClient } = await import("../src/providers/aws/client.ts");
   const client = new AwsClient(parseCredentials(MOCK_AWS_TOKEN)!);
   for (const [service, action] of [
@@ -692,6 +1057,15 @@ test("the AWS client sends a POST only for a read action it names", async () => 
     ["unknown", "ListThings"],
   ])
     await assert.rejects(client.rpc(service, "us-east-1", action), /isn't a read action/, `${service}:${action} is refused before anything is sent`);
+  for (const [service, paths] of Object.entries(REST_POSTS))
+    for (const action of Object.keys(paths)) assert.ok(READ_ACTIONS[service]?.includes(action), `${service}:${action} is a named read action`);
+  for (const [service, action] of [
+    ["inspector2", "CreateSbomExport"],
+    ["inspector2", "Enable"],
+    ["inspector2", "UpdateConfiguration"],
+    ["ssm", "ListInventoryEntries"],
+  ])
+    await assert.rejects(client.restPost(service, "us-east-1", action), /isn't a read action/, `${service}:${action} is refused before anything is sent`);
 });
 
 test("credentials: a long-lived key pair, and nothing else", () => {

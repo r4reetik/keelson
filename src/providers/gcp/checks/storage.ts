@@ -15,7 +15,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://cloud.google.com/storage/docs/public-access-prevention",
       requires: ["buckets", "bucketIam"],
-      attackPath: true,
       title: "Cloud Storage bucket anyone can read or write",
       why: "The bucket's IAM policy or ACL gives a role to allUsers or allAuthenticatedUsers (anyone signed in to any Google account). Anyone can list or download its objects; where the role writes, anyone can also replace them, which turns a site's scripts or a pipeline's artifacts into theirs.",
       fix: "1. In Cloud Storage → the bucket → Permissions, remove the roles granted to allUsers and allAuthenticatedUsers, and switch Public access prevention to Enforced. 2. If the bucket serves a public website, serve it through a load balancer with Cloud CDN and keep the bucket private, or at least keep the grant to Storage Object Viewer.",

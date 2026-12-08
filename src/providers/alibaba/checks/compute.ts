@@ -6,6 +6,7 @@
 
 import { defineChecks, list, opens } from "./define.ts";
 import { GLOBAL } from "../types.ts";
+import { groupsThrough } from "../paths.ts";
 
 export default defineChecks(
   {
@@ -59,7 +60,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://www.alibabacloud.com/help/en/ecs/user-guide/attach-an-instance-ram-role-to-an-ecs-instance",
       requires: ["instances", "securityGroups", "ramRoles", "ramPolicies"],
-      attackPath: true,
       title: "Internet-facing instance runs with administrator access",
       why: "The instance has a public address, its security group lets the internet in, and its RAM role is an administrator. A vulnerability in anything it serves can be turned into the role's credentials, and so into the whole account.",
       fix: "1. Give the instance a role with only the permissions its software needs. 2. Require tokens for its metadata service (Security Hardening Mode). 3. Put it behind a load balancer and remove its public address.",
@@ -69,7 +69,6 @@ export default defineChecks(
       severity: "medium",
       docs: "https://www.alibabacloud.com/help/en/ecs/user-guide/ssh-key-pairs",
       requires: ["instances", "securityGroups", "networkInterfaces"],
-      attackPath: true,
       title: "Internet-facing Linux instance signs in with a password over SSH",
       why: "The instance has no SSH key pair, so it was set up to sign in with a password, which Alibaba Cloud's public Linux images accept over SSH. Its security group lets the whole internet reach port 22, where passwords are guessed around the clock, and one weak or reused password is a shell on the server.",
       fix: "1. In the ECS console → the instance → Bind Key Pair, attach an SSH key pair: Alibaba Cloud then turns password sign-in off on its Linux images. 2. Restrict port 22 to your office or VPN range, or remove it and connect with Workbench or Cloud Assistant, which need no inbound port.",
@@ -119,8 +118,14 @@ export default defineChecks(
             confidence: i.userDataSecret ? "likely" : undefined,
             link,
           });
-        // Reachable: a public address, and a security group that lets the internet in on something.
-        const open = (r.securityGroups ?? []).filter((g) => i.securityGroups.includes(g.id) && g.open.length);
+        // Reachable: a public address, and a security group that lets the internet in on something, past its vSwitch's
+        // network ACL and Cloud Firewall.
+        const open = groupsThrough(
+          inv,
+          r,
+          { vSwitchId: i.vSwitchId, publicIp: i.publicIp },
+          (r.securityGroups ?? []).filter((g) => i.securityGroups.includes(g.id)),
+        ).filter((g) => g.open.length);
         const role = i.role ? roles.get(i.role) : undefined;
         if (!i.publicIp || !open.length || !role || !inv.roles || !inv.admins || !r.securityGroups) continue;
         report("LEC-007", {
@@ -170,8 +175,13 @@ export default defineChecks(
           const nics = r.interfaces.filter((n) => n.owner === i.id);
           const address = i.publicIp ?? nics.find((n) => n.publicIp)?.publicIp ?? null;
           if (!address) continue;
-          const groups = r.securityGroups.filter((g) => [...i.securityGroups, ...nics.flatMap((n) => n.securityGroups)].includes(g.id));
-          const ssh = groups.filter((g) => opens(g, 22));
+          // Each address's groups as its vSwitch's network ACL and Cloud Firewall leave them.
+          const of = (ids: string[]) => r.securityGroups!.filter((g) => ids.includes(g.id));
+          const groups = [
+            ...groupsThrough(inv, r, { vSwitchId: i.vSwitchId, publicIp: i.publicIp }, of(i.securityGroups)),
+            ...nics.flatMap((n) => groupsThrough(inv, r, n, of(n.securityGroups))),
+          ];
+          const ssh = groups.filter((g) => opens(g, 22)).filter((g, k, all) => all.findIndex((x) => x.id === g.id) === k);
           if (!ssh.length) continue;
           const resource = i.name ? `${i.name} (${i.id})` : i.id;
           report("LEC-009", {

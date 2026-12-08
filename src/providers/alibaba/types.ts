@@ -8,6 +8,8 @@ import type { AddressHistory } from "../../shared/api.ts";
 import type { ImageBacklog, ImageHighlights } from "../../core/images.ts";
 import type { ImagesSnapshot, WorkloadLink } from "../../shared/images.ts";
 import type { AlibabaContainerGroup, AlibabaRegistry } from "./images.ts";
+import type { NetworkAcl } from "../../core/network-acl.ts";
+import type { DanglingLookups } from "../../core/dangling-dns.ts";
 
 /** The name findings use for resources that aren't in a region (RAM, OSS settings, CDN, DNS). */
 export const GLOBAL = "Global";
@@ -151,6 +153,8 @@ export interface AlibabaInstance {
   /** "classic" or "vpc". */
   network: string;
   securityGroups: string[];
+  /** The vSwitch it is in, whose network ACL filters what reaches it. Absent in older scans. */
+  vSwitchId?: string | null;
   /** "linux" or "windows"; null when unknown. */
   os: string | null;
   /** Signs in with an SSH key pair rather than a password (Linux). */
@@ -173,6 +177,42 @@ export interface AlibabaInterface {
   kind: string;
   /** The instance ID, or what owns it. */
   owner: string | null;
+  /** The vSwitch it is in, whose network ACL filters what reaches it; null for addresses Alibaba Cloud manages. Absent in older scans. */
+  vSwitchId?: string | null;
+}
+
+/** A VPC network ACL, its rules in priority order, and the vSwitches it filters. */
+export interface AlibabaNetworkAcl extends NetworkAcl {
+  vpcId: string | null;
+  vSwitches: string[];
+}
+
+/**
+ * One inbound policy of Cloud Firewall's internet border, reduced to what decides who reaches an address. Sources and
+ * destinations are ranges; null when they are named another way (a region, a domain), which Keelson can't turn into
+ * addresses. `exact` is false when the policy matches less than its addresses and ports say (an application, a time
+ * window), so a drop policy can't be relied on.
+ */
+export interface AlibabaFirewallRule {
+  order: number;
+  action: "allow" | "deny";
+  /** "all", "tcp", "udp" or "icmp". */
+  protocol: string;
+  /** Port ranges; null: every port. */
+  ports: [number, number][] | null;
+  sources: string[] | null;
+  destinations: string[] | null;
+  exact: boolean;
+}
+
+/**
+ * Cloud Firewall's internet border, a paid product: whether the account has it, the public addresses whose protection
+ * is on, and its inbound policies in order. Traffic no policy matches is let through.
+ */
+export interface AlibabaCloudFirewall {
+  on: boolean;
+  protected: string[];
+  rules: AlibabaFirewallRule[];
 }
 
 export interface AlibabaDisk {
@@ -348,6 +388,8 @@ export interface AlibabaRegion {
   images: AlibabaImage[] | null;
   launchTemplates: AlibabaLaunchTemplate[] | null;
   vpcs: { id: string; flowLogs: boolean | null }[] | null;
+  /** Network ACLs and the vSwitches they filter; null when unreadable, undefined in older scans. */
+  networkAcls?: AlibabaNetworkAcl[] | null;
   databases: AlibabaDatabase[] | null;
   loadBalancers: AlibabaLoadBalancer[] | null;
   serverGroups?: AlibabaServerGroup[] | null;
@@ -368,6 +410,8 @@ export interface AlibabaDomain {
   name: string;
   /** Enabled host records; null when they couldn't be read. */
   records: AlibabaDnsRecord[] | null;
+  /** Enabled NS records below the domain's apex: the subdomains it delegates, with their nameservers. Absent from scans made before they were read. */
+  delegations?: { name: string; ns: string[] }[];
 }
 
 export interface AlibabaCdnDomain {
@@ -407,10 +451,19 @@ export interface AlibabaInventory {
   /** Regions that refused the AccessKey: left out, not failed. */
   skippedRegions: string[];
   trails: AlibabaTrail[] | null;
+  /** Cloud Firewall's internet border; `on` false when the account doesn't have it, null when unreadable, undefined in older scans. */
+  cloudFirewall?: AlibabaCloudFirewall | null;
   /** Instances Security Center protects (its agent is online), by instance ID; null when unreadable. */
   protectedInstances: Set<string> | null;
+  /**
+   * Security Center's urgent and suspicious alerts that nobody has handled (detectors.ts). Empty where Security Center
+   * isn't opened; null when unreadable, undefined in scans from before they were read.
+   */
+  securityAlerts?: AlibabaAlert[] | null;
   cdnDomains: AlibabaCdnDomain[] | null;
   domains: AlibabaDomain[] | null;
+  /** What public DNS says about the domains' CNAME targets and delegated subdomains (src/core/dangling-dns.ts); absent when not asked. */
+  dangling?: DanglingLookups | null;
   /** Addresses Keelson saw leave the account, from the address history. */
   released: AddressHistory["released"];
   /** Container Registry instances and their images; null when unreadable, undefined before they're read. */
@@ -419,4 +472,18 @@ export interface AlibabaInventory {
   containerGroups?: AlibabaContainerGroup[] | null;
   /** The images this scan looked at and what Trivy found in each, with the workloads known in the entity (set by the provider). */
   images?: { snapshot: ImagesSnapshot; scans: Map<string, ImageHighlights>; workloads: WorkloadLink[]; later?: ImageBacklog | null };
+}
+
+/** A Security Center alert, reduced: never its details, which hold command lines, file paths, addresses and hashes. */
+export interface AlibabaAlert {
+  /** Its name, in English: "Reverse shell", "Unusual login"… at most 200 characters. */
+  name: string;
+  /** Its type, in English: "Webshell", "Unusual logon"… */
+  type: string;
+  /** Security Center's level: serious ("urgent" in the console) or suspicious. */
+  level: "serious" | "suspicious";
+  /** The instance it is on, or the asset Security Center names when it isn't an instance. */
+  resource: string;
+  firstSeen: string | null;
+  lastSeen: string | null;
 }

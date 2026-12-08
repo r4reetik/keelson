@@ -80,6 +80,7 @@ describe("Vercel scan against the mocked API", () => {
       "VDM-001",
       "VDM-002",
       "VDM-003",
+      "VDM-004",
       "VMN-002",
       "VMN-003",
       "VMN-004",

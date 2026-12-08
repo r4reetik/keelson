@@ -8,6 +8,7 @@ import type { AddressHistory } from "../../shared/api.ts";
 import type { ImageBacklog, ImageHighlights } from "../../core/images.ts";
 import type { ImagesSnapshot, WorkloadLink } from "../../shared/images.ts";
 import type { GcpSourceKey } from "./sources.ts";
+import type { DanglingLookups } from "../../core/dangling-dns.ts";
 
 /** A finding's zone for what isn't in a region: IAM, firewall rules, buckets, DNS, BigQuery, Pub/Sub, secrets and API keys. */
 export const GLOBAL = "Global";
@@ -98,7 +99,59 @@ export interface GcpNetwork {
   name: string;
   /** A legacy network: one address range, no subnetworks. */
   legacy: boolean;
+  /** "before": its network firewall policies are evaluated before its VPC firewall rules (BEFORE_CLASSIC_FIREWALL). Absent: after, Google's default. */
+  policyOrder?: "after" | "before";
   subnets: { name: string; region: string; flowLogs: boolean; privateGoogleAccess: boolean }[];
+}
+
+/**
+ * A rule of a firewall policy (an organization's or folder's hierarchical policy, or a network firewall policy), reduced
+ * to what deciding who reaches an instance needs. Ingress rules only.
+ */
+export interface GcpPolicyRule {
+  priority: number;
+  /** The name it was given, if any: not unique. */
+  name: string | null;
+  /** "inspect": apply_security_profile_group, which lets the traffic through to be inspected. */
+  action: "allow" | "deny" | "goto_next" | "inspect";
+  disabled: boolean;
+  /** Source ranges; 0.0.0.0/0 and ::/0 for a rule whose source is the internet as a network type. */
+  sources: string[];
+  /** Sources Keelson can't turn into ranges: "countries CN, RU", "address group office", "domain names", "threat intelligence lists". */
+  unresolved: string[];
+  /** Matches only traffic from inside Google Cloud (VPC networks, secure tags, a non-internet network type): never the internet. */
+  internalOnly: boolean;
+  rules: { protocol: string; ports: string[] }[];
+  targetServiceAccounts: string[];
+  /** Targets instances by secure tags, which Keelson doesn't read. */
+  bySecureTags: boolean;
+  /** The networks it is limited to (hierarchical policies); empty: every network. */
+  targetNetworks: string[];
+  /** Applies to load balancers' proxies or forwarding rules, not to instances. */
+  forLoadBalancers: boolean;
+  /** Has destination conditions (ranges, address groups, countries…) Keelson doesn't follow for an instance. */
+  destination: boolean;
+}
+
+/** A firewall policy in force on a network. */
+export interface GcpFirewallPolicy {
+  /** Its resource name: a number for an organization's or folder's policy. */
+  id: string;
+  /** Its short name, or the resource name when it has none. */
+  name: string;
+  kind: "hierarchy" | "network" | "regional";
+  /** The association's priority, for network firewall policies. */
+  priority: number | null;
+  rules: GcpPolicyRule[];
+}
+
+/** The firewall policies in force on one network in one region, as Compute Engine's getEffectiveFirewalls gives them. */
+export interface GcpEffectivePolicies {
+  network: string;
+  region: string;
+  order: "after" | "before";
+  /** Hierarchical policies from the organization down, then network firewall policies. */
+  policies: GcpFirewallPolicy[];
 }
 
 export interface GcpInstance {
@@ -381,6 +434,11 @@ export interface GcpInventory {
   orgPolicies: Record<string, GcpOrgPolicy> | null;
   /** How many people Google tells about security notices for the project, inherited ones included. */
   securityContacts: number | null;
+  /**
+   * Security Command Center's active, unmuted findings about the project of medium severity and above (detectors.ts).
+   * Empty where Security Command Center isn't activated; null when unreadable, undefined in scans from before it was read.
+   */
+  securityCommandCenter?: GcpSccFinding[] | null;
   apiKeys: GcpApiKey[] | null;
   /** Project-wide metadata: OS Login and SSH keys, and credentials in its values. */
   projectMetadata: { osLogin: boolean; osLogin2fa: boolean; sshKeys: boolean; secrets: { key: string; kind: string; likely: boolean }[] } | null;
@@ -388,6 +446,11 @@ export interface GcpInventory {
   instances: GcpInstance[] | null;
   templates: GcpTemplate[] | null;
   firewalls: GcpFirewallRule[] | null;
+  /**
+   * The firewall policies in force where the project's instances run, per network and region; null when they couldn't
+   * be read, and then the VPC's own rules are judged alone. Absent in fixtures made before they were read.
+   */
+  firewallPolicies?: GcpEffectivePolicies[] | null;
   networks: GcpNetwork[] | null;
   addresses: GcpAddress[] | null;
   images: GcpImage[] | null;
@@ -404,6 +467,8 @@ export interface GcpInventory {
   functions: GcpFunction[] | null;
   runServices: GcpRunService[] | null;
   dnsZones: GcpDnsZone[] | null;
+  /** What public DNS says about the public zones' CNAME targets and delegated subdomains (src/core/dangling-dns.ts); absent when not asked. */
+  dangling?: DanglingLookups | null;
   registries: GcpRegistry[] | null;
 
   /** Addresses the project held at its last complete scan and doesn't now. */
@@ -412,4 +477,19 @@ export interface GcpInventory {
   containerImages?: { snapshot: ImagesSnapshot; scans: Map<string, ImageHighlights>; workloads: WorkloadLink[]; later?: ImageBacklog | null } | null;
   /** Docker images in the project's Artifact Registry repositories, as listed. */
   registryImages: GcpRegistryImage[] | null;
+}
+
+/** A Security Command Center finding, reduced to what Keelson shows: never its source properties, which hold addresses and emails. */
+export interface GcpSccFinding {
+  /** THREAT findings are listed on their own; the others only confirm Keelson's (a misconfiguration it already found). */
+  class: "THREAT" | "MISCONFIGURATION" | "VULNERABILITY" | "OBSERVATION" | "TOXIC_COMBINATION";
+  /** Its category: "PUBLIC_BUCKET_ACL", "Persistence: IAM Anomalous Grant"… */
+  category: string;
+  severity: "CRITICAL" | "HIGH" | "MEDIUM";
+  /** The resource's short name: the last part of its full resource name (a bucket's, an instance's, a firewall rule's). */
+  resource: string;
+  /** Its kind, as Security Command Center names it ("google.compute.Instance"), when given. */
+  resourceType: string | null;
+  /** When the activity or the problem was last seen. */
+  eventTime: string | null;
 }

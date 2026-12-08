@@ -14,7 +14,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/",
       requires: ["dnsRecords"],
-      attackPath: true,
       title: "DNS record points at GitLab Pages, but no Pages site in the entity uses it",
       why: "The record sends visitors to GitLab Pages, yet none of the entity's GitLab groups has a Pages site with this hostname. GitLab asks for a verification record before it serves a custom domain, so a stranger needs that record too; but a record left from a site that was deleted, with its verification record still in DNS, lets whoever recreates the site's address serve content under your name.",
       fix: "1. If the site moved or was retired, delete the DNS record in Cloudflare, and the _gitlab-pages-verification-code TXT record beside it. 2. If it should be live, add the hostname under the project's Deploy → Pages → Domains and verify it.",

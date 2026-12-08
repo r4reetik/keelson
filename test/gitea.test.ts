@@ -158,6 +158,7 @@ describe("a scan", () => {
       [],
     );
     assert.deepEqual(failed(out), [
+      "TEA-001 web/.gitea/workflows/test-on-comment.yml",
       "TEB-001 infra:main",
       "TEB-001 web:main",
       "TEB-002 docs:main",
@@ -183,6 +184,11 @@ describe("a scan", () => {
     assert.equal(by("TEI-001", "ben").severity, "high", "an owner without a second factor");
     assert.equal(by("TEI-001", "gus").severity, "medium");
     assert.equal(by("TER-001", "web").confidence, "confirmed");
+    // Anyone who can comment on the public repository's pull requests runs their code with the registry's password.
+    const pwn = by("TEA-001", "web/.gitea/workflows/test-on-comment.yml");
+    assert.equal(pwn.severity, "high");
+    assert.match(pwn.detail!, /issue_comment fetches the pull request's code in a script and runs it in job test.*REGISTRY_PASSWORD/);
+    assert.equal(pwn.link, `${MOCK_GITEA_BASE}/platform/web/src/branch/main/.gitea/workflows/test-on-comment.yml#L11`);
     assert.match(by("TER-002", "infra").detail!, /code\.partner\.example/);
     assert.equal(by("TEB-001", "web:main").link, `${MOCK_GITEA_BASE}/platform/web/settings/branches`);
     // The second rule is the one that covers "main": the first is for release branches.
@@ -233,13 +239,24 @@ describe("a scan", () => {
     mock({ onRequest: (url) => /\/git\/blobs\//.test(url.pathname) && blobs.push(url.pathname), anchore: { onSyft: (files) => given.push(files) } });
     const repo = freshRepo();
     const out = await scan(repo);
-    // Six dependency files across three repositories; the source files beside them were listed and left alone.
-    assert.equal(blobs.length, 6);
+    // Seven dependency files and workflows across three repositories; the source files beside them were listed and left alone.
+    assert.equal(blobs.length, 7);
     const fetched = given.flat().sort();
-    assert.deepEqual(fetched, [".gitea/workflows/ci.yml", "go.mod", "go.sum", "package-lock.json", "package.json", "requirements.txt"]);
+    assert.deepEqual(fetched, [
+      ".gitea/workflows/ci.yml",
+      ".gitea/workflows/test-on-comment.yml",
+      "go.mod",
+      "go.sum",
+      "package-lock.json",
+      "package.json",
+      "requirements.txt",
+    ]);
     assert.ok(!fetched.includes(MOCK_GITEA_SOURCE_FILE));
     const cache = repo.cache.for(MOCK_GITEA_ACCOUNT);
-    assert.ok(!JSON.stringify(cache.keys("").map((k) => cache.get(k))).includes(MOCK_GITEA_SOURCE_CONTENT));
+    const stored = JSON.stringify(cache.keys("").map((k) => cache.get(k)));
+    assert.ok(!stored.includes(MOCK_GITEA_SOURCE_CONTENT));
+    // What a workflow does is kept, never its text.
+    assert.ok(stored.includes("REGISTRY_PASSWORD") && !stored.includes("make test") && !stored.includes("git fetch origin"));
 
     const by = (id: string) => out.evaluation.findings.find((f) => f.checkId === id && !f.pass)!;
     assert.equal(by("TED-001").severity, "critical");

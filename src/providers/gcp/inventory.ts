@@ -10,6 +10,7 @@
 
 import { secretInVariables, secretKindIn } from "../../core/secret-patterns.ts";
 import { GcpError, type GcpClient, type Json } from "./client.ts";
+import { readSecurityCommandCenter } from "./detectors.ts";
 import { GCP_APIS } from "../../shared/gcp.ts";
 import type { ProgressEvent } from "../../core/types.ts";
 import type {
@@ -21,7 +22,10 @@ import type {
   GcpCustomRole,
   GcpDataset,
   GcpDnsZone,
+  GcpEffectivePolicies,
+  GcpFirewallPolicy,
   GcpFirewallRule,
+  GcpPolicyRule,
   GcpFunction,
   GcpHmacKey,
   GcpIdentityProvider,
@@ -44,6 +48,8 @@ import type {
   GcpTopic,
 } from "./types.ts";
 import type { GcpSourceKey } from "./sources.ts";
+import { lookupDangling, type DanglingLookups } from "../../core/dangling-dns.ts";
+import { clouddnsZones } from "./checks/dangling.ts";
 
 const CRM = "https://cloudresourcemanager.googleapis.com/v3";
 const COMPUTE = "https://compute.googleapis.com/compute/v1/projects";
@@ -186,11 +192,13 @@ export async function collectGcp(c: GcpClient, onProgress: (p: ProgressEvent) =>
     identityProviders: null,
     orgPolicies: null,
     securityContacts: null,
+    securityCommandCenter: null,
     apiKeys: null,
     projectMetadata: null,
     instances: null,
     templates: null,
     firewalls: null,
+    firewallPolicies: null,
     networks: null,
     addresses: null,
     images: null,
@@ -254,6 +262,9 @@ export async function collectGcp(c: GcpClient, onProgress: (p: ProgressEvent) =>
       0,
     ).then((x) => (inv.securityContacts = x)),
     where("apiKeys", () => readApiKeys(c), []).then((x) => (inv.apiKeys = x)),
+    // Not by the project's enabled APIs: Security Command Center is activated for an organization or a project, and reads
+    // are billed to the service account's project, so the scanned project needn't enable its API.
+    readSecurityCommandCenter(c).then((x) => (inv.securityCommandCenter = x)),
   ]);
   if (inv.serviceAccounts?.some((s) => s.keys.length)) await readKeyActivity(c, inv.serviceAccounts);
 
@@ -266,6 +277,8 @@ export async function collectGcp(c: GcpClient, onProgress: (p: ProgressEvent) =>
     where("images", () => readImages(c), []).then((x) => (inv.images = x)),
     where("loadBalancers", () => readLoadBalancers(c), []).then((x) => (inv.loadBalancers = x)),
   ]);
+  // The organization's, folders' and network firewall policies in force where instances run: what decides who reaches them.
+  if (inv.instances && inv.networks) inv.firewallPolicies = await where("firewallPolicies", () => readPolicies(c, inv), []);
 
   onProgress({ phase: "Reading storage, databases and keys" });
   await Promise.all([
@@ -292,6 +305,8 @@ export async function collectGcp(c: GcpClient, onProgress: (p: ProgressEvent) =>
     const open = new Set(inv.runServices.filter((s) => s.public).map((s) => `${s.region}/${s.name}`));
     for (const f of inv.functions) if (f.service) f.public ||= open.has(`${f.region}/${last(f.service)}`);
   }
+
+  if (inv.dnsZones) inv.dangling = await lookupClouddns(c, inv.dnsZones);
 
   const regions = new Set<string>();
   for (const i of inv.instances ?? []) regions.add(i.region);
@@ -585,6 +600,7 @@ async function readNetworks(c: GcpClient, inv: GcpInventory): Promise<GcpFirewal
       (n): GcpNetwork => ({
         name: String(n.name ?? ""),
         legacy: !!n.IPv4Range,
+        ...(n.networkFirewallPolicyEnforcementOrder === "BEFORE_CLASSIC_FIREWALL" ? { policyOrder: "before" as const } : {}),
         subnets: subnets
           .filter((s) => last(s.network) === n.name)
           .map((s) => ({
@@ -614,6 +630,93 @@ async function readNetworks(c: GcpClient, inv: GcpInventory): Promise<GcpFirewal
       };
     }) ?? null
   );
+}
+
+/**
+ * The firewall policies in force on each of the project's networks in each region its instances run in, from Compute
+ * Engine's getEffectiveFirewalls: hierarchical policies (the organization's and folders', from the top down), the global
+ * network firewall policy and the regional one. It needs a permission on the network only, so the policies above the
+ * project are read without access to the organization. Null unless every network and region was read.
+ */
+async function readPolicies(c: GcpClient, inv: GcpInventory): Promise<GcpEffectivePolicies[] | null> {
+  const own = new Map((inv.networks ?? []).map((n) => [n.name, n]));
+  const pairs = [
+    ...new Set(
+      (inv.instances ?? []).filter((i) => i.status !== "TERMINATED").flatMap((i) => i.network.filter((n) => own.has(n)).map((n) => `${n} ${i.region}`)),
+    ),
+  ].sort();
+  const read = await Promise.all(
+    pairs.map(async (pair): Promise<GcpEffectivePolicies | null> => {
+      const [network, region] = pair.split(" ");
+      const url = `${COMPUTE}/${c.project}/regions/${region}/firewallPolicies/getEffectiveFirewalls?network=${encodeURIComponent(`${COMPUTE}/${c.project}/global/networks/${network}`)}`;
+      const body = await c.get(url).catch(gap(c, "firewallPolicies", null));
+      if (!body) return null;
+      return { network, region, order: own.get(network)?.policyOrder ?? "after", policies: policiesOf(body) };
+    }),
+  );
+  if (read.some((x) => !x)) return null;
+  c.note("firewallPolicies", true);
+  return read as GcpEffectivePolicies[];
+}
+
+const POLICY_KIND: Record<string, GcpFirewallPolicy["kind"]> = { HIERARCHY: "hierarchy", NETWORK: "network", NETWORK_REGIONAL: "regional" };
+const INTERNAL_SOURCE = new Set(["INTRA_VPC", "VPC_NETWORKS", "NON_INTERNET"]);
+
+/** A getEffectiveFirewalls answer's policies, in the order given (the organization's first), with their ingress rules. */
+export function policiesOf(body: Json): GcpFirewallPolicy[] {
+  return (body?.firewallPolicys ?? []).flatMap((p: Json): GcpFirewallPolicy[] => {
+    const kind = POLICY_KIND[String(p.type ?? "")];
+    if (!kind) return [];
+    return [
+      {
+        id: String(p.name ?? ""),
+        name: String(p.shortName || p.displayName || p.name || ""),
+        kind,
+        priority: typeof p.priority === "number" ? p.priority : null,
+        rules: (p.rules ?? []).filter((r: Json) => r.direction !== "EGRESS").map(policyRuleOf),
+      },
+    ];
+  });
+}
+
+function policyRuleOf(r: Json): GcpPolicyRule {
+  const m: Json = r.match ?? {};
+  const type = String(m.srcNetworkType ?? m.srcNetworkContext ?? "");
+  const ranges: string[] = (m.srcIpRanges ?? []).map(String);
+  const unresolved = [
+    ...(m.srcRegionCodes?.length ? [`countries ${m.srcRegionCodes.join(", ")}`] : []),
+    ...(m.srcAddressGroups ?? []).map((g: string) => `address group ${last(g)}`),
+    ...(m.srcFqdns?.length ? ["domain names"] : []),
+    ...(m.srcThreatIntelligences?.length ? [`threat intelligence lists ${m.srcThreatIntelligences.join(", ")}`] : []),
+  ];
+  // A source of internal kinds only (VPC networks, secure tags) is traffic from inside Google Cloud, never the internet.
+  const internalKinds = !!(m.srcSecureTags?.length || m.srcNetworks?.length);
+  const internetType = type === "INTERNET";
+  const internalOnly = INTERNAL_SOURCE.has(type) || (!ranges.length && !unresolved.length && !internetType && internalKinds);
+  const secureTags: Json[] = r.targetSecureTags ?? [];
+  const action = String(r.action ?? "").toLowerCase();
+  return {
+    priority: Number(r.priority ?? 0),
+    name: r.ruleName ? String(r.ruleName) : null,
+    action: action === "deny" ? "deny" : action === "goto_next" ? "goto_next" : action === "apply_security_profile_group" ? "inspect" : "allow",
+    // A rule whose every target secure tag is gone is ignored, as Google Cloud ignores it.
+    disabled: !!r.disabled || (secureTags.length > 0 && secureTags.every((t) => t.state === "INEFFECTIVE")),
+    sources: internetType && !ranges.length && !unresolved.length ? ["0.0.0.0/0", "::/0"] : ranges,
+    unresolved,
+    internalOnly,
+    rules: (m.layer4Configs ?? []).map((x: Json) => ({ protocol: String(x.ipProtocol ?? "all").toLowerCase(), ports: (x.ports ?? []).map(String) })),
+    targetServiceAccounts: (r.targetServiceAccounts ?? []).map((s: string) => s.toLowerCase()),
+    bySecureTags: secureTags.some((t) => t.state !== "INEFFECTIVE"),
+    targetNetworks: (r.targetResources ?? []).map(last),
+    forLoadBalancers: r.targetType === "INTERNAL_MANAGED_LB" || !!r.targetForwardingRules?.length,
+    destination: !!(
+      m.destIpRanges?.length ||
+      m.destAddressGroups?.length ||
+      m.destFqdns?.length ||
+      m.destRegionCodes?.length ||
+      m.destThreatIntelligences?.length
+    ),
+  };
 }
 
 async function readAddresses(c: GcpClient): Promise<GcpAddress[] | null> {
@@ -1010,6 +1113,13 @@ async function readRun(c: GcpClient): Promise<GcpRunService[] | null> {
       };
     }),
   );
+}
+
+/** What public DNS says about the public zones' CNAME targets and delegated subdomains, for GCZ-005 and GCZ-006. */
+async function lookupClouddns(c: GcpClient, zones: GcpDnsZone[]): Promise<DanglingLookups> {
+  const { lookups, error } = await lookupDangling(clouddnsZones(zones));
+  c.note("doh", !error, error ?? undefined);
+  return lookups;
 }
 
 async function readDns(c: GcpClient): Promise<GcpDnsZone[] | null> {

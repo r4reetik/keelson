@@ -1109,6 +1109,113 @@ describe("how a thing is reached, and where it leads", () => {
   });
 });
 
+describe("API Gateway: a custom domain leads to its API, and the API's routes to what serves them", () => {
+  const EXEC = "a1b2c3d4e5.execute-api.eu-west-1.amazonaws.com";
+  const REGIONAL = "d-abc123.execute-api.eu-west-1.amazonaws.com";
+  const at = (o: Partial<ResourceRow> & Pick<ResourceRow, "kind" | "group" | "id" | "name">) => row({ region: "eu-west-1", byId: true, ...o });
+  const rows: ResourceRow[] = [
+    at({ kind: "API Gateway custom domain", group: "Edge", id: "api.example.com", name: "api.example.com", exposure: `Internet-facing at ${REGIONAL}` }),
+    at({ kind: "REST API", group: "Edge", id: "a1b2c3d4e5", name: "orders-api", exposure: `Internet-facing at ${EXEC}`, ranges: ["0.0.0.0/0"] }),
+    // An API that answers only the office, at its own endpoint.
+    at({
+      kind: "REST API",
+      group: "Edge",
+      id: "r3p0rtsap1",
+      name: "reports",
+      exposure: "Internet-facing at r3p0rtsap1.execute-api.eu-west-1.amazonaws.com",
+      ranges: [OFFICE],
+    }),
+    at({ kind: "Lambda function", group: "Compute", id: "orders", name: "orders" }),
+    at({ kind: "Application load balancer", group: "Networking", id: "web-alb", name: "web-alb", exposure: `Internet-facing at ${LB}` }),
+  ];
+  const scan: EntityScan = {
+    provider: "aws",
+    accountId: AWS,
+    account: "example-aws",
+    snap: {
+      resources: { rows, regions: [{ name: "eu-west-1", label: null, resources: rows.length }], emptyRegions: 0, skippedRegions: [] },
+      links: {
+        awsLoadBalancers: aws.snap.links!.awsLoadBalancers,
+        awsApis: [
+          {
+            id: "a1b2c3d4e5",
+            name: "orders-api",
+            kind: "REST API",
+            account: "example-aws",
+            region: "eu-west-1",
+            endpoint: EXEC,
+            domains: [{ name: "api.example.com", path: "v1" }],
+            targets: [
+              {
+                kind: "lambda",
+                id: "orders",
+                routes: [
+                  { route: "POST /orders", open: true },
+                  { route: "GET /orders", open: false },
+                ],
+              },
+              { kind: "http", id: LB, routes: [{ route: "ANY /{proxy+}", open: true }] },
+              // A function no row lists is drawn by its name.
+              { kind: "lambda", id: "legacy-hook", routes: [{ route: "POST /hook", open: true }] },
+            ],
+          },
+          {
+            id: "r3p0rtsap1",
+            name: "reports",
+            kind: "REST API",
+            account: "example-aws",
+            region: "eu-west-1",
+            endpoint: "r3p0rtsap1.execute-api.eu-west-1.amazonaws.com",
+            domains: [],
+            targets: [{ kind: "lambda", id: "orders", routes: [{ route: "GET /reports", open: true }] }],
+          },
+        ],
+      } as EntityScan["snap"]["links"],
+    },
+  };
+  const proxied: EntityScan = { ...dns, snap: { links: { cloudflareDns: [record("api", "CNAME", REGIONAL, true)] } } };
+  const drawn = () => mapView(mapStructure({ scans: [proxied, scan], workloads: [], buildersOf: () => [] }), OFFICE_KNOWN, []);
+
+  test("each API is its row, a domain leads to it under its path, and its routes lead to functions and load balancers", () => {
+    const v = drawn();
+    const api = by(v, "orders-api", "REST API");
+    const domain = by(v, "api.example.com", "API Gateway custom domain");
+    const fn = by(v, "orders", "Lambda function");
+    assert.equal(api.column, "edge");
+    assert.equal(v.nodes.filter((n) => n.name === "orders-api").length, 1, "the row and the published API are one box");
+
+    const into = edge(v, domain, api)!;
+    assert.equal(into.kind, "route");
+    assert.deepEqual(into.rules, ["/v1/*"]);
+    assert.equal(into.bypass, true, "the API also answers at its own endpoint, around the domain");
+    const toFn = edge(v, api, fn)!;
+    assert.deepEqual(
+      toFn.legs?.map((l) => l.rule),
+      ["POST /orders", "GET /orders (callers authorized first)"],
+    );
+    assert.ok(edge(v, api, by(v, "web-alb")), "an HTTP integration to the load balancer's name leads to the load balancer");
+    assert.ok(edge(v, api, by(v, "legacy-hook", "Lambda function")));
+    assert.ok(edge(v, by(v, "api.example.com", "Hostname"), domain), "the name in DNS leads to the custom domain");
+    assert.deepEqual(sourcesOf(by(v, "reports", "REST API")), ["Office"], "an API its policy narrows is reached by those ranges only");
+  });
+
+  test("a function behind an API is reached through the proxied name and the domain, and around both at the API's own endpoint", () => {
+    const v = drawn();
+    const g = reachGraph(v);
+    const r = reachOf(g, by(v, "orders", "Lambda function").id)!;
+    assert.equal(r.verdict, "internet");
+    const hops = r.paths.map((p) => p.hops.map((h) => h.name).join(" → ")).sort();
+    assert.ok(hops.includes("api.example.com → orders-api → orders"), hops.join("; "));
+    assert.ok(hops.includes("orders-api → orders"), "straight to the API's own endpoint");
+    const viaDomain = r.paths.find((p) => p.hops[0].name === "api.example.com")!;
+    assert.ok(viaDomain.names.some((n) => n.name === "api.example.com" && n.proxied));
+    assert.ok(
+      r.routes.routes.some((x) => x.warning?.startsWith("Skips")),
+      "the route straight to the API is marked as skipping what is in front of it",
+    );
+  });
+});
+
 describe("GET /api/map", () => {
   /** Mock Group (a Cloudflare and an AWS account) and Other Ltd (a Cloudflare account), all scanned. */
   async function twoEntities() {

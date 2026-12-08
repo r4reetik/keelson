@@ -42,7 +42,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistS3AndCustomOrigins.html",
       requires: ["cloudfront"],
-      attackPath: true,
       title: "CloudFront serves from an S3 bucket that doesn't exist",
       why: "The distribution's origin is a bucket nobody owns. Anyone can create a bucket with that name in their own account and serve their content on your distribution's hostnames.",
       fix: "Create the bucket in this account now so the name is yours, then point the origin at the bucket that should serve the content, or remove the origin and its behaviours.",

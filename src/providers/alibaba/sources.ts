@@ -20,7 +20,7 @@ export interface AlibabaSource {
 /** Where global APIs and probes are asked: every account can call Hangzhou's endpoints, wherever its resources are. */
 export const HOME_REGION = "cn-hangzhou";
 
-type Key = keyof typeof ALIBABA_ACTIONS | "registryNetwork" | "trivy" | "kev";
+type Key = keyof typeof ALIBABA_ACTIONS | "registryNetwork" | "trivy" | "kev" | "doh";
 const LABELS: Record<Key, { label: string; probe?: AlibabaSource["probe"]; regional?: boolean; permission?: string }> = {
   identity: { label: "Account identity and alias", probe: (c) => c.rpc("sts", null, "GetCallerIdentity") },
   accountSecurity: {
@@ -66,6 +66,12 @@ const LABELS: Record<Key, { label: string; probe?: AlibabaSource["probe"]; regio
   disks: { label: "Cloud disks and encryption by default", probe: (c) => c.rpc("ecs", HOME_REGION, "DescribeDisks", { PageSize: "1" }), regional: true },
   images: { label: "Custom images and who they're shared with", regional: true },
   vpcs: { label: "VPCs and flow logs", probe: (c) => c.rpc("vpc", HOME_REGION, "DescribeVpcs", { PageSize: "1" }), regional: true },
+  // No check requires them: without them, what the internet reaches is judged from security groups alone, as before.
+  networkAcls: {
+    label: "VPC network ACLs (what reaches a vSwitch)",
+    probe: (c) => c.rpc("vpc", HOME_REGION, "DescribeNetworkAcls", { PageSize: "1" }),
+    regional: true,
+  },
   loadBalancers: {
     label: "Load balancers (ALB, NLB, CLB) and listeners",
     probe: (c) => c.rpc("alb", HOME_REGION, "ListLoadBalancers", { MaxResults: "1" }),
@@ -116,6 +122,10 @@ const LABELS: Record<Key, { label: string; probe?: AlibabaSource["probe"]; regio
     label: "CISA's catalog of known exploited vulnerabilities",
     permission: "None: a public file, read from www.cisa.gov without a credential",
   },
+  doh: {
+    label: "Public DNS lookups of Alibaba Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com)",
+    permission: "None: public DNS queries, sent without the AccessKey",
+  },
   kms: {
     label: "KMS keys and secrets (names and dates, never values)",
     probe: (c) => c.rpc("kms", HOME_REGION, "ListKeys", { PageSize: "1" }),
@@ -129,6 +139,15 @@ const LABELS: Record<Key, { label: string; probe?: AlibabaSource["probe"]; regio
   securityCenter: {
     label: "Security Center agents",
     probe: (c) => c.rpc("sas", null, "DescribeCloudCenterInstances", { PageSize: "1", CurrentPage: "1" }),
+  },
+  securityAlerts: {
+    label: "Security Center's alerts nobody has handled",
+    probe: (c) => c.rpc("sas", null, "DescribeSuspEvents", { PageSize: "1", CurrentPage: "1", Lang: "en", Dealed: "N" }),
+  },
+  // A paid product: an account without it has nothing to read, which isn't a gap (the client's NOT_OPENED).
+  cloudFirewall: {
+    label: "Cloud Firewall's internet border: which public addresses it protects and its inbound policies",
+    probe: (c) => c.rpc("cloudfw", null, "DescribeUserBuyVersion"),
   },
   cdn: { label: "CDN domains", probe: (c) => c.rpc("cdn", null, "DescribeUserDomains", { PageSize: "1" }) },
   dns: { label: "Alibaba Cloud DNS domains and records", probe: (c) => c.rpc("alidns", null, "DescribeDomains", { PageSize: "1" }) },

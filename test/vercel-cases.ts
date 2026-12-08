@@ -169,6 +169,21 @@ export const VERCEL_CASES: Record<VercelCheckId, () => VercelInventory> = {
   "VDM-001": () => vercelInventory({ domains: [{ ...base.domains![0], renew: false, expiresAt: days(10) }] }),
   "VDM-002": () => withProject({ domains: [{ name: "shop.example.com", verified: false, redirect: null, gitBranch: null }] }),
   "VDM-003": () => vercelInventory({ certs: [{ id: "c1", names: ["legacy.example.com"], expiresAt: days(5), autoRenew: false }] }),
+  "VDM-004": () =>
+    vercelInventory({
+      domains: [{ ...base.domains![0], dns: [{ name: "blog.example.com", type: "CNAME", value: "retired-blog.herokudns.com" }] }],
+      dangling: { targets: { "retired-blog.herokudns.com": 3 }, delegations: {} },
+    }),
+  "VDM-005": () =>
+    vercelInventory({
+      domains: [{ ...base.domains![0], dns: [{ name: "lab.example.com", type: "NS", value: "ns1.digitalocean.com" }] }],
+      dangling: {
+        targets: {},
+        delegations: {
+          "lab.example.com": { ns: ["ns1.digitalocean.com"], status: "lame", detail: "Delegated nameservers answer REFUSED for lab.example.com." },
+        },
+      },
+    }),
 
   "VMN-001": () => vercelInventory({ drains: [] }),
   "VMN-002": () => vercelInventory({ drains: [{ ...base.drains![0], type: "s3", endpoint: null, s3Acl: "public-read" }] }),

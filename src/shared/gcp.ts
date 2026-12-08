@@ -34,6 +34,7 @@ export const GCP_PERMISSIONS = {
   instances: ["compute.instances.list", "compute.projects.get"],
   templates: ["compute.instanceTemplates.list"],
   firewalls: ["compute.firewalls.list", "compute.networks.list", "compute.subnetworks.list"],
+  firewallPolicies: ["compute.networks.getRegionEffectiveFirewalls"],
   addresses: ["compute.addresses.list", "compute.globalAddresses.list"],
   images: ["compute.images.list", "compute.images.getIamPolicy"],
   loadBalancers: [
@@ -69,6 +70,8 @@ export const GCP_PERMISSIONS = {
     "artifactregistry.repositories.getIamPolicy",
     "artifactregistry.dockerimages.list",
   ],
+  // Security Command Center's active findings about the project (what it says, never data the project holds).
+  securityCommandCenter: ["securitycenter.findings.list"],
 } as const satisfies Record<string, readonly string[]>;
 
 /** Pulling images for Trivy reads their layers: optional, and the one permission that reads data. */
@@ -90,6 +93,7 @@ export const GCP_APIS = {
   instances: "compute.googleapis.com",
   templates: "compute.googleapis.com",
   firewalls: "compute.googleapis.com",
+  firewallPolicies: "compute.googleapis.com",
   addresses: "compute.googleapis.com",
   images: "compute.googleapis.com",
   loadBalancers: "compute.googleapis.com",
@@ -107,6 +111,7 @@ export const GCP_APIS = {
   run: "run.googleapis.com",
   dns: "dns.googleapis.com",
   registries: "artifactregistry.googleapis.com",
+  securityCommandCenter: "securitycenter.googleapis.com",
 } as const satisfies Record<keyof typeof GCP_PERMISSIONS, string>;
 
 export type GcpPermissionSource = keyof typeof GCP_PERMISSIONS;

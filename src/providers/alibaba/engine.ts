@@ -14,5 +14,7 @@ export function evaluateAlibaba(inv: AlibabaInventory, opts: EngineOptions): Eva
   const ev = new Evaluator(opts);
   const ctx: AlibabaContext = { inv, opts, d: dash, related: { ...NO_RELATED, ...opts.related } };
   for (const m of ALIBABA_MODULES as readonly CheckModule<string, AlibabaContext, AlibabaSourceKey>[]) ev.runWith(m, ctx, inv.unreadable);
-  return summarize(inv.accountId, ev.results, opts, ALIBABA_CHECK_BY_ID);
+  const out = summarize(inv.accountId, ev.results, opts, ALIBABA_CHECK_BY_ID);
+  // How many alerts Security Center reported, when they were read.
+  return { ...out, securityCenter: { ...out.securityCenter, total: inv.securityAlerts?.length ?? null } };
 }

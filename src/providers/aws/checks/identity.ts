@@ -2,7 +2,7 @@
 // that are old or unused, the password policy, administrators who hold long-lived
 // keys, roles anyone can assume, and policies that grant everything.
 
-import { accountOf, date, days, defineChecks } from "./define.ts";
+import { accountOf, date, days, defineChecks, perimeterOf } from "./define.ts";
 import { GLOBAL } from "../types.ts";
 
 const KEY_MAX_AGE_DAYS = 90;
@@ -79,7 +79,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#bp-users-federation-idp",
       requires: ["iamUsers", "iamDetails"],
-      attackPath: true,
       title: "Administrator has a long-lived access key",
       why: "The key gives full control of the account to whoever holds it, without MFA and without an expiry. Keys leak from laptops, CI logs and repositories far more often than passwords do.",
       fix: "1. Move the workload to an IAM role, or give its user only the permissions it needs. 2. For people, use IAM Identity Center or a role assumed with MFA. 3. Delete the administrator's access key.",
@@ -89,7 +88,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html",
       requires: ["iamDetails"],
-      attackPath: true,
       title: "IAM role can be assumed by any AWS account",
       why: "The role's trust policy names every AWS principal, with no condition. Anyone with an AWS account can assume the role and use its permissions.",
       fix: "Open the role in IAM → Trust relationships and replace the wildcard principal with the specific account, role or service that needs it. For a third party, also require an external ID.",
@@ -208,11 +206,14 @@ export default defineChecks(
     for (const r of inv.roles ?? []) {
       if (r.serviceLinked) continue;
       const anyone = r.trust.some((t) => t.kind === "anyone" && !t.conditional);
+      const perimeter = anyone ? perimeterOf(inv, "sts") : null;
       report("AID-009", {
         ...g,
         resource: r.name,
-        pass: !anyone,
-        detail: anyone ? `The trust policy allows the principal "*" without a condition${r.admin ? ", and the role has administrator access" : ""}` : "",
+        pass: !anyone || !!perimeter,
+        detail: anyone
+          ? `The trust policy allows the principal "*" without a condition${perimeter ?? (r.admin ? ", and the role has administrator access" : "")}`
+          : "",
         link: d.role(r.name),
       });
     }

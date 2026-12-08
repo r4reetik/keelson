@@ -5,6 +5,8 @@
 // machines. Skipped when Actions is off for every repository.
 
 import { active, type dash, defineChecks } from "./define.ts";
+import { selfHostedOutsideJobs } from "../../../core/workflow-checks.ts";
+import { githubWorkflowInput } from "./workflows.ts";
 import type { Report } from "../../../core/checks/define.ts";
 import type { GithubInventory, GithubRepo, SelfHostedRunner } from "../types.ts";
 
@@ -68,7 +70,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization#enabling-workflows-for-private-repository-forks",
       requires: ["forkPrs"],
-      attackPath: true,
       title: "Pull requests from forks of private repositories get secrets or a write token",
       why: "A workflow started by a pull request from a fork runs the fork's version of the workflow. Anyone who can fork a private repository can then read every secret the workflow can reach, or use its token to change the repository, before anyone reviews the change.",
       fix: "Under the organization's Settings → Actions → General, in the section for forks of private repositories, untick Send write tokens to workflows from pull requests and Send secrets to workflows from pull requests. If fork pull requests must run workflows, also tick Require approval for fork pull request workflows.",
@@ -78,7 +79,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners#self-hosted-runner-security",
       requires: ["runners", "repoRunners"],
-      attackPath: true,
       title: "Public repository can run jobs on self-hosted runners",
       why: "A pull request to a public repository can change its workflows to run anything on your own machines, which sit inside your network with whatever credentials they hold. A runner that isn't ephemeral also keeps what the job left behind for the next job, including a backdoor.",
       fix: "1. Move the runners into a runner group that public repositories can't use: under the organization's Settings → Actions → Runner groups, untick Allow public repositories. 2. Remove runners added to the public repository itself, under its Settings → Actions → Runners. 3. If a public repository needs them, use ephemeral runners, limit the group to named workflows, and under Settings → Actions → General choose Require approval for all external contributors.",
@@ -130,6 +130,8 @@ function forkPrs(inv: GithubInventory, report: ReportFn, link: string): void {
 
 function runners(inv: GithubInventory, report: ReportFn, d: ReturnType<typeof dash>): void {
   const approval = inv.forkPrs?.approval ?? null;
+  const input = githubWorkflowInput(inv);
+  const workflows = new Map((inv.dependencies?.repos ?? []).map((x) => [x.repo, x.workflows]));
   for (const r of active(inv).filter((x) => x.visibility === "public")) {
     const reach = publicRunners(inv, r);
     if (!reach) continue;
@@ -149,11 +151,18 @@ function runners(inv: GithubInventory, report: ReportFn, d: ReturnType<typeof da
       reach.restricted ? "limited to named workflows" : "",
       approval ? (APPROVAL[approval] ?? "") : "",
     ].filter(Boolean);
+    // The repository's own workflows send jobs that outsiders start to those runners: not only possible, but done.
+    const wf = workflows.get(r.name);
+    const used = wf ? selfHostedOutsideJobs(input, wf) : [];
+    if (used.length) parts.push(`${used.length} job${used.length === 1 ? "" : "s"} that outsiders start ask${used.length === 1 ? "s" : ""} for them`);
     report("GAC-005", {
       ...where,
       pass: false,
       severity: reach.restricted ? "medium" : persistent && unapproved ? "critical" : undefined,
       detail: parts.join("; "),
+      evidence: used.length
+        ? { chain: used.slice(0, 10).map((j) => ({ label: "Used by", value: `${j.path}, job ${j.job} (line ${j.line}), on ${j.events.join(", ")}` })) }
+        : null,
       link: reach.groups.length ? d.settings("actions/runner-groups") : d.repo(r.name, "settings/actions/runners"),
     });
   }

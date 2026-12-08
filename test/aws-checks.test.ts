@@ -3,8 +3,9 @@
 // unreadable source skips its checks instead of passing them. Then the judgement
 // calls that make AWS findings worth reading.
 
-import { test } from "node:test";
+import { describe, test } from "node:test";
 import assert from "node:assert/strict";
+import { secretsInText, secretsInVariables } from "../src/core/secret-patterns.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import { evaluateAws } from "../src/providers/aws/engine.ts";
 import { AWS_CHECKS } from "../src/providers/aws/catalog.ts";
@@ -12,18 +13,50 @@ import { AWS_MODULES } from "../src/providers/aws/checks/index.ts";
 import { AWS_SOURCES } from "../src/providers/aws/sources.ts";
 import { DEPRECATED_RUNTIMES } from "../src/providers/aws/checks/compute.ts";
 import { grantsEverything, trustOf } from "../src/providers/aws/inventory.ts";
-import { addressHistory, ownEndpoints, awsLinks } from "../src/providers/aws/views.ts";
+import { addressHistory, ownEndpoints, awsLinks, hostVulnLinks } from "../src/providers/aws/views.ts";
 import { awsEndpointOf } from "../src/core/links.ts";
 import { CATEGORIES } from "../src/core/categories.ts";
 import { providerOfUrl } from "../src/shared/providers.ts";
-import { AWS_CASE_OPTS, AWS_CASES, awsInventory, region, role } from "./aws-cases.ts";
+import { AWS_CASE_OPTS, AWS_CASES, awsInventory, host, hostVuln, OIDC_JOB, region, role } from "./aws-cases.ts";
+import { artifactOf, distroOf, fullVersion } from "../src/providers/aws/hosts.ts";
 import { inPrefixes, toPrefixes } from "../src/core/aws-ranges.ts";
 import { secretInUserData } from "../src/providers/aws/inventory.ts";
 import { accountOf } from "../src/providers/aws/checks/define.ts";
 import { opts } from "./fixtures/inventory.ts";
+import type { AwsAccessFinding, AwsInventory } from "../src/providers/aws/types.ts";
 
 const run = (inv = awsInventory(), o = {}) => evaluateAws(inv, opts(o));
 const by = (r: ReturnType<typeof run>, id: string) => r.results.filter((x) => x.checkId === id);
+
+test("credentials in configuration are found by their format, else by a secret-looking name with a literal value", () => {
+  const bearer = `Bearer ${"mockBearer".repeat(3)}`;
+  assert.deepEqual(secretsInText(JSON.stringify({ Headers: { Authorization: bearer } }), "definition"), [
+    { where: "definition", kind: "a bearer token", likely: false },
+  ]);
+  const template = [
+    "Properties:",
+    "  MasterUserPassword: mock-literal-password",
+    "  SecretName: prod/db",
+    "  Password: !Ref DbPassword",
+    "  ApiToken: '{{resolve:ssm:/prod/token}}'",
+  ].join("\n");
+  assert.deepEqual(secretsInText(template, "template"), [{ where: "template: MasterUserPassword", kind: "a secret-looking value", likely: true }]);
+  assert.deepEqual(
+    secretsInText(JSON.stringify({ "ApiKey.$": "$.input.key", SecretId: "prod/api-key" }), "definition"),
+    [],
+    "a path, a name or an ID isn't a secret",
+  );
+  assert.deepEqual(
+    secretsInVariables(
+      { DB_SECRET_ARN: "arn:aws:secretsmanager:eu-west-1:111122223333:secret:db", "db-password": "mock-literal", PORT: "8080", GH: `ghp_${"M".repeat(36)}` },
+      (n) => `var ${n}`,
+    ),
+    [
+      { where: "var db-password", kind: "a secret-looking value", likely: true },
+      { where: "var GH", kind: "a GitHub token", likely: false },
+    ],
+  );
+});
 
 test("every AWS check fails on its case", () => {
   const missing = AWS_CHECKS.filter((c) => !AWS_CASES[c.id]).map((c) => c.id);
@@ -94,6 +127,91 @@ test("an open admin port is judged by what the group is attached to: public, pri
   // An all-traffic rule is one finding (ANW-003), not three.
   const all = run(awsInventory({ regions: [region({ securityGroups: [{ ...group, open: [{ protocol: "-1", from: null, to: null, cidr: "::/0" }] }] })] }));
   assert.deepEqual([...new Set(all.findings.map((f) => f.checkId))], ["ANW-003"]);
+});
+
+test("a public address is a way in only when its subnet's network ACL and route table let the internet through", () => {
+  const anyone = [{ protocol: "tcp", from: 22, to: 22, cidr: "0.0.0.0/0" }];
+  const ssh = { id: "sg-web", name: "web", vpcId: "vpc-1", open: anyone, inbound: anyone };
+  const office = "192.0.2.128/28";
+  const deny = (protocol: string, cidr: string) => ({ action: "deny" as const, protocol, from: null, to: null, cidr });
+  const allow = (protocol: string, cidr: string, from: number | null = null, to = from) => ({ action: "allow" as const, protocol, from, to, cidr });
+  const base = region({ securityGroups: [ssh] });
+  const at = (o: { inbound?: ReturnType<typeof allow>[]; outbound?: ReturnType<typeof allow>[]; route?: "internet" | "no" | "maybe" }) => {
+    const r = {
+      ...base,
+      instances: base.instances!.map((i) => ({ ...i, subnetId: "subnet-1" })),
+      interfaces: base.interfaces!.map((i) => ({ ...i, subnetId: "subnet-1" })),
+      networkAcls: [
+        {
+          id: "acl-1",
+          vpcId: "vpc-1",
+          subnets: ["subnet-1"],
+          inbound: [...(o.inbound ?? [allow("all", "0.0.0.0/0")]), deny("all", "0.0.0.0/0")],
+          outbound: [...(o.outbound ?? [allow("all", "0.0.0.0/0")]), deny("all", "0.0.0.0/0")],
+        },
+      ],
+      routeTables: [{ id: "rtb-1", vpcId: "vpc-1", main: true, subnets: [], routes: [{ cidr: "0.0.0.0/0", to: o.route ?? "internet" }] }],
+    };
+    return run(awsInventory({ regions: [r] })).findings.find((f) => f.checkId === "ANW-001")!;
+  };
+
+  const open = at({});
+  assert.equal(open.severity, "high", "the ACL and the route let it through");
+  assert.deepEqual(open.evidence?.admits, ["0.0.0.0/0"]);
+
+  const officeOnly = at({ inbound: [allow("tcp", office, 22)] });
+  assert.equal(officeOnly.severity, "medium", "one step lower: the ACL lets only the office in");
+  assert.match(officeOnly.detail, /network ACL acl-1 lets only some addresses in on tcp 22/);
+  assert.deepEqual(officeOnly.evidence?.admits, [office], "who it really lets in");
+
+  const noRoute = at({ route: "no" });
+  assert.equal(noRoute.severity, "medium");
+  assert.match(noRoute.detail, /route table rtb-1 has no route to an internet gateway/);
+  assert.ok(!noRoute.evidence?.admits?.includes("0.0.0.0/0"));
+
+  const noReplies = at({ outbound: [allow("tcp", "0.0.0.0/0", 443)] });
+  assert.equal(noReplies.severity, "medium", "replies can't leave: ACLs are stateless");
+  assert.match(noReplies.detail, /doesn't let replies out on ports 1024-65535/);
+
+  const someReplies = at({ outbound: [allow("tcp", "0.0.0.0/0", 32768, 65535)] });
+  assert.equal(someReplies.severity, "high", "kept when Keelson can't tell which ports clients pick");
+  assert.match(someReplies.detail, /Keelson can't tell whether replies get back: network ACL acl-1 lets replies out on only some of ports 1024-65535/);
+
+  const firewall = at({ route: "maybe" });
+  assert.equal(firewall.severity, "high", "a route through a firewall endpoint is kept, not passed");
+  assert.ok(firewall.evidence?.chain?.some((c) => c.label === "Keelson can't tell"));
+});
+
+test("a public database whose subnets keep the internet out is one step lower, with the reason", () => {
+  const db = { ...region().databases![0], public: true, subnets: ["subnet-1", "subnet-2"] };
+  const open = { id: "sg-db", name: "db", vpcId: "vpc-1", open: [{ protocol: "tcp", from: 5432, to: 5432, cidr: "0.0.0.0/0" }] };
+  const acl = (id: string, subnet: string, action: "allow" | "deny") => ({
+    id,
+    vpcId: "vpc-1",
+    subnets: [subnet],
+    inbound: [
+      { action, protocol: "tcp", from: 5432, to: 5432, cidr: "0.0.0.0/0" },
+      { action: "allow" as const, protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" },
+    ],
+    outbound: [{ action: "allow" as const, protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" }],
+  });
+  const judge = (second: "allow" | "deny") =>
+    run(
+      awsInventory({
+        regions: [
+          region({
+            databases: [db],
+            securityGroups: [open],
+            networkAcls: [acl("acl-1", "subnet-1", "deny"), acl("acl-2", "subnet-2", second)],
+            routeTables: [],
+          }),
+        ],
+      }),
+    ).findings.find((f) => f.checkId === "ADB-001")!;
+  assert.equal(judge("allow").severity, "critical", "reached through the subnet whose ACL lets it in");
+  const kept = judge("deny");
+  assert.equal(kept.severity, "medium");
+  assert.match(kept.detail, /its subnets keep the internet out: network ACL acl-1 denies tcp 5432; network ACL acl-2 denies tcp 5432/);
 });
 
 test("a public database behind a group that opens its port is critical, with the chain", () => {
@@ -185,8 +303,10 @@ test("Route 53 records are compared with this account's endpoints and the entity
       // Route 53 is global, so a region that couldn't be read doesn't make its records incomplete.
       route53Zones: ["example.com"],
       route53Dns: [{ host: "api.example.com", zone: "example.com", type: "ALIAS", target: "x-1.ap-south-1.elb.amazonaws.com", proxied: false }],
+      // What is known from inside is per instance: an instance in a region that wasn't read is unknown, never clean.
+      awsHostVulns: hostVulnLinks(lb),
     },
-    "only the account's ID and its DNS are shared when a region couldn't be read",
+    "only the account's ID, its DNS and what is known inside its instances are shared when a region couldn't be read",
   );
   assert.equal(awsLinks(awsInventory({ hostedZones: null })).route53Dns, undefined, "DNS that couldn't be read isn't shared as empty");
   assert.equal(ownEndpoints(awsInventory({ distributions: null })), null);
@@ -410,4 +530,204 @@ test("roles GitHub Actions can assume are judged by the subjects their trust pol
   assert.deepEqual(verdict(["repo:example/app:*"], {}, "XP-011"), [], "skipped without a GitHub organization in the entity");
   assert.deepEqual(verdict(["repo:example/app:*", "repo:vendor/tool:*"], entity(true), "XP-010"), [false]);
   assert.equal(by(run(roleWith(["repo:example/*"], true), entity(true)), "XP-011")[0].severity, "critical", "an administrator role");
+
+  // XP-052: the entity's jobs that outsiders can start, against the subjects the role trusts.
+  const jobs = (extra: Partial<typeof OIDC_JOB> = {}) => ({ related: { ...entity(true).related, githubOidcJobs: [{ ...OIDC_JOB, ...extra }] } });
+  assert.deepEqual(verdict(["repo:example/app:ref:refs/heads/main"], entity(true), "XP-052"), [], "skipped while the workflows aren't known");
+  assert.deepEqual(verdict(["repo:example/app:ref:refs/heads/main"], jobs(), "XP-052"), [false]);
+  assert.deepEqual(verdict(["repo:example/app:environment:production"], jobs({ assumes: [] }), "XP-052"), [true], "the job's token doesn't carry that subject");
+  // The job names this role, which trusts another subject of the repository: GitHub's subject may not be the one Keelson reads.
+  assert.deepEqual(verdict(["repo:example/app:environment:production"], jobs(), "XP-052"), [false]);
+  assert.deepEqual(
+    verdict(["repo:example/app:environment:production"], jobs({ assumes: [{ cloud: "aws", id: "arn:aws:iam::999988887777:role/deploy" }] }), "XP-052"),
+    [true],
+    "another account's role",
+  );
+  assert.equal(by(run(roleWith(["repo:example/*"]), jobs()), "XP-052")[0].severity, "critical");
+  assert.equal(by(run(roleWith(["repo:example/*"]), jobs({ gated: true })), "XP-052")[0].severity, "high", "only after a label or an environment's approval");
+  assert.equal(by(run(roleWith(["repo:example/*"]), jobs({ public: false })), "XP-052")[0].severity, "high", "a private repository");
+  assert.deepEqual(
+    by(run(roleWith(["repo:example/*"]), jobs({ repo: "example/other", subjects: ["repo:example/other:pull_request"] })), "XP-052").map((r) => r.pass),
+    [false],
+  );
+  assert.deepEqual(
+    verdict(["repo:example/app:ref:refs/heads/main"], jobs({ repo: "example/other", subjects: ["repo:example/other:pull_request"], assumes: [] }), "XP-052"),
+    [true],
+  );
 });
+
+test("vulnerabilities inside an instance are rated by how the internet reaches it, and only what was read is judged", () => {
+  const kev = hostVuln({ severity: "critical", kev: true });
+  const high = hostVuln({ id: "CVE-2026-0002", severity: "high" });
+  const critical = hostVuln({ id: "CVE-2026-0003", severity: "critical" });
+  const judged = (inv: ReturnType<typeof awsInventory>, id: string) =>
+    by(run(inv), id).map((r) => `${r.pass ? "pass" : r.severity}${r.confidence ? ` ${r.confidence}` : ""}`);
+  const internet = (vulns: (typeof kev)[]) => awsInventory({ hosts: [host({ vulns })] });
+  // The fixture's instance has a public address that sg-web opens on 443.
+  assert.deepEqual(judged(internet([kev]), "AEC-016"), ["critical"]);
+  assert.deepEqual(judged(internet([high]), "AEC-017"), ["medium"], "high vulnerabilities alone");
+  assert.deepEqual(judged(internet([critical, high]), "AEC-017"), ["high"]);
+  // Without the open group, and with no load balancer forwarding to it, it is inside the network: one step lower.
+  const inside = (vulns: (typeof kev)[]) =>
+    awsInventory({ regions: [region({ securityGroups: [{ id: "sg-web", name: "sg-web", vpcId: "vpc-1", open: [] }] })], hosts: [host({ vulns })] });
+  assert.deepEqual(judged(inside([kev]), "AEC-016"), ["high"]);
+  assert.deepEqual(judged(inside([critical]), "AEC-017"), ["medium"]);
+  // An internet-facing load balancer whose rule forwards to a target group the instance is in reaches it too.
+  const behind = inside([kev]);
+  const r = behind.regions[0];
+  const lb = r.loadBalancers![0];
+  r.targetGroups = [{ arn: "tg-1", name: "web", protocol: "HTTPS", port: 443, type: "instance", targets: [{ id: "i-1", port: 443, health: "healthy" }] }];
+  r.loadBalancers = [
+    {
+      ...lb,
+      internetFacing: true,
+      listeners: [
+        {
+          port: 443,
+          protocol: "HTTPS",
+          sslPolicy: null,
+          redirects: false,
+          rules: [{ priority: "default", hosts: [], paths: [], conditions: [], action: "forward", authenticates: false, detail: null, targetGroups: ["tg-1"] }],
+        },
+      ],
+    },
+  ];
+  assert.deepEqual(judged(behind, "AEC-016"), ["critical"]);
+  assert.match(by(run(behind), "AEC-016")[0].detail, new RegExp(`load balancer ${lb.name}`));
+  // Grype's matches of a package list are "likely"; a fix that isn't out yet isn't counted.
+  assert.deepEqual(judged(awsInventory({ hosts: [host({ via: "inventory", vulns: [high] })] }), "AEC-017"), ["medium likely"]);
+  assert.deepEqual(judged(internet([hostVuln({ severity: "critical", fixedIn: null })]), "AEC-017"), ["pass"]);
+  // A view read in part can fail, never pass; an instance whose inside wasn't read isn't judged at all.
+  assert.deepEqual(judged(awsInventory({ hosts: [host({ truncated: true })] }), "AEC-016"), []);
+  assert.deepEqual(judged(awsInventory({ hosts: [host({ truncated: true, vulns: [kev] })] }), "AEC-016"), ["critical"]);
+  assert.deepEqual(judged(awsInventory({ hosts: [] }), "AEC-016"), []);
+  assert.deepEqual(judged(awsInventory({ hosts: undefined }), "AEC-017"), []);
+});
+
+test("an instance's packages are handed to Grype the way its distribution names them", () => {
+  assert.deepEqual(distroOf("Ubuntu", "22.04"), { id: "ubuntu", versionID: "22.04", family: "deb", namespace: "ubuntu" });
+  assert.deepEqual(distroOf("Amazon Linux", "2023"), { id: "amzn", versionID: "2023", family: "rpm", namespace: "amazon" });
+  assert.equal(distroOf("CentOS Linux", "7.9.2009")?.versionID, "7");
+  assert.equal(distroOf("Microsoft Windows Server 2022 Datacenter", "10.0.20348"), null);
+  assert.equal(fullVersion({ Version: "8.7p1", Release: "38.amzn2023.0.4", Epoch: "" }), "8.7p1-38.amzn2023.0.4");
+  assert.equal(fullVersion({ Version: "1.0.2k", Release: "24.amzn2.0.4", Epoch: "1" }), "1:1.0.2k-24.amzn2.0.4");
+  assert.equal(fullVersion({ Version: "1:8.9p1-3ubuntu0.6" }), "1:8.9p1-3ubuntu0.6");
+  const ubuntu = distroOf("Ubuntu", "22.04")!;
+  // A network service's package names its source package, which Ubuntu's security data is keyed by.
+  const ssh = artifactOf({ name: "openssh-server", version: "1:8.9p1-3ubuntu0.6", arch: "amd64" }, ubuntu);
+  assert.equal(ssh.type, "deb");
+  assert.equal(ssh.metadata.source, "openssh");
+  assert.equal(ssh.purl, "pkg:deb/ubuntu/openssh-server@1%3A8.9p1-3ubuntu0.6?arch=amd64&distro=ubuntu-22.04");
+  const amzn = artifactOf({ name: "httpd", version: "2.4.58-1.amzn2023", arch: "x86_64" }, distroOf("Amazon Linux", "2023")!);
+  assert.deepEqual(
+    [amzn.type, amzn.metadata.version, amzn.metadata.release, amzn.metadata.sourceRpm],
+    ["rpm", "2.4.58", "1.amzn2023", "httpd-2.4.58-1.amzn2023.src.rpm"],
+  );
+});
+
+describe("AWS's own detectors", () => {
+  const analyzer = (findings: AwsAccessFinding[], complete = true) => ({
+    analyzers: [{ name: "account", kind: "external" as const, organization: false, complete }],
+    findings,
+  });
+  const publicBucket = { name: "b", region: "eu-west-1", block: null, policyPublic: true, aclPublic: [] };
+
+  test("a detector that reports what a check of Keelson's found is shown on that finding, not listed again", () => {
+    const inv = awsInventory({
+      s3Block: null,
+      buckets: [publicBucket],
+      regions: [
+        region({
+          accessAnalysis: analyzer([
+            { analyzer: "account", kind: "external", resourceType: "AWS::S3::Bucket", resource: "b", public: true, conditioned: false, actions: [] },
+          ]),
+          threats: [
+            {
+              type: "Policy:S3/BucketAnonymousAccessGranted",
+              severity: 7,
+              title: "Amazon S3 Public Anonymous Access was granted for the S3 bucket b",
+              kind: "S3Bucket",
+              resource: "b",
+              count: 1,
+              firstSeen: null,
+              lastSeen: null,
+            },
+          ],
+        }),
+      ],
+    });
+    const out = run(inv);
+    const bucket = out.findings.find((f) => f.checkId === "AS3-002")!;
+    assert.deepEqual(bucket.alsoReported, [
+      { by: "guardduty", what: "Policy:S3/BucketAnonymousAccessGranted" },
+      { by: "access_analyzer", what: "public access" },
+    ]);
+    assert.equal(bucket.evidence?.notReported, undefined, "an analyzer that reports it isn't silent about it");
+    assert.deepEqual(
+      out.findings.filter((f) => f.source !== "custom"),
+      [],
+      "neither detector's finding is listed again",
+    );
+    assert.equal(out.securityCenter.corroborated, 1);
+    assert.equal(out.securityCenter.total, 2);
+  });
+
+  test("an analyzer that read the region and says nothing about what Keelson calls public is noted, and the finding stays", () => {
+    const key = { ...region().keys![0], publicPolicy: true };
+    const silent = run(withRegion({ keys: [key], accessAnalysis: analyzer([]) }));
+    const f = silent.findings.find((x) => x.checkId === "ASC-004")!;
+    assert.equal(f.pass, false);
+    assert.deepEqual(f.evidence?.notReported, [{ by: "access_analyzer", where: "the analyzer account in eu-west-1" }]);
+    const partly = run(withRegion({ keys: [key], accessAnalysis: analyzer([], false) }));
+    assert.equal(partly.findings.find((x) => x.checkId === "ASC-004")!.evidence?.notReported, undefined, "an analyzer not read in full says nothing");
+    assert.equal(run(withRegion({ keys: [key] })).findings.find((x) => x.checkId === "ASC-004")!.evidence?.notReported, undefined);
+  });
+
+  test("detectors' findings are listed with their own title and severity, and never scored", () => {
+    const quiet = run(awsInventory());
+    const loud = run(AWS_CASES["AMO-008"]());
+    const threat = loud.findings.find((f) => f.checkId === "AMO-008")!;
+    assert.equal(threat.source, "guardduty");
+    assert.equal(threat.title, "EC2 instance i-0abc is communicating with a disallowed IP address");
+    assert.equal(threat.severity, "high");
+    assert.equal(threat.resource, "i-0abc (UnauthorizedAccess:EC2/MaliciousIPCaller.Custom)");
+    assert.deepEqual(loud.categories, quiet.categories, "a detector's finding doesn't move the score");
+    assert.equal(
+      loud.results.some((r) => r.checkId === "AMO-008"),
+      false,
+    );
+    const role = run(AWS_CASES["AID-018"]()).findings.find((f) => f.checkId === "AID-018")!;
+    assert.equal(role.source, "access_analyzer");
+    assert.equal(role.zone, "Global");
+  });
+
+  test("unused keys and passwords only confirm Keelson's own checks, and access within the entity isn't outside", () => {
+    const unusedKey = (inv: AwsInventory) => {
+      inv.regions[0].accessAnalysis = {
+        analyzers: [{ name: "unused", kind: "unused", organization: false, complete: true }],
+        findings: [{ analyzer: "unused", kind: "unusedKey", resourceType: "AWS::IAM::User", resource: inv.users?.[0]?.name ?? "deploy" }],
+      };
+      return inv;
+    };
+    const idle = run(unusedKey(AWS_CASES["AID-005"]()));
+    assert.deepEqual(idle.findings.find((f) => f.checkId === "AID-005")!.alsoReported, [{ by: "access_analyzer", what: "unused access key" }]);
+    assert.deepEqual(
+      run(unusedKey(awsInventory())).findings.filter((f) => f.source !== "custom"),
+      [],
+      "the analyzer's own threshold isn't Keelson's: alone it lists nothing",
+    );
+    const sibling = withRegion({
+      accessAnalysis: analyzer([
+        { analyzer: "account", kind: "external", resourceType: "AWS::IAM::Role", resource: "audit", accounts: ["444455556666"], conditioned: false },
+      ]),
+    });
+    assert.deepEqual(by2(run(sibling, { related: { awsAccounts: ["444455556666"] } }), "AID-017"), []);
+    assert.deepEqual(
+      by2(run(sibling, { related: { awsAccounts: [] } }), "AID-017").map((f) => [f.zone, f.resource, f.severity]),
+      [["Global", "audit", "medium"]],
+    );
+  });
+});
+
+const by2 = (r: ReturnType<typeof run>, id: string) => r.findings.filter((x) => x.checkId === id);
+const withRegion = (extra: Parameters<typeof region>[0]) => awsInventory({ regions: [region(extra)] });

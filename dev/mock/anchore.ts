@@ -1,10 +1,10 @@
-// Stand-ins for Anchore's Syft, Grype and Grant, so GitHub's dependency scan runs
-// end to end in tests and `npm run dev -- --mock` without the real tools or their
-// 3 GB vulnerability database. Syft here reads the few kinds of files the mock
-// repositories hold (npm lock files, requirements files, go.mod and workflows) and
-// writes a document shaped like Syft's; Grype answers from a fictional table of
-// vulnerabilities; Grant sorts licenses by their family. The packages and
-// advisories are fictional.
+// Stand-ins for Anchore's Syft, Grype and Grant, so GitHub's dependency scan, and
+// the matching of AWS instances' installed packages, run end to end in tests and
+// `npm run dev -- --mock` without the real tools or their 3 GB vulnerability
+// database. Syft here reads the few kinds of files the mock repositories hold (npm
+// lock files, requirements files, go.mod and workflows) and writes a document
+// shaped like Syft's; Grype answers from a fictional table of vulnerabilities;
+// Grant sorts licenses by their family. The packages and advisories are fictional.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -92,6 +92,28 @@ const VULNS: Record<
       fix: null,
       malicious: true,
       summary: "Malicious code in mock-colorz: steals environment variables when installed.",
+    },
+  ],
+  // Packages Systems Manager lists on the mock AWS account's worker-1 (Amazon Linux 2023), which Inspector doesn't scan.
+  "openssh-server@8.7p1-38.amzn2023.0.4": [
+    {
+      id: "ALAS2023-2026-9301",
+      related: ["CVE-2026-93101"],
+      severity: "Critical",
+      fix: "8.7p1-38.amzn2023.0.9",
+      kev: true,
+      epss: 0.6,
+      summary: "A race in the server's signal handler runs code before anyone signs in.",
+    },
+  ],
+  "curl@8.3.0-1.amzn2023.0.1": [
+    {
+      id: "ALAS2023-2026-9302",
+      related: ["CVE-2026-93102"],
+      severity: "High",
+      fix: "8.3.0-1.amzn2023.0.5",
+      epss: 0.02,
+      summary: "A crafted redirect overflows a buffer.",
     },
   ],
   "mock-actions/deploy@v2": [
@@ -259,40 +281,60 @@ export async function mockDatabaseUpdate(): Promise<void> {
   if (mockDatabases.fail) throw new Error("Grype failed: unable to download database: connection refused");
 }
 
-/** Replaces the tools until the returned function is called. */
-export function installMockAnchore(o: MockOptions = {}): () => void {
-  const real = { ...anchore };
-  // KEELSON_<TOOL>=off turns one off as it does for the real tool, so the mock can show a missing scanner's coverage gap.
-  anchore.path = (tool) => (o.missing?.includes(tool) || env(tool.toUpperCase()) === "off" ? null : `/mock/${tool}`);
-  anchore.version = async (tool) => `0.0.0-mock-${tool}`;
-  const local = () => mockBuilt.grype ?? (mockDatabases.none ? null : dailyBuild());
-  anchore.grypeDbBuilt = async () => local();
-  // As Grype answers: Anchore's newest is compared with the copy in place, and any is newer than none.
-  anchore.grypeDbCheck = async () => {
-    mockDatabaseCheck();
-    const built = local();
-    const published = mockDatabases.published ?? built ?? dailyBuild();
-    return { built, published, newer: !built || published > built };
-  };
-  anchore.updateGrypeDb = async () => {
-    await mockDatabaseUpdate();
-    mockBuilt.grype = mockDatabases.published ?? new Date().toISOString();
-  };
-  anchore.syft = async (_bin, dir) => {
-    o.onSyft?.(files(dir).map((f) => relative(dir, f).split("\\").join("/")));
-    return mockSyft(dir);
-  };
-  anchore.grype = async (_bin, file) => (o.garbled?.includes("grype") ? "4\n" : mockGrype(file, o));
-  anchore.grant = async (_bin, file) => (o.garbled?.includes("grant") ? "4\n" : mockGrant(file));
-  // A real conversion needs Syft; the mock wraps the packages in the format's outline.
-  anchore.convert = async (_bin, file, format) => {
-    const doc = JSON.parse(readFileSync(file, "utf8"));
-    const names = doc.artifacts.map((a: { name: string; version: string; purl?: string }) => ({ name: a.name, version: a.version, purl: a.purl }));
-    return JSON.stringify(
-      format.startsWith("cyclonedx") ? { bomFormat: "CycloneDX", specVersion: "1.6", components: names } : { spdxVersion: "SPDX-2.3", packages: names },
-    );
-  };
+let installed = 0;
+let restoreReal: (() => void) | null = null;
+let current: MockOptions = {};
+
+/**
+ * Replaces the tools until the returned function is called. Several provider mocks install it (GitHub's, Gitea's,
+ * GitLab's, AWS's): the tools are restored when the last of them is, and options given win over a later install without any.
+ */
+export function installMockAnchore(o?: MockOptions): () => void {
+  if (o !== undefined || !installed) current = o ?? {};
+  if (!installed++) {
+    const real = { ...anchore };
+    // KEELSON_<TOOL>=off turns one off as it does for the real tool, so the mock can show a missing scanner's coverage gap.
+    anchore.path = (tool) => (current.missing?.includes(tool) || env(tool.toUpperCase()) === "off" ? null : `/mock/${tool}`);
+    anchore.version = async (tool) => `0.0.0-mock-${tool}`;
+    const local = () => mockBuilt.grype ?? (mockDatabases.none ? null : dailyBuild());
+    anchore.grypeDbBuilt = async () => local();
+    // As Grype answers: Anchore's newest is compared with the copy in place, and any is newer than none.
+    anchore.grypeDbCheck = async () => {
+      mockDatabaseCheck();
+      const built = local();
+      const published = mockDatabases.published ?? built ?? dailyBuild();
+      return { built, published, newer: !built || published > built };
+    };
+    anchore.updateGrypeDb = async () => {
+      await mockDatabaseUpdate();
+      mockBuilt.grype = mockDatabases.published ?? new Date().toISOString();
+    };
+    anchore.syft = async (_bin, dir) => {
+      current.onSyft?.(files(dir).map((f) => relative(dir, f).split("\\").join("/")));
+      return mockSyft(dir);
+    };
+    anchore.grype = async (_bin, file) => (current.garbled?.includes("grype") ? "4\n" : mockGrype(file, current));
+    anchore.grant = async (_bin, file) => (current.garbled?.includes("grant") ? "4\n" : mockGrant(file));
+    // A real conversion needs Syft; the mock wraps the packages in the format's outline.
+    anchore.convert = async (_bin, file, format) => {
+      const doc = JSON.parse(readFileSync(file, "utf8"));
+      const names = doc.artifacts.map((a: { name: string; version: string; purl?: string }) => ({ name: a.name, version: a.version, purl: a.purl }));
+      return JSON.stringify(
+        format.startsWith("cyclonedx") ? { bomFormat: "CycloneDX", specVersion: "1.6", components: names } : { spdxVersion: "SPDX-2.3", packages: names },
+      );
+    };
+    restoreReal = () => {
+      Object.assign(anchore, real);
+    };
+  }
+  let done = false;
   return () => {
-    Object.assign(anchore, real);
+    if (done) return;
+    done = true;
+    if (!--installed) {
+      restoreReal?.();
+      restoreReal = null;
+      current = {};
+    }
   };
 }

@@ -66,7 +66,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://vercel.com/docs/vercel-firewall/vercel-waf/ip-blocking",
       requires: ["firewall"],
-      attackPath: true,
       title: "A wide IP range skips the firewall",
       why: "A bypass rule for a large network turns the firewall off for everyone in it, including attackers who share that network or cloud provider.",
       fix: "Narrow the bypass to the exact addresses that need it, or delete it.",

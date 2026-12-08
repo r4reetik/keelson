@@ -21,7 +21,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://vercel.com/docs/drains",
       requires: ["drains"],
-      attackPath: true,
       title: "Drain writes logs to S3 as public objects",
       why: "The drain sets a public ACL on every object it writes, so anyone with an object's URL can read request logs, which hold IP addresses, paths and sometimes tokens.",
       fix: "Change the drain's object ACL to private or bucket-owner-full-control, then remove public access from the objects already written.",

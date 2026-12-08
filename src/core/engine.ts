@@ -6,6 +6,7 @@ import { MODULES } from "./checks/index.ts";
 import { Evaluator } from "./checks/define.ts";
 import { securityCenterFindings } from "./checks/securitycenter.ts";
 import { SEVERITY_WEIGHT } from "../shared/severity.ts";
+import { namedById } from "../shared/api.ts";
 import type { CheckMeta, CheckModule } from "./checks/define.ts";
 import type { CategoryTotals, EngineOptions, Inventory, Result, Severity } from "./types.ts";
 
@@ -30,8 +31,11 @@ export function evaluate(inv: Inventory, opts: EngineOptions): Evaluation {
 
 /**
  * The provider-neutral half of an evaluation: one result per resource, fingerprints,
- * category totals for the score, and per-check counts. `extra` adds findings that come
- * from the provider rather than from checks (Cloudflare's Security Center).
+ * category totals for the score, and per-check counts. Findings a platform's detector
+ * reported (checks with `reportedBy`) aren't scored: each is shown on the Keelson finding
+ * it confirms, or listed on its own. `extra` adds findings that come from the provider
+ * rather than from checks (Cloudflare's Security Center); it sees the failures after the
+ * detectors' confirmations, so it can add its own.
  */
 export function summarize(
   accountId: string,
@@ -43,7 +47,9 @@ export function summarize(
   // One evaluation per resource: two records reported under the same name would otherwise count twice in the
   // score while appearing once as a finding. A failure wins over a pass.
   const unique = new Map<string, Result>();
+  const reported = raw.filter((r) => r.source !== "custom");
   for (const r of raw) {
+    if (r.source !== "custom") continue;
     const fp = fingerprint(accountId, r);
     const prev = unique.get(fp);
     if (!prev || (prev.pass && !r.pass)) unique.set(fp, r);
@@ -51,7 +57,7 @@ export function summarize(
   const results = [...unique.values()];
 
   const failures = results.filter((r) => !r.pass);
-  const sc = extra(failures);
+  const sc = [...confirmWith(reported, failures), ...extra(failures)];
 
   const byFp = new Map<string, Result>();
   for (const f of [...failures, ...sc]) {
@@ -76,8 +82,30 @@ export function summarize(
     findings: [...byFp.values()],
     categories,
     checkStats,
-    securityCenter: { imported: sc.length, corroborated: failures.filter((f) => f.corroborated).length, total: null },
+    securityCenter: {
+      imported: sc.length,
+      corroborated: failures.filter((f) => f.corroborated?.length || f.alsoReported?.length).length,
+      total: reported.length ? reported.length : null,
+    },
   };
+}
+
+/**
+ * Detectors' findings that stand on their own. One that `covers` a failure of Keelson's (one of its checks, on a resource
+ * one of its IDs names) is shown on that failure instead; one that only confirms is dropped when nothing matches.
+ */
+function confirmWith(reported: Result[], failures: Result[]): Result[] {
+  const named = (resource: string, id: string) => id === "*" || resource === id || namedById(resource, id) || resource.startsWith(`${id} `);
+  return reported.filter((r) => {
+    const c = r.covers;
+    if (!c) return true;
+    const matches = failures.filter((f) => c.checks.includes(f.checkId) && c.ids.some((id) => named(f.resource, id)));
+    for (const f of matches) {
+      const also = (f.alsoReported ||= []);
+      if (!also.some((a) => a.by === r.source && a.what === c.what)) also.push({ by: r.source as Exclude<typeof r.source, "custom">, what: c.what });
+    }
+    return !matches.length && !c.only;
+  });
 }
 
 /** Stable identity of a finding across scans: account + check + zone + resource. */

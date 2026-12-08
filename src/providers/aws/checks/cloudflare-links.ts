@@ -6,6 +6,7 @@
 
 import { admitsOn, defineChecks, opensWeb } from "./define.ts";
 import { withAdmits } from "../../../core/admits.ts";
+import { groupsThrough } from "../paths.ts";
 import type { AwsSecurityGroup } from "../types.ts";
 
 const hostList = (hosts: string[]) => `${hosts.slice(0, 3).join(", ")}${hosts.length > 3 ? ` and ${hosts.length - 3} more` : ""}`;
@@ -18,7 +19,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/",
       requires: ["loadBalancers", "securityGroups", "networkInterfaces"],
-      attackPath: true,
       title: "Origin behind Cloudflare accepts traffic from the whole internet",
       why: "Visitors reach this origin through Cloudflare, where your WAF, rate limits and bot rules run. Its security group also lets anyone connect to it directly, and origin addresses are easy to find (certificate logs, old DNS records, internet scans). An attacker who connects directly skips every Cloudflare protection and can flood the origin itself.",
       fix: "1. In the security group, replace 0.0.0.0/0 on ports 80 and 443 with Cloudflare's address ranges (cloudflare.com/ips); a managed prefix list keeps them in one place. 2. Or connect the origin through Cloudflare Tunnel and remove the inbound rule altogether. 3. Turn on Authenticated Origin Pulls in Cloudflare so the origin can refuse requests that didn't come through your zone.",
@@ -63,7 +63,9 @@ export default defineChecks(
       for (const lb of region.loadBalancers) {
         const hosts = viaName.get(lb.dnsName);
         // A load balancer without groups of its own (a network load balancer) is judged through its targets' addresses below.
-        if (hosts && lb.securityGroups.length) judge(lb.name, hosts, groupsOf(lb.securityGroups), "load balancer", d.loadBalancers(region.name));
+        // Its groups as its subnets see them: their network ACLs and routes may keep the internet out.
+        if (hosts && lb.securityGroups.length)
+          judge(lb.name, hosts, groupsThrough(region, lb.subnets, groupsOf(lb.securityGroups)), "load balancer", d.loadBalancers(region.name));
       }
       for (const i of region.interfaces) {
         const hosts = i.publicIp ? viaIp.get(i.publicIp) : undefined;
@@ -73,7 +75,7 @@ export default defineChecks(
         judge(
           resource,
           hosts,
-          groupsOf(i.securityGroups),
+          groupsThrough(region, [i.subnetId], groupsOf(i.securityGroups)),
           i.kind,
           inst ? d.instance(region.name, inst.id) : d.securityGroup(region.name, i.securityGroups[0] ?? ""),
         );

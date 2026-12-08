@@ -21,6 +21,7 @@ import { env, installKind } from "./env.ts";
 import { net } from "./core/net.ts";
 import { routeFor } from "./networks.ts";
 import { forgetTempRoot, chooseTempRoot } from "./core/temp.ts";
+import { PublicRanges } from "./core/public-ranges.ts";
 
 export { VERSION } from "./meta.ts";
 
@@ -39,6 +40,8 @@ export interface StartOptions {
   updateCheck?: boolean;
   /** Check every 15 minutes for newer scanner databases and download them (on unless false; the mock dev server's are mocked). */
   databaseCheck?: boolean;
+  /** Read the address ranges vendors publish, daily, as labels of known addresses (on unless false). */
+  publicRanges?: boolean;
   /** Called with the URL once the server is listening. */
   onListening?: (url: string, ctx: Running) => void;
 }
@@ -49,6 +52,8 @@ export interface Running {
   vault: TokenVault;
   scanner: Scanner;
   auth: Auth;
+  /** The vendors' address lists, when they are read. */
+  ranges: PublicRanges | null;
   close: () => Promise<void>;
 }
 
@@ -113,6 +118,15 @@ export async function start(o: StartOptions): Promise<Running> {
   const stopScheduler = o.schedule === false ? () => {} : startScheduler(repo, scanner, log.info);
   const stopUpdates = updates ? updates.start() : () => {};
   const stopDatabases = o.databaseCheck === false ? () => {} : scanner.tools.start();
+  const ranges =
+    o.publicRanges === false || env("ADDRESS_LISTS") === "off"
+      ? null
+      : new PublicRanges({
+          dir: o.dataDir ? join(o.dataDir, "tools") : null,
+          apply: (lists, status) => repo.addresses.setPublished(lists, status),
+          log: log.info,
+        });
+  const stopRanges = ranges ? ranges.start() : () => {};
 
   return new Promise((resolve, reject) => {
     const server = serve({ fetch: app.fetch, hostname: o.host, port: o.port }, () => {
@@ -123,11 +137,13 @@ export async function start(o: StartOptions): Promise<Running> {
         vault,
         scanner,
         auth,
+        ranges,
         close: () =>
           new Promise<void>((done) => {
             stopScheduler();
             stopUpdates();
             stopDatabases();
+            stopRanges();
             server.close(() => {
               net.defaultRoute = () => null;
               forgetTempRoot();
@@ -143,6 +159,7 @@ export async function start(o: StartOptions): Promise<Running> {
       stopScheduler();
       stopUpdates();
       stopDatabases();
+      stopRanges();
       reject(e.code === "EADDRINUSE" ? new Error(`Port ${o.port} is already in use. Pick another with --port.`) : e);
     });
   });

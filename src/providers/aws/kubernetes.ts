@@ -18,6 +18,7 @@ import { requestTrusting } from "../../core/net.ts";
 import { secretInVariables } from "../../core/secret-patterns.ts";
 import { KUBE_AWS_AUTH, KUBE_LISTS, type KubeListResource } from "../../shared/aws.ts";
 import type { AwsClient, Json } from "./client.ts";
+import { lbReachable } from "./paths.ts";
 import type {
   AwsKubernetes,
   AwsRegion,
@@ -564,7 +565,8 @@ export function kubeExposure(r: AwsRegion, inside: KubeInside): Map<string, Kube
       const matched = hostnames.flatMap((h) => byName.get(h) ?? []);
       for (const lb of matched) {
         fronts.add(lb.dnsName);
-        if (lb.internetFacing) via.push(`load balancer ${lb.name} (${what})`);
+        // An internet-facing load balancer whose subnets let nobody reach its listeners isn't a way in.
+        if (lbReachable(r, lb)) via.push(`load balancer ${lb.name} (${what})`);
       }
       if (matched.length) return;
       if (scheme === "internet-facing") via.push(`an internet-facing load balancer (${what})`);

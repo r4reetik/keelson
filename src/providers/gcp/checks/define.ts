@@ -38,6 +38,7 @@ export function dashFor(project: string) {
   const at = (path: string) => `${CONSOLE}/${path}${q}`;
   const enc = encodeURIComponent;
   return {
+    securityCommandCenter: at("security/command-center/findings"),
     iam: at("iam-admin/iam"),
     serviceAccounts: at("iam-admin/serviceaccounts"),
     serviceAccount: (email: string) => at(`iam-admin/serviceaccounts/details/${enc(email)}`),
@@ -51,6 +52,7 @@ export function dashFor(project: string) {
     templates: at("compute/instanceTemplates/list"),
     metadata: at("compute/metadata"),
     firewall: (name: string) => at(`networking/firewalls/details/${enc(name)}`),
+    firewallPolicies: at("net-security/firewall-manager/firewall-policies/list"),
     network: (name: string) => at(`networking/networks/details/${enc(name)}`),
     subnet: (region: string, name: string) => at(`networking/subnetworks/details/${region}/${enc(name)}`),
     images: at("compute/images"),
@@ -162,11 +164,6 @@ export function appliesTo(r: GcpFirewallRule, i: Pick<GcpInstance, "network" | "
   if (r.targetTags.length) return r.targetTags.some((t) => i.tags.includes(t));
   if (r.targetServiceAccounts.length) return !!i.serviceAccount && r.targetServiceAccounts.includes(i.serviceAccount);
   return true;
-}
-
-/** Whether an open allow rule is overridden for an instance by a deny rule from anywhere with the same or a higher precedence. */
-export function deniedFor(rules: GcpFirewallRule[], allow: GcpFirewallRule, port: number, i: GcpInstance): boolean {
-  return rules.some((r) => r.action === "deny" && openToAll(r) && r.priority <= allow.priority && covers(r, port) && appliesTo(r, i));
 }
 
 /** "tcp:22,3389 from 0.0.0.0/0". */

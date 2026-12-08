@@ -32,7 +32,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://cloud.google.com/secret-manager/docs/access-control",
       requires: ["secrets"],
-      attackPath: true,
       title: "Secret Manager secret anyone can read",
       why: "The secret's IAM policy gives a role to allUsers or allAuthenticatedUsers. Anyone signed in to a Google account, or anyone at all, can read its value.",
       fix: "1. Remove allUsers and allAuthenticatedUsers from the secret's permissions. 2. Rotate the secret: treat it as leaked.",

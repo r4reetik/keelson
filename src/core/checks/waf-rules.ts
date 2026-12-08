@@ -50,7 +50,6 @@ export default defineChecks(
     "WAF-012": {
       category: "WAF & bots",
       severity: "high",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/waf/managed-rules/deploy-zone-dashboard/",
       requires: ["wafRulesets"],
       title: "Managed rules weakened by overrides",
@@ -60,7 +59,6 @@ export default defineChecks(
     "WAF-013": {
       category: "WAF & bots",
       severity: "high",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/waf/custom-rules/skip/",
       requires: ["wafRulesets"],
       title: "Security skipped based on a field anyone can set",

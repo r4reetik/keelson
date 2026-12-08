@@ -9,6 +9,7 @@ import compute from "./compute.ts";
 import data from "./data.ts";
 import edge from "./edge.ts";
 import dns from "./dns.ts";
+import dangling from "./dangling.ts";
 import monitoring from "./monitoring.ts";
 import cloudflareLinks from "./cloudflare-links.ts";
 import githubActions from "./github-actions.ts";
@@ -21,10 +22,14 @@ import datastores from "./datastores.ts";
 import containers from "./containers.ts";
 import kubernetes from "./kubernetes.ts";
 import images from "./images.ts";
+import hosts from "./hosts.ts";
 import secrets from "./secrets.ts";
+import stored from "./stored.ts";
 import messaging from "./messaging.ts";
 import logging from "./logging.ts";
 import web from "./web.ts";
+import apis from "./apis.ts";
+import detectors from "./detectors.ts";
 import type { CheckModule } from "../../../core/checks/define.ts";
 
 export const AWS_MODULES = [
@@ -37,14 +42,19 @@ export const AWS_MODULES = [
   containers,
   kubernetes,
   images,
+  hosts,
   data,
   datastores,
   secrets,
+  stored,
   messaging,
   edge,
   web,
+  apis,
   dns,
+  dangling,
   monitoring,
+  detectors,
   logging,
   cloudflareLinks,
   githubActions,

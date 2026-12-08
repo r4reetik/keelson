@@ -8,6 +8,8 @@ import { latestScans, scanMeta, scopeFindings } from "../scope.ts";
 import { csvCell, slug } from "../present.ts";
 import { filterFindings, filtersFromParams } from "../../shared/filters.ts";
 import type { Finding } from "../../shared/api.ts";
+import { sightingsLine } from "../../shared/sightings.ts";
+import { changeLine } from "../../shared/changes.ts";
 
 const CSV_COLUMNS = [
   "severity",
@@ -33,6 +35,10 @@ const CSV_COLUMNS = [
   "provider",
   // Who the finding's rule lets in, by the known addresses: "Netskope; ICICI; Internet". Added after provider for the same reason.
   "admits",
+  // What Sonar saw from outside on the addresses the finding is about, in words; empty when it says nothing. Last, for the same reason.
+  "seenFromInternet",
+  // Who last changed the finding's resource and how, from the platform's activity log; empty when not looked up. Last, for the same reason.
+  "lastChange",
 ] as const;
 
 export function exportRoutes(r: Routes, { repo }: AppContext) {
@@ -57,7 +63,17 @@ export function exportRoutes(r: Routes, { repo }: AppContext) {
   r.get("/api/export/findings.csv", (c) => {
     const { findings, name } = rows(c);
     const cell = (f: Finding, k: (typeof CSV_COLUMNS)[number]) =>
-      k === "owner" || k === "note" ? f.triage?.[k] : k === "admits" ? (f.admits?.labels.join("; ") ?? "") : f[k];
+      k === "owner" || k === "note"
+        ? f.triage?.[k]
+        : k === "admits"
+          ? (f.admits?.labels.join("; ") ?? "")
+          : k === "seenFromInternet"
+            ? sightingsLine(f.sightings)
+            : k === "lastChange"
+              ? f.lastChange
+                ? changeLine(f.lastChange, (iso) => iso.slice(0, 10))
+                : ""
+              : f[k];
     const csv = [CSV_COLUMNS.join(","), ...findings.map((f) => CSV_COLUMNS.map((k) => csvCell(cell(f, k))).join(","))].join("\r\n");
     return new Response("﻿" + csv, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${name}.csv"` } });
   });

@@ -35,7 +35,6 @@ export default defineChecks(
     "CHG-001": {
       category: "Change risk",
       severity: "high",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/",
       requires: ["auditLogs"],
       title: "Security rule disabled or deleted recently",
@@ -45,7 +44,6 @@ export default defineChecks(
     "CHG-002": {
       category: "Change risk",
       severity: "medium",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/",
       requires: ["auditLogs"],
       title: "Access policy widened recently",
@@ -55,7 +53,6 @@ export default defineChecks(
     "CHG-003": {
       category: "Change risk",
       severity: "high",
-      attackPath: true,
       docs: "https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/",
       requires: ["auditLogs"],
       title: "Zone security setting lowered recently",

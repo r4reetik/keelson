@@ -42,7 +42,7 @@ const DEFS = {
   collaborators: { label: "Collaborators outside the organization", permission: REPO_ADMIN },
   pushMirrors: { label: "Push mirrors", permission: REPO_ADMIN },
   manifests: {
-    label: "Manifest and lock files, for each repository's SBOM (never the code)",
+    label: "Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code)",
     permission: "Token scope repository: Read, with access to all repositories",
   },
   syft: {

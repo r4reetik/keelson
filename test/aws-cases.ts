@@ -6,9 +6,13 @@ import type { AwsCheckId } from "../src/providers/aws/checks/index.ts";
 import type { EngineOptions } from "../src/core/types.ts";
 import { toPrefixes } from "../src/core/aws-ranges.ts";
 import { imageCase } from "./helpers/images.ts";
+import type { HostVuln } from "../src/shared/hosts.ts";
 import type {
+  AwsApi,
+  AwsApiDomain,
   AwsBucket,
   AwsDistribution,
+  AwsHost,
   AwsInventory,
   AwsKubernetes,
   AwsRegion,
@@ -19,6 +23,7 @@ import type {
   KubeInside,
   KubeWorkload,
   PublicAccessBlock,
+  FoundSecret,
 } from "../src/providers/aws/types.ts";
 
 export const NOW = Date.parse("2026-06-01T00:00:00Z");
@@ -121,6 +126,30 @@ export const cluster = (extra: Partial<AwsKubernetes> = {}): AwsKubernetes => ({
 const withCluster = (extra: Partial<AwsKubernetes>) => awsInventory({ regions: [region({ kubernetes: [cluster(extra)] })] });
 const withInside = (extra: Partial<KubeInside>) => withCluster({ inside: inside(extra) });
 
+/** A REST API that signs callers in with Cognito, answers only at its custom domain, and has a web ACL. */
+export const api = (extra: Partial<AwsApi> = {}): AwsApi => ({
+  id: "api1",
+  name: "items",
+  kind: "REST",
+  endpoint: "REGIONAL",
+  executeApi: false,
+  policy: null,
+  routes: [{ route: "GET /items", auth: "COGNITO_USER_POOLS", apiKey: false, target: { kind: "lambda", id: "items" } }],
+  stages: [{ name: "prod", webAcl: true, clientCertificate: false }],
+  ...extra,
+});
+export const API_REGIONAL = "d-abc123.execute-api.eu-west-1.amazonaws.com";
+export const apiDomain = (extra: Partial<AwsApiDomain> = {}): AwsApiDomain => ({
+  name: "api.example.com",
+  endpoint: "REGIONAL",
+  target: API_REGIONAL,
+  tls: "TLS_1_2",
+  mtls: false,
+  mappings: [{ api: "api1", path: "", stage: "prod" }],
+  ...extra,
+});
+const OPEN_ROUTE = { auth: "NONE", apiKey: false, target: { kind: "lambda" as const, id: "items" } };
+
 export function region(extra: Partial<AwsRegion> = {}): AwsRegion {
   return {
     name: R,
@@ -146,6 +175,8 @@ export function region(extra: Partial<AwsRegion> = {}): AwsRegion {
     ],
     addresses: [IP],
     apiDomains: [],
+    apiCustomDomains: [apiDomain()],
+    apis: [api()],
     ebsEncryptionByDefault: true,
     publicSnapshots: [],
     publicImages: [],
@@ -200,6 +231,14 @@ export function region(extra: Partial<AwsRegion> = {}): AwsRegion {
     ],
     documents: [{ name: "patch-hosts", public: false }],
     buildProjects: [{ name: "build", public: false, secret: null }],
+    stacks: [{ name: "network", id: "arn:aws:cloudformation:eu-west-1:111122223333:stack/network/1", found: [] }],
+    parameters: { count: 2, plain: [] },
+    beanstalkEnvironments: [{ name: "web-prod", id: "e-1", found: [] }],
+    batchJobs: [{ name: "report", id: "arn:aws:batch:eu-west-1:111122223333:job-definition/report:1", found: [] }],
+    stateMachines: [{ name: "orders", id: "arn:aws:states:eu-west-1:111122223333:stateMachine:orders", found: [] }],
+    glueJobs: [{ name: "etl", found: [] }],
+    amplifyApps: [{ name: "storefront", id: "d1", found: [] }],
+    appRunnerServices: [{ name: "api", id: "arn:aws:apprunner:eu-west-1:111122223333:service/api/1", found: [] }],
     eventBuses: [{ name: "default", public: false }],
     notebooks: [{ name: "research", internet: false }],
     searchDomains: [
@@ -292,14 +331,46 @@ export function awsInventory(extra: Partial<AwsInventory> = {}): AwsInventory {
     ],
     ec2Prefixes: toPrefixes(["198.51.100.0/24"]),
     images: imageCase("aws", `111122223333.dkr.ecr.${R}.amazonaws.com`, 0, { region: R }),
+    hosts: [host()],
     ...extra,
   };
 }
+
+/** What Amazon Inspector knows from inside the fixture's instance: it scanned it yesterday and found nothing. */
+export const host = (extra: Partial<AwsHost> = {}): AwsHost => ({
+  id: "i-1",
+  region: R,
+  via: "scanner",
+  scannedAt: new Date(days(-1)).toISOString(),
+  os: "Ubuntu 22.04",
+  software: [{ name: "openssh-server", version: "1:8.9p1-3ubuntu0.6" }],
+  vulns: [],
+  truncated: false,
+  ...extra,
+});
+
+/** A vulnerability found inside an instance. */
+export const hostVuln = (extra: Partial<HostVuln> = {}): HostVuln => ({
+  id: "CVE-2026-0001",
+  aliases: [],
+  pkg: "openssl",
+  version: "3.0.2-0ubuntu1.10",
+  fixedIn: "3.0.2-0ubuntu1.12",
+  severity: "high",
+  kev: false,
+  ...extra,
+});
+const withHostVulns = (vulns: HostVuln[]) => awsInventory({ hosts: [host({ vulns })] });
 
 const withUser = (u: Partial<AwsUser>) => awsInventory({ users: [{ ...awsInventory().users![0], ...u }] });
 const withKey = (createdAt: number, lastUsedAt: number | null) =>
   awsInventory({ users: [{ ...awsInventory().users![1], keys: [{ hint: "AB12", active: true, createdAt, lastUsedAt }] }] });
 const withRegion = (extra: Partial<AwsRegion>) => awsInventory({ regions: [region(extra)] });
+/** One stored-configuration place in the region, holding a credential. */
+const withStored = (
+  key: "stacks" | "beanstalkEnvironments" | "batchJobs" | "stateMachines" | "glueJobs" | "amplifyApps" | "appRunnerServices",
+  found: FoundSecret,
+) => withRegion({ [key]: [{ ...region()[key]![0], found: [found] }] });
 const withGroup = (open: AwsSecurityGroup["open"]) => withRegion({ securityGroups: [sg("sg-web", open), sg("sg-db")] });
 const withDb = (extra: Partial<NonNullable<AwsRegion["databases"]>[number]>) => withRegion({ databases: [{ ...region().databases![0], ...extra }] });
 const withDist = (extra: Partial<AwsDistribution>) => awsInventory({ distributions: [distribution(extra)] });
@@ -307,6 +378,8 @@ const withListeners = (listeners: NonNullable<AwsRegion["loadBalancers"]>[number
   withRegion({ loadBalancers: [{ ...region().loadBalancers![0], listeners }] });
 const withRecord = (name: string, type: string, target: string, alias = false) =>
   awsInventory({ hostedZones: [{ id: "Z1", name: "example.com", private: false, records: [{ name, type, targets: [target], alias }] }] });
+/** A delegated subdomain whose nameservers answer SERVFAIL for it, as public DNS said at the scan. */
+const LAME = { status: "lame" as const, detail: "Delegated nameservers answer SERVFAIL for lab.example.com." };
 
 export const AWS_CASES: Record<AwsCheckId, () => AwsInventory> = {
   "AID-001": () => awsInventory({ root: { mfa: false, accessKeys: false, users: 2 } }),
@@ -360,6 +433,15 @@ export const AWS_CASES: Record<AwsCheckId, () => AwsInventory> = {
   // The address was the account's until an earlier scan; the record still points at it.
   "ADN-002": () => ({ ...withRecord("old-vm.example.com", "A", "198.51.100.77"), released: [{ ip: "198.51.100.77", at: "2026-05-20T00:00:00.000Z" }] }),
   "ADN-003": () => withRecord("partner.example.com", "A", "198.51.100.77"),
+  "ADN-004": () => ({
+    ...withRecord("old.example.com", "CNAME", "retired-app.azurewebsites.net"),
+    dangling: { targets: { "retired-app.azurewebsites.net": 3 }, delegations: {} },
+  }),
+  "ADN-005": () =>
+    awsInventory({
+      hostedZones: [{ id: "Z1", name: "example.com", private: false, records: [], delegations: [{ name: "lab.example.com", ns: ["ns-1.awsdns-01.org"] }] }],
+      dangling: { targets: {}, delegations: { "lab.example.com": { ns: ["ns-1.awsdns-01.org"], ...LAME } } },
+    }),
   "XP-005": () => withRecord("docs.example.com", "CNAME", "cname.vercel-dns.com"),
   "XP-034": () => withRecord("handbook.example.com", "CNAME", "example.gitlab.io"),
   "XP-038": () => withRecord("assets.example.com", "CNAME", "old-assets.storage.googleapis.com"),
@@ -369,6 +451,7 @@ export const AWS_CASES: Record<AwsCheckId, () => AwsInventory> = {
   "AID-012": () => withGithubRole([]),
   "XP-010": () => withGithubRole(["repo:other-org/app:ref:refs/heads/main"]),
   "XP-011": () => withGithubRole(["repo:example/app:*"]),
+  "XP-052": () => withGithubRole(["repo:example/app:ref:refs/heads/main"]),
   "AID-016": () => withGitlabRole([]),
   "XP-029": () => withGitlabRole(["project_path:other-group/app:ref_type:branch:ref:main"]),
   "XP-030": () => withGitlabRole(["project_path:example/app:*"]),
@@ -390,6 +473,8 @@ export const AWS_CASES: Record<AwsCheckId, () => AwsInventory> = {
   "AEC-013": () => withRegion({ functions: [{ ...region().functions![0], publicPolicy: true }] }),
   "AEC-014": () => withRegion({ functions: [{ ...region().functions![0], envSecret: { where: "STRIPE_KEY", kind: "a Stripe secret key", likely: false } }] }),
   "AEC-015": () => withRegion({ notebooks: [{ name: "research", internet: true }] }),
+  "AEC-016": () => withHostVulns([hostVuln({ severity: "critical", kev: true })]),
+  "AEC-017": () => withHostVulns([hostVuln({ severity: "high" })]),
 
   "AEK-001": () =>
     withInside({
@@ -499,6 +584,14 @@ export const AWS_CASES: Record<AwsCheckId, () => AwsInventory> = {
   "ASC-008": () =>
     withRegion({ buildProjects: [{ name: "build", public: false, secret: { where: "NPM_TOKEN", kind: "a secret-looking value", likely: true } }] }),
   "ASC-009": () => withRegion({ buildProjects: [{ name: "build", public: true, secret: null }] }),
+  "ASC-010": () => withStored("stacks", { where: "parameter StripeKey", kind: "a Stripe secret key", likely: false }),
+  "ASC-011": () => withRegion({ parameters: { count: 2, plain: [{ name: "/prod/db-password", type: "String" }] } }),
+  "ASC-012": () => withStored("beanstalkEnvironments", { where: "GITHUB_TOKEN", kind: "a GitHub token", likely: false }),
+  "ASC-013": () => withStored("batchJobs", { where: "REPORT_PASSWORD (revision 1)", kind: "a secret-looking value", likely: true }),
+  "ASC-014": () => withStored("stateMachines", { where: "definition", kind: "a bearer token", likely: false }),
+  "ASC-015": () => withStored("glueJobs", { where: "argument --db-password", kind: "a secret-looking value", likely: true }),
+  "ASC-016": () => withStored("amplifyApps", { where: "app variable STRIPE_SECRET_KEY", kind: "a Stripe secret key", likely: false }),
+  "ASC-017": () => withStored("appRunnerServices", { where: "start command", kind: "a token passed on the command line", likely: false }),
 
   "AMQ-001": () => withRegion({ topics: [{ name: "alerts", public: true }] }),
   "AMQ-002": () => withRegion({ httpSubscriptions: [{ topic: "alerts", host: "hooks.example.com" }] }),
@@ -511,7 +604,57 @@ export const AWS_CASES: Record<AwsCheckId, () => AwsInventory> = {
   "AMO-005": () => withRegion({ trails: [{ ...region().trails![0], validation: false }] }),
   "AMO-006": () => withRegion({ configRecording: false }),
   "AMO-007": () => withRegion({ webAcls: [{ ...region().webAcls![0], logging: false }] }),
+  // What AWS's own detectors report: a threat GuardDuty found, a table Access Analyzer says anyone can read (no check of
+  // Keelson's judges tables' resource policies, so it stands on its own), and a role it says nobody uses.
+  "AMO-008": () =>
+    withRegion({
+      threats: [
+        {
+          type: "UnauthorizedAccess:EC2/MaliciousIPCaller.Custom",
+          severity: 8,
+          title: "EC2 instance i-0abc is communicating with a disallowed IP address",
+          kind: "Instance",
+          resource: "i-0abc",
+          count: 3,
+          firstSeen: "2026-05-20T00:00:00Z",
+          lastSeen: "2026-05-30T00:00:00Z",
+        },
+      ],
+    }),
+  "AID-017": () =>
+    withRegion({
+      accessAnalysis: {
+        analyzers: [{ name: "account", kind: "external", organization: false, complete: true }],
+        findings: [
+          {
+            analyzer: "account",
+            kind: "external",
+            resourceType: "AWS::DynamoDB::Table",
+            resource: "orders",
+            public: true,
+            conditioned: false,
+            actions: ["dynamodb:GetItem"],
+          },
+        ],
+      },
+    }),
+  "AID-018": () =>
+    withRegion({
+      accessAnalysis: {
+        analyzers: [{ name: "unused", kind: "unused", organization: false, complete: true }],
+        findings: [{ analyzer: "unused", kind: "unusedRole", resourceType: "AWS::IAM::Role", resource: "old-deploy" }],
+      },
+    }),
 
+  "AAG-001": () => withRegion({ apis: [api({ routes: [{ route: "POST /hook", ...OPEN_ROUTE }] })] }),
+  // The custom domain asks for a client certificate; the default endpoint doesn't.
+  "AAG-002": () => withRegion({ apiCustomDomains: [apiDomain({ mtls: true })], apis: [api({ executeApi: true })] }),
+  "AAG-003": () => withRegion({ apis: [api({ endpoint: "PRIVATE", policy: { anyone: true, ranges: null, otherAccounts: 0 } })] }),
+  "AAG-004": () => withRegion({ apiCustomDomains: [apiDomain({ tls: "TLS_1_0" })] }),
+  "AAG-005": () =>
+    withRegion({ apis: [api({ routes: [{ route: "ANY /{proxy+}", ...OPEN_ROUTE }], stages: [{ name: "prod", webAcl: false, clientCertificate: false }] })] }),
+  // Proxied by Cloudflare to the domain's regional name, which answers anyone (the case's options).
+  "XP-055": () => withRegion({}),
   "AED-007": () => withRegion({ webAcls: [{ ...region().webAcls![0], loadBalancers: [] }] }),
   "AED-008": () => withRegion({ webAcls: [{ ...region().webAcls![0], rules: 0 }] }),
   "AED-009": () => withRegion({ loadBalancers: [{ ...region().loadBalancers![0], desync: "monitor" }] }),
@@ -556,14 +699,30 @@ const GITHUB_ENTITY = {
   githubRepos: [{ repo: "example/app", defaultBranch: "main", reviewed: true }],
 };
 
+/** A job in the entity's GitHub workflows that anyone can start by commenting, which runs a pull request's code with an OIDC token. */
+export const OIDC_JOB = {
+  repo: "example/app",
+  workflow: ".github/workflows/test.yml",
+  job: "test",
+  line: 6,
+  events: ["issue_comment"],
+  subjects: ["repo:example/app:ref:refs/heads/main"],
+  how: "code" as const,
+  public: true,
+  gated: false,
+  assumes: [{ cloud: "aws" as const, id: "arn:aws:iam::111122223333:role/deploy" }],
+};
+
 export const AWS_CASE_OPTS: Partial<Record<AwsCheckId, Partial<EngineOptions>>> = {
   "XP-038": { related: { gcpEndpoints: [{ kind: "gcs", name: "current-assets" }] } },
   "XP-010": { related: GITHUB_ENTITY },
   "XP-011": { related: GITHUB_ENTITY },
+  "XP-052": { related: { ...GITHUB_ENTITY, githubOidcJobs: [OIDC_JOB] } },
   "XP-029": { related: GITLAB_ENTITY },
   "XP-034": { related: { gitlabPages: [{ host: "www.example.com", repo: "example/site" }] } },
   "XP-030": { related: GITLAB_ENTITY },
   "XP-021": { related: { alibabaEndpoints: [{ kind: "oss", name: "current-bucket" }] } },
   "XP-005": { related: { vercelDomains: [{ host: "app.example.com", project: "web", projectId: "prj_1", protectsDeploymentUrls: true }] } },
+  "XP-055": { related: { cloudflareDns: [{ host: "api.example.com", zone: "example.com", type: "CNAME", target: API_REGIONAL, proxied: true }] } },
   "XP-006": { related: { toAws: [{ host: "shop.example.com", zone: "example.com", target: LB_DNS, kind: "elb", name: LB_DNS, proxied: true }] } },
 };

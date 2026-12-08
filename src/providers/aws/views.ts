@@ -18,13 +18,18 @@ import {
 } from "../../shared/api.ts";
 import type { Result } from "../../core/types.ts";
 import type { WorkloadLink } from "../../shared/images.ts";
+import { publishedVulns, type HostVulnLink } from "../../shared/hosts.ts";
 import type { RegistryImage } from "../../core/images.ts";
 import { admitsOn, dash, opens, opensWeb, roleOfProfile, ruleText, usedBy } from "./checks/define.ts";
 import { publicThrough } from "./checks/storage.ts";
 import { originRanges, rangesField } from "../../core/admits.ts";
+import { openRoutes } from "./checks/apis.ts";
 import {
   GLOBAL,
+  type AwsApi,
+  type AwsApiTarget,
   type AwsDatabase,
+  type AwsInstance,
   type AwsInventory,
   type AwsLoadBalancer,
   type AwsRegion,
@@ -33,6 +38,11 @@ import {
   type AwsService,
 } from "./types.ts";
 import { kubeExposure, workloadKey } from "./kubernetes.ts";
+import { groupThrough, groupsThrough, lbReachable, listenerReach, ruleThrough, pathOf, knowsPaths } from "./paths.ts";
+import { throughRoutes } from "../../core/network-acl.ts";
+import { isInternal } from "../../core/cloudflare-ranges.ts";
+import { identityReach } from "./limits.ts";
+import type { IdentityReach } from "../../shared/attack.ts";
 
 export { addressHistory } from "../../core/addresses.ts";
 
@@ -88,6 +98,21 @@ function findingsOn(failures: Result[]) {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** An API's kind in AWS's words: what its row and its line on the map are called. */
+const API_KIND: Record<AwsApi["kind"], string> = { REST: "REST API", HTTP: "HTTP API", WEBSOCKET: "WebSocket API" };
+
+/** Where a route sends requests, in a few words, never an ARN. */
+const apiTargetWords = (t: AwsApiTarget): string =>
+  t.kind === "lambda"
+    ? `Lambda function ${t.id}`
+    : t.kind === "loadBalancer"
+      ? `load balancer ${t.id}`
+      : t.kind === "http"
+        ? t.id
+        : t.kind === "aws"
+          ? `AWS ${t.id}`
+          : "a VPC link";
+
 /** A load balancer's kind in AWS's words, by its type. */
 const LOAD_BALANCER_KIND: Record<string, string> = {
   application: "Application load balancer",
@@ -112,14 +137,99 @@ function addressOfDatabase(r: AwsRegion, db: AwsDatabase): string | null {
 
 /** The load balancers in front of an ECS service: the ones whose rules forward to its target groups, and its classic ones. */
 function frontOf(r: AwsRegion, s: AwsService): AwsLoadBalancer[] {
+  return frontOfGroups(r, s.targetGroups, (lb) => s.classicLoadBalancers.includes(lb.name));
+}
+
+/**
+ * The load balancers in front of something: the ones whose rules forward to these target groups, the classic ones
+ * `classic` picks, and the network load balancers that pass requests on to any of those.
+ */
+function frontOfGroups(r: AwsRegion, groups: string[], classic: (lb: AwsLoadBalancer) => boolean): AwsLoadBalancer[] {
   const lbs = r.loadBalancers ?? [];
   const forwardsTo = (arn: string) => lbs.filter((lb) => lb.listeners?.some((l) => l.rules?.some((rule) => rule.targetGroups.includes(arn))));
-  const front = new Set([...s.targetGroups.flatMap(forwardsTo), ...lbs.filter((lb) => s.classicLoadBalancers.includes(lb.name))]);
+  const front = new Set([...groups.flatMap(forwardsTo), ...lbs.filter(classic)]);
   // A network load balancer can pass requests on to an application load balancer: what reaches it reaches the service.
   for (const lb of [...front])
     for (const g of r.targetGroups ?? [])
       if (g.type === "alb" && lb.arn && g.targets?.some((t) => t.id === lb.arn)) for (const outer of forwardsTo(g.arn)) front.add(outer);
   return [...front];
+}
+
+/**
+ * Whether the internet reaches an instance, by what the scan read: a public address with a security group that lets
+ * anyone in, or an internet-facing load balancer whose rules forward to a target group it is in (or a classic one it is
+ * registered with). `via` says how, in words. Null when what decides it couldn't be read: never assumed.
+ */
+export function instanceReach(r: AwsRegion, i: AwsInstance): { internet: boolean | null; via: string[] } {
+  const via: string[] = [];
+  // Its groups as its subnet sees them: the network ACL and routes may keep the internet out of a public address.
+  const open = groupsThrough(
+    r,
+    [i.subnetId],
+    (r.securityGroups ?? []).filter((g) => i.securityGroups.includes(g.id)),
+  ).filter((g) => g.open.length);
+  if (i.publicIp && open.length) via.push(`its public address ${i.publicIp}, which ${open.map((g) => g.name).join(" and ")} let anyone reach`);
+  const groups = (r.targetGroups ?? []).filter((g) => g.type === "instance" && g.targets?.some((t) => t.id === i.id)).map((g) => g.arn);
+  for (const lb of frontOfGroups(r, groups, (lb) => !!lb.instances?.includes(i.id)).filter((x) => lbReachable(r, x)))
+    via.push(`the internet-facing load balancer ${lb.name}`);
+  const unread = (!!i.publicIp && !r.securityGroups) || !r.loadBalancers || r.targetGroups === null;
+  return { internet: via.length ? true : unread ? null : false, via };
+}
+
+/**
+ * Why the internet can't reach anything in these subnets at all (their network ACLs let no address in on any port, or
+ * their routes never lead back to an internet gateway), or null when it can reach something through one of them, or
+ * when that isn't known.
+ */
+export function closedTo(r: AwsRegion, subnets: (string | null | undefined)[]): string | null {
+  const ids = [...new Set(subnets.filter((s): s is string => !!s))];
+  if (!ids.length || !knowsPaths(r)) return null;
+  const why = new Set<string>();
+  for (const id of ids) {
+    const path = pathOf(r, id);
+    if (!path.acl && !path.routes) return null;
+    const probe = (protocol: string) => ruleThrough(path, { protocol, from: 0, to: 65535, cidr: "0.0.0.0/0" });
+    const n = [probe("tcp"), probe("udp")];
+    if (n.some((x) => x.kept.some((k) => k.anyone))) return null;
+    const route =
+      path.routes &&
+      !throughRoutes(path.routes.rules, { protocol: "tcp", from: 0, to: 65535, cidr: "0.0.0.0/0", anyone: true }, path.routes.id).kept.some((k) => k.anyone);
+    // Private sources aren't the internet: an ACL that lets only them in lets no one from the internet in.
+    const named = n.some((x) => x.kept.some((k) => !isInternal(k.cidr)));
+    why.add(
+      route
+        ? `its subnet's route table ${path.routes!.id} has no route to an internet gateway`
+        : named
+          ? `its subnet's network ACL ${path.acl?.id ?? ""} lets in only the addresses it names`
+          : `its subnet's network ACL ${path.acl?.id ?? ""} lets no one from the internet in`,
+    );
+  }
+  return [...why].join("; ") || null;
+}
+
+/** What is known from inside the instances that have a public address, for Sonar to compare with Shodan (src/shared/hosts.ts). */
+export function hostVulnLinks(inv: AwsInventory): HostVulnLink[] {
+  const account = inv.accountName ?? inv.accountId;
+  return (inv.hosts ?? []).flatMap((h): HostVulnLink[] => {
+    const ip = inv.regions.find((r) => r.name === h.region)?.instances?.find((i) => i.id === h.id)?.publicIp;
+    if (!ip) return [];
+    return [
+      {
+        ip,
+        provider: "aws",
+        account,
+        region: h.region,
+        resource: h.id,
+        via: h.via,
+        source: h.via === "scanner" ? "Amazon Inspector" : "Systems Manager inventory, matched with Grype",
+        scannedAt: h.scannedAt,
+        os: h.os,
+        software: h.software,
+        ...publishedVulns(h.vulns),
+        truncated: h.truncated,
+      },
+    ];
+  });
 }
 
 const serviceLink = (region: string, s: AwsService) =>
@@ -145,6 +255,12 @@ function trusted(inv: AwsInventory, t: AwsRole["trust"][number]): string {
 export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesView {
   const on = findingsOn(failures);
   const rows: ResourceRow[] = [];
+  // What each role can do, judged with the organization's policies as the checks were: conclusions, never a policy.
+  const scp = inv.orgLimits?.scp ?? null;
+  const identityOf = (role: string | null | undefined): { identity?: IdentityReach } => {
+    const p = role ? inv.iamPowers?.find((x) => x.kind === "role" && x.name === role) : undefined;
+    return p ? { identity: identityReach(p, scp) } : {};
+  };
   const add = (r: Omit<ResourceRow, "findings" | "byId">) => rows.push({ ...r, facts: r.facts.filter(Boolean), findings: on(r.region, r.id), byId: true });
 
   const admins = new Set((inv.admins ?? []).map((a) => a.user));
@@ -219,9 +335,12 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
     const zone = r.name;
     const before = rows.length;
     const groupsOf = (ids: string[]) => (r.securityGroups ?? []).filter((g) => ids.includes(g.id));
+    // Groups as something in these subnets sees them: their network ACLs and routes narrow what the rules let in.
+    const seen = (subnets: (string | null | undefined)[] | undefined, ids: string[]) => groupsThrough(r, subnets, groupsOf(ids));
     for (const i of r.instances ?? []) {
       const nics = (r.interfaces ?? []).filter((n) => n.kind === "instance" && n.owner === i.id);
       const addresses = [...new Set([i.publicIp, ...nics.map((n) => n.publicIp)].flatMap((ip) => ip ?? []))];
+      const closed = addresses.length ? closedTo(r, [i.subnetId, ...nics.map((n) => n.subnetId)]) : null;
       const role = roleOfProfile(inv, i.profile);
       add({
         kind: "EC2 instance",
@@ -229,9 +348,12 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
         id: i.id,
         name: i.name ?? i.id,
         region: zone,
-        exposure: addresses.length ? `Public address ${addresses.join(", ")}` : null,
-        // Who its security groups let in, on any port, for known addresses.
-        ...rangesField(admitsOn(groupsOf([...i.securityGroups, ...nics.flatMap((n) => n.securityGroups)]), "any")),
+        exposure: addresses.length ? `Public address ${addresses.join(", ")}${closed ? `, but ${closed}` : ""}` : null,
+        // Who its security groups let in, on any port, through its subnet, for known addresses.
+        ...rangesField([
+          ...admitsOn(seen([i.subnetId], i.securityGroups), "any"),
+          ...nics.flatMap((n) => admitsOn(seen([n.subnetId], n.securityGroups), "any")),
+        ]),
         facts: [
           i.running ? "" : "Stopped",
           role ? `Runs as ${role.name}` : i.profile ? `Instance profile ${i.profile}` : "",
@@ -239,6 +361,8 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
           i.cluster ? `Node of EKS cluster ${i.cluster}` : "",
         ],
         link: dash.instance(zone, i.id),
+        ...identityOf(role?.name),
+        guardedBy: [...new Set([...i.securityGroups, ...nics.flatMap((n) => n.securityGroups)])],
       });
     }
     for (const lb of r.loadBalancers ?? []) {
@@ -250,9 +374,11 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
         id: lb.name,
         name: lb.name,
         region: zone,
-        exposure: lb.internetFacing ? `Internet-facing at ${lb.dnsName}` : null,
+        exposure: lb.internetFacing
+          ? `Internet-facing at ${lb.dnsName}${lbReachable(r, lb) ? "" : ", but its subnets' network ACLs or routes let the internet reach none of its listeners"}`
+          : null,
         // A network load balancer without groups of its own names no ranges: its targets' groups decide.
-        ...rangesField(admitsOn(groupsOf(lb.securityGroups), "any")),
+        ...rangesField(admitsOn(seen(lb.subnets, lb.securityGroups), "any")),
         facts: [
           lb.listeners
             ? ports.length
@@ -272,8 +398,8 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
         name: db.id,
         region: zone,
         exposure: db.public ? (address ? `Public address ${address}` : "Public endpoint") : null,
-        // Who its security groups let in on its port, as ADB-001 judges it.
-        ...rangesField(admitsOn(groupsOf(db.securityGroups), db.port != null ? [db.port] : "any")),
+        // Who its security groups let in on its port through its subnets, as ADB-001 judges it.
+        ...rangesField(admitsOn(seen(db.subnets, db.securityGroups), db.port != null ? [db.port] : "any")),
         facts: [db.engine, db.cluster ? `In cluster ${db.cluster}` : "", db.replica ? "Read replica" : "", db.encrypted ? "" : "Not encrypted"],
         link: dash.database(zone, db.id),
       });
@@ -310,7 +436,7 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
         region: zone,
         // Outside a VPC its access policy decides who gets in: one open to anyone lets every address in.
         exposure: s.vpc ? null : s.openPolicy ? "Public endpoint open to anyone" : "Public endpoint",
-        ...rangesField(!s.vpc && s.openPolicy ? ["0.0.0.0/0", "::/0"] : []),
+        ...rangesField(s.vpc ? [] : s.openPolicy ? ["0.0.0.0/0", "::/0"] : (s.policyRanges ?? [])),
         facts: [
           s.vpc ? "In a VPC" : s.openPolicy ? "" : "Its access policy limits who gets in",
           s.fineGrained ? "Fine-grained access control" : "",
@@ -339,9 +465,11 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
         exposure: f.urls?.some((u) => u.authType === "NONE") ? "Anyone can call its function URL" : f.publicPolicy ? "Anyone can invoke it" : null,
         facts: [f.runtime ?? "", f.role ? `Runs as ${f.role}` : ""],
         link: dash.lambda(zone, f.name),
+        ...identityOf(f.role),
       });
     for (const s of r.services ?? []) {
       const front = frontOf(r, s);
+      const taskRole = r.taskDefinitions?.find((t) => t.name === s.taskDefinition)?.taskRole;
       add({
         kind: "ECS service",
         group: "Compute",
@@ -350,14 +478,17 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
         name: s.name,
         region: zone,
         // Its own addresses only: what reaches it through a load balancer is the load balancer's to say.
-        exposure: s.publicIp ? "Public address on each task" : null,
-        ...rangesField(admitsOn(groupsOf(s.securityGroups), "any")),
+        exposure: s.publicIp ? `Public address on each task${closedTo(r, s.subnets ?? []) ? `, but ${closedTo(r, s.subnets ?? [])}` : ""}` : null,
+        ...rangesField(admitsOn(seen(s.subnets, s.securityGroups), "any")),
         facts: [
           `Cluster ${s.cluster}`,
           s.running != null ? `${s.running} running` : "",
           front.length ? `Behind load balancer${front.length === 1 ? "" : "s"} ${front.map((lb) => lb.name).join(", ")}` : "",
+          taskRole ? `Tasks run as ${taskRole}` : "",
         ],
         link: serviceLink(zone, s),
+        ...identityOf(taskRole),
+        guardedBy: s.securityGroups,
       });
     }
     for (const k of r.kubernetes ?? []) {
@@ -378,26 +509,78 @@ export function resourceView(inv: AwsInventory, failures: Result[]): ResourcesVi
         link: dash.console(zone, "eks", `/clusters/${encodeURIComponent(k.name)}`),
       });
     }
-    // The CloudFront distributions AWS runs for API Gateway's edge-optimised custom domains: DNS points at them, and
-    // they aren't among the account's own distributions.
-    for (const name of r.apiDomains ?? [])
+    // API Gateway's custom domains, by the name they answer for; DNS points at the CloudFront distribution AWS runs for
+    // an edge-optimised one, or the regional name. A scan from before they were read has the distributions' names alone.
+    const apiConsole = (hash: string) => dash.console(zone, "apigateway", hash);
+    if (r.apiCustomDomains)
+      for (const dom of r.apiCustomDomains) {
+        const apis = (dom.mappings ?? []).map((m) => r.apis?.find((a) => a.id === m.api)?.name ?? m.api);
+        add({
+          kind: "API Gateway custom domain",
+          group: "Edge",
+          id: dom.name,
+          name: dom.name,
+          region: zone,
+          exposure: dom.endpoint === "PRIVATE" ? null : dom.target ? `Internet-facing at ${dom.target}` : "Serves HTTPS",
+          facts: [
+            dom.endpoint === "EDGE" ? "Edge-optimised: a CloudFront distribution AWS runs" : dom.endpoint === "PRIVATE" ? "Private" : "Regional",
+            dom.tls ? `Security policy ${dom.tls}` : "",
+            dom.mtls ? "Asks callers for a client certificate" : "",
+            apis.length ? `Serves ${apis.slice(0, 3).join(", ")}${apis.length > 3 ? ` and ${apis.length - 3} other APIs` : ""}` : "No API mapped",
+          ],
+          link: apiConsole(`/domain-names/${encodeURIComponent(dom.name)}`),
+        });
+      }
+    else
+      for (const name of r.apiDomains ?? [])
+        add({
+          kind: "API Gateway custom domain",
+          group: "Edge",
+          id: name,
+          name,
+          region: zone,
+          exposure: "Serves HTTPS",
+          facts: ["Edge-optimised: a CloudFront distribution AWS runs"],
+          link: `https://${zone}.console.aws.amazon.com/apigateway/main/publish/domain?region=${zone}`,
+        });
+    for (const api of r.apis ?? []) {
+      const host = `${api.id}.execute-api.${zone}.amazonaws.com`;
+      const open = openRoutes(api);
+      const mapped = (r.apiCustomDomains ?? []).filter((x) => x.mappings?.some((m) => m.api === api.id)).map((x) => x.name);
+      const targets = [...new Set((api.routes ?? []).flatMap((x) => (x.target && x.target.kind !== "mock" ? [apiTargetWords(x.target)] : [])))];
       add({
-        kind: "API Gateway custom domain",
+        kind: API_KIND[api.kind],
         group: "Edge",
-        id: name,
-        name,
+        id: api.id,
+        name: api.name,
         region: zone,
-        exposure: "Serves HTTPS",
-        facts: ["Edge-optimised: a CloudFront distribution AWS runs"],
-        link: `https://${zone}.console.aws.amazon.com/apigateway/main/publish/domain?region=${zone}`,
+        // Its own endpoint, while it answers anyone; one reached only through a custom domain is that domain's to say.
+        exposure: api.endpoint !== "PRIVATE" && api.executeApi && api.stages?.length !== 0 ? `Internet-facing at ${host}` : null,
+        ...rangesField(api.endpoint === "PRIVATE" || !api.executeApi ? [] : api.policy && !api.policy.anyone ? (api.policy.ranges ?? []) : ["0.0.0.0/0"]),
+        facts: [
+          api.endpoint === "PRIVATE" ? "Private: only through VPC endpoints" : api.endpoint === "EDGE" ? "Edge-optimised" : "",
+          api.executeApi ? "" : "Default endpoint off",
+          mapped.length ? `At ${mapped.slice(0, 2).join(", ")}` : "",
+          api.routes
+            ? open.length
+              ? `${plural(open.length, "route")} anyone can call`
+              : `${plural(api.routes.length, "route")}, all authorized`
+            : "Routes not read: over 200 APIs in the region",
+          targets.length ? `To ${targets.slice(0, 2).join(", ")}${targets.length > 2 ? ` and ${targets.length - 2} more` : ""}` : "",
+          api.policy ? (api.policy.anyone ? "Resource policy lets anyone call it" : "Resource policy limits who calls it") : "",
+          api.kind === "REST" && api.stages?.some((x) => x.webAcl) ? "Web ACL" : "",
+        ],
+        link: apiConsole(api.kind === "REST" ? `/apis/${api.id}/resources` : `/apis/${api.id}/routes`),
       });
+    }
     // Networks last: every enabled region has a default VPC and its default security group, and in a region that holds
     // nothing else they would only make the region look in use. Any other VPC or group is listed wherever it is.
     const busy = rows.length > before;
     for (const g of r.securityGroups ?? []) {
       const attached = usedBy(r, g.id);
       if (!busy && g.name === "default" && !attached.length) continue;
-      const reachable = attached.filter((n) => n.publicIp).length;
+      // A public address its subnet keeps the internet out of isn't a way in.
+      const reachable = attached.filter((n) => n.publicIp && groupThrough(r, [n.subnetId], g).group.open.length).length;
       const open = [...new Set(g.open.map((x) => (x.protocol === "-1" ? "all traffic" : `${x.protocol} ${x.from === x.to ? x.from : `${x.from}-${x.to}`}`)))];
       add({
         kind: "Security group",
@@ -488,11 +671,11 @@ export function ownOrigins(inv: AwsInventory): AwsOrigin[] | null {
     const groupsOf = (ids: string[]) => r.securityGroups!.filter((g) => ids.includes(g.id));
     // A load balancer without groups of its own (a network load balancer) is judged through its targets' addresses.
     for (const lb of r.loadBalancers!) {
-      const access = lb.securityGroups.length ? webAccess(groupsOf(lb.securityGroups)) : null;
+      const access = lb.securityGroups.length ? webAccess(groupsThrough(r, lb.subnets, groupsOf(lb.securityGroups))) : null;
       if (access) out.push({ kind: "elb", name: lb.dnsName, region: r.name, resource: `load balancer ${lb.name}`, ...access });
     }
     for (const i of r.interfaces!) {
-      const access = i.publicIp ? webAccess(groupsOf(i.securityGroups)) : null;
+      const access = i.publicIp ? webAccess(groupsThrough(r, [i.subnetId], groupsOf(i.securityGroups))) : null;
       if (!access) continue;
       const inst = i.kind === "instance" ? r.instances?.find((x) => x.id === i.owner) : undefined;
       const resource = inst ? `instance ${inst.name ? `${inst.name} (${inst.id})` : inst.id}` : `${i.kind} ${i.id}`;
@@ -521,8 +704,9 @@ export function loadBalancerLinks(inv: AwsInventory): AwsLoadBalancerLink[] | nu
   const fronted = new Set((inv.distributions ?? []).filter((x) => x.waf).flatMap((x) => x.origins.map((o) => o.domain.replace(/^dualstack\./, ""))));
   return inv.regions.flatMap((r) => {
     const groupsOf = (ids: string[]) => (r.securityGroups ?? []).filter((g) => ids.includes(g.id));
-    const openOn = (ids: string[], port: number | null): boolean | null =>
-      !r.securityGroups || port == null ? null : groupsOf(ids).some((g) => opens(g, port));
+    // Whether a target's own address lets anyone in on the port, through its subnet's network ACL and routes.
+    const openOn = (ids: string[], port: number | null, subnet: string | null | undefined): boolean | null =>
+      !r.securityGroups || port == null ? null : groupsThrough(r, [subnet], groupsOf(ids)).some((g) => opens(g, port));
     const protectedArns = r.webAcls ? new Set(r.webAcls.flatMap((a) => a.loadBalancers)) : null;
     const target = (kind: string, id: string, port: number | null, health: string | null, group: string): AwsTargetLink => {
       if (kind === "instance") {
@@ -535,20 +719,30 @@ export function loadBalancerLinks(inv: AwsInventory): AwsLoadBalancerLink[] | nu
           port,
           health,
           publicIp: inst?.publicIp ?? null,
-          openOnPort: inst ? openOn(inst.securityGroups, port) : null,
+          openOnPort: inst ? openOn(inst.securityGroups, port, inst.subnetId) : null,
         };
       }
       if (kind === "ip") {
         const eni = r.interfaces?.find((i) => i.privateIp === id);
         const owner = eni ? resourceOf(r, eni.kind, eni.owner, eni.id) : null;
-        return { kind, id, name: owner, group, port, health, publicIp: eni?.publicIp ?? null, openOnPort: eni ? openOn(eni.securityGroups, port) : null };
+        return {
+          kind,
+          id,
+          name: owner,
+          group,
+          port,
+          health,
+          publicIp: eni?.publicIp ?? null,
+          openOnPort: eni ? openOn(eni.securityGroups, port, eni.subnetId) : null,
+        };
       }
       // A Lambda function or another load balancer, named by the end of its ARN.
       const name = kind === "lambda" ? (id.split(":").pop() ?? id) : (id.split("/")[2] ?? id);
       return { kind, id: name, name: null, group, port, health, publicIp: null, openOnPort: null };
     };
     return r.loadBalancers!.map((lb): AwsLoadBalancerLink => {
-      const access = lb.securityGroups.length && r.securityGroups ? webAccess(groupsOf(lb.securityGroups)) : null;
+      const lbGroups = groupsThrough(r, lb.subnets, groupsOf(lb.securityGroups));
+      const access = lb.securityGroups.length && r.securityGroups ? webAccess(lbGroups) : null;
       const targetsOf = (groupArns: string[], instancePort: number | null | undefined): AwsTargetLink[] | null => {
         if (groupArns.includes("classic")) return (lb.instances ?? []).map((id) => target("instance", id, instancePort ?? null, null, ""));
         const out: AwsTargetLink[] = [];
@@ -567,7 +761,7 @@ export function loadBalancerLinks(inv: AwsInventory): AwsLoadBalancerLink[] | nu
         type: lb.type,
         internetFacing: lb.internetFacing,
         web: access?.web ?? null,
-        ...rangesField(r.securityGroups ? admitsOn(groupsOf(lb.securityGroups), "any") : []),
+        ...rangesField(r.securityGroups ? admitsOn(lbGroups, "any") : []),
         waf:
           lb.type !== "application"
             ? null
@@ -579,6 +773,7 @@ export function loadBalancerLinks(inv: AwsInventory): AwsLoadBalancerLink[] | nu
         listeners: (lb.listeners ?? []).map((l) => ({
           port: l.port,
           protocol: l.protocol,
+          ...(listenerReach(r, lb, l.port, l.protocol).reaches === false ? { blocked: true } : {}),
           routes: l.rules
             ? l.rules.map((rule) => ({
                 rule: rule.priority,
@@ -604,10 +799,10 @@ export function exposureLinks(inv: AwsInventory): AwsExposureLink[] | null {
   return inv.regions.flatMap((r) =>
     r.interfaces!.flatMap((i): AwsExposureLink[] => {
       if (!i.publicIp) return [];
+      // Its groups as its subnet sees them: a rule the network ACL or routes keep the internet from isn't a way in.
+      const groups = groupsThrough(r, [i.subnetId], r.securityGroups?.filter((g) => i.securityGroups.includes(g.id)) ?? []);
       const open = r.securityGroups
-        ? r.securityGroups
-            .filter((g) => i.securityGroups.includes(g.id))
-            .flatMap((g) => g.open.map((rule) => ({ protocol: rule.protocol, from: rule.from, to: rule.to, groups: [g.name || g.id] })))
+        ? groups.flatMap((g) => g.open.map((rule) => ({ protocol: rule.protocol, from: rule.from, to: rule.to, groups: [g.name || g.id] })))
         : null;
       // The same rule in two groups is one way in.
       const merged = open?.reduce<NonNullable<AwsExposureLink["open"]>>((acc, o) => {
@@ -617,7 +812,7 @@ export function exposureLinks(inv: AwsInventory): AwsExposureLink[] | null {
         return acc;
       }, []);
       // Who else its groups let in, on any port, for known addresses.
-      const ranges = rangesField(admitsOn(r.securityGroups?.filter((g) => i.securityGroups.includes(g.id)) ?? [], "any"));
+      const ranges = rangesField(admitsOn(groups, "any"));
       return [{ ip: i.publicIp, account, region: r.name, resource: resourceOf(r, i.kind, i.owner, i.id), open: merged ?? null, ...ranges }];
     }),
   );
@@ -666,9 +861,13 @@ function ecsWorkloads(inv: AwsInventory, account: string): WorkloadLink[] {
   return inv.regions.flatMap((r) =>
     (r.services ?? []).map((s): WorkloadLink => {
       const front = frontOf(r, s);
-      const via = front.filter((lb) => lb.internetFacing).map((lb) => `load balancer ${lb.name}`);
+      const via = front.filter((lb) => lbReachable(r, lb)).map((lb) => `load balancer ${lb.name}`);
       if (s.publicIp) {
-        const open = (r.securityGroups ?? []).filter((g) => s.securityGroups.includes(g.id) && g.open.length);
+        const open = groupsThrough(
+          r,
+          s.subnets,
+          (r.securityGroups ?? []).filter((g) => s.securityGroups.includes(g.id)),
+        ).filter((g) => g.open.length);
         for (const g of open) via.push(`a public address, with ${ruleText(g.open[0])} in ${g.name || g.id}`);
       }
       const unknown =
@@ -728,6 +927,7 @@ export function awsLinks(inv: AwsInventory): ProviderLinks {
   const loadBalancers = complete ? loadBalancerLinks(inv) : null;
   const exposure = complete ? exposureLinks(inv) : null;
   const workloads = complete ? workloadLinks(inv) : null;
+  const apis = complete ? apiLinks(inv) : null;
   return {
     awsAccounts: [inv.accountId],
     awsReleased: inv.released,
@@ -737,8 +937,44 @@ export function awsLinks(inv: AwsInventory): ProviderLinks {
     ...(loadBalancers ? { awsLoadBalancers: loadBalancers } : {}),
     ...(exposure ? { awsExposure: exposure } : {}),
     ...(workloads ? { awsWorkloads: workloads } : {}),
+    ...(apis ? { awsApis: apis } : {}),
+    ...(inv.hosts ? { awsHostVulns: hostVulnLinks(inv) } : {}),
     ...(dns ? { route53Zones: hostedDomains(inv), route53Dns: dns } : {}),
+    // What the organization's policies take away in each member account, from the account that can read them; an empty
+    // list from every other account, so a merged list is complete. Left out when the organization couldn't be read.
+    ...(inv.organization !== undefined ? { awsOrgPolicies: inv.organization?.policies ?? [] } : {}),
   };
+}
+
+/** Every API in the regions whose APIs and custom domains were read, with where its routes lead; null when none were. */
+export function apiLinks(inv: AwsInventory): NonNullable<ProviderLinks["awsApis"]> | null {
+  const read = inv.regions.filter((r) => r.apis && r.apiCustomDomains);
+  if (!read.length) return null;
+  const account = inv.accountName ?? inv.accountId;
+  return read.flatMap((r) =>
+    r.apis!.map((api) => {
+      const open = new Set(openRoutes(api).map((x) => x.route));
+      const targets = new Map<string, NonNullable<ProviderLinks["awsApis"]>[number]["targets"][number]>();
+      for (const route of api.routes ?? []) {
+        const t = route.target;
+        if (!t || t.elsewhere || (t.kind !== "lambda" && t.kind !== "loadBalancer" && t.kind !== "http")) continue;
+        const key = `${t.kind}:${t.id}`;
+        const had = targets.get(key) ?? { kind: t.kind, id: t.id, routes: [] };
+        if (had.routes.length < 24) had.routes.push({ route: route.route, open: open.has(route.route) });
+        targets.set(key, had);
+      }
+      return {
+        id: api.id,
+        name: api.name,
+        kind: API_KIND[api.kind],
+        account,
+        region: r.name,
+        endpoint: api.endpoint !== "PRIVATE" && api.executeApi ? `${api.id}.execute-api.${r.name}.amazonaws.com` : null,
+        domains: r.apiCustomDomains!.flatMap((d) => (d.mappings ?? []).filter((m) => m.api === api.id).map((m) => ({ name: d.name, path: m.path }))),
+        targets: [...targets.values()].slice(0, 50),
+      };
+    }),
+  );
 }
 
 /** Host records in public hosted zones, an alias as type ALIAS with its target; null unless every public zone's records were read. */

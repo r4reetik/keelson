@@ -16,8 +16,9 @@
 
 import type { Category } from "../categories.ts";
 import type { ProviderId } from "../../shared/providers.ts";
+import type { DetectorId } from "../../shared/detectors.ts";
 import type { SourceKey } from "../sources.ts";
-import type { Confidence, EngineOptions, Evidence, Inventory, Result, Severity } from "../types.ts";
+import type { Confidence, Covers, EngineOptions, Evidence, Inventory, Result, Severity } from "../types.ts";
 import { dash, orgDomains, type Dash } from "./helpers.ts";
 
 export interface CheckMeta<S extends string = SourceKey> {
@@ -32,10 +33,14 @@ export interface CheckMeta<S extends string = SourceKey> {
   docs?: string;
   /** Data sources the check reads; when one is unreadable the UI says this check was skipped. */
   requires?: S[];
-  /** A concrete way in: surfaced first on the Overview. */
-  attackPath?: boolean;
   /** The other platforms this check compares the account with (checks that span providers): shown on its findings. */
   spans?: ProviderId[];
+  /**
+   * The platform's own detector whose findings this check lists (GuardDuty, Security Command Center…). Such a check
+   * reports failures only, isn't scored, and each finding carries its own title; where a finding `covers` one of
+   * Keelson's, it is shown on that one instead (see summarize() in src/core/engine.ts).
+   */
+  reportedBy?: DetectorId;
 }
 
 /** One evaluation: a resource passes or fails a check. */
@@ -49,6 +54,9 @@ export interface EvalInput {
   evidence?: Evidence | null;
   link?: string | null;
   confidence?: Confidence;
+  /** A detector's finding (`reportedBy` on the check): its own title, and which of Keelson's checks it confirms. */
+  title?: string;
+  covers?: Covers;
 }
 
 export interface CheckContext {
@@ -120,16 +128,19 @@ export class Evaluator {
   #add(
     checkId: string,
     meta: CheckMeta<string> | undefined,
-    { zone = null, resource, pass, severity, detail = "", evidence = null, link = null, confidence }: EvalInput,
+    { zone = null, resource, pass, severity, detail = "", evidence = null, link = null, confidence, title, covers }: EvalInput,
   ): void {
     if (!meta) throw new Error(`Check ${checkId} isn't declared in its module`);
     this.#counts.set(checkId, (this.#counts.get(checkId) || 0) + 1);
     if (this.#opts.disabledChecks.has(checkId)) return;
+    // A detector reports problems only: what it didn't report isn't a pass Keelson can score.
+    if (meta.reportedBy && pass) return;
     this.results.push({
       checkId,
-      source: "custom",
+      source: meta.reportedBy ?? "custom",
       category: meta.category,
-      title: meta.title,
+      title: (meta.reportedBy && title) || meta.title,
+      ...(meta.reportedBy && covers ? { covers } : {}),
       zone,
       resource: String(resource ?? zone ?? "account"),
       pass: !!pass,

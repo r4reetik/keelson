@@ -14,6 +14,15 @@ import type { EngineOptions } from "../../../core/types.ts";
 import type { AwsSourceKey } from "../sources.ts";
 import type { AwsInterface, AwsInventory, AwsRegion, AwsRole, AwsSecurityGroup, Related } from "../types.ts";
 
+/**
+ * The organization's resource control policy that refuses everyone outside the organization the service's requests,
+ * as the end of a sentence about a resource policy that allows "*", or null when none is known to.
+ */
+export const perimeterOf = (inv: AwsInventory, service: string): string | null => {
+  const by = inv.orgLimits?.rcp[service];
+  return by ? `, but the organization's resource control policy ${by} refuses anyone outside the organization` : null;
+};
+
 export interface AwsContext {
   inv: AwsInventory;
   opts: EngineOptions;

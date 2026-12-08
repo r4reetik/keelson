@@ -9,6 +9,7 @@
 import { MOCK_KNOWN } from "./addresses.ts";
 import { installMockGoogleAuth, mockServiceAccount, readToken } from "./google.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
+import { EXISTS, LAME, mockDoh, type MockDoh } from "./dns.ts";
 
 export const MOCK_GCP_PROJECT = "mock-shop-prod";
 export const MOCK_GCP_NUMBER = "421337000001";
@@ -38,6 +39,8 @@ export interface MockGcpOptions {
   deny?: RegExp[];
   /** APIs the scanned project hasn't enabled: the mock answers SERVICE_DISABLED for them. */
   disabled?: string[];
+  /** Security Command Center isn't activated for the project or its organization. */
+  sccOff?: boolean;
   /** A larger Artifact Registry: `repositories` more repositories, the first holding `images` images (a thousand a page) and each other one. */
   registry?: { repositories: number; images: number };
 }
@@ -139,6 +142,15 @@ const FIREWALLS = [
     targetTags: ["http-server"],
   },
   {
+    name: "allow-mongo",
+    network: `${C}/global/networks/default`,
+    direction: "INGRESS",
+    priority: 1000,
+    sourceRanges: ["0.0.0.0/0"],
+    allowed: [{ IPProtocol: "tcp", ports: ["27017"] }],
+    targetTags: ["web"],
+  },
+  {
     name: "allow-postgres-office",
     network: `${C}/global/networks/prod`,
     direction: "INGRESS",
@@ -147,6 +159,62 @@ const FIREWALLS = [
     allowed: [{ IPProtocol: "tcp", ports: ["5432"] }],
   },
 ];
+
+// The firewall policies above and beside the VPC's rules, as getEffectiveFirewalls gives them. The organization's
+// hierarchical policy lets Google's IAP range in for SSH, denies MongoDB from anywhere (which takes back the VPC's
+// allow-mongo) and hands everything else on to the network (goto_next). The default network's firewall policy opens
+// Redis to the internet for instances that run as the default service account, which no VPC rule shows.
+const ORG_POLICY = {
+  name: "804311200417",
+  shortName: "org-baseline",
+  type: "HIERARCHY",
+  rules: [
+    {
+      priority: 100,
+      direction: "INGRESS",
+      action: "allow",
+      ruleName: "iap-ssh",
+      match: { srcIpRanges: ["35.235.240.0/20"], layer4Configs: [{ ipProtocol: "tcp", ports: ["22"] }] },
+    },
+    {
+      priority: 200,
+      direction: "INGRESS",
+      action: "deny",
+      ruleName: "no-mongo",
+      match: { srcIpRanges: ["0.0.0.0/0", "::/0"], layer4Configs: [{ ipProtocol: "tcp", ports: ["27017"] }] },
+    },
+    { priority: 300, direction: "INGRESS", action: "goto_next", match: { srcIpRanges: ["0.0.0.0/0", "::/0"], layer4Configs: [{ ipProtocol: "all" }] } },
+    { priority: 2147483644, direction: "EGRESS", action: "goto_next", match: { destIpRanges: ["0.0.0.0/0"], layer4Configs: [{ ipProtocol: "all" }] } },
+  ],
+};
+const EDGE_POLICY = {
+  name: "edge-policy",
+  type: "NETWORK",
+  rules: [
+    {
+      priority: 1000,
+      direction: "INGRESS",
+      action: "allow",
+      ruleName: "redis-partners",
+      match: { srcIpRanges: ["0.0.0.0/0"], layer4Configs: [{ ipProtocol: "tcp", ports: ["6379"] }] },
+      targetServiceAccounts: [DEFAULT_SA],
+    },
+    { priority: 2147483645, direction: "INGRESS", action: "goto_next", match: { srcIpRanges: ["0.0.0.0/0"], layer4Configs: [{ ipProtocol: "all" }] } },
+  ],
+};
+const SYSTEM_POLICY = {
+  name: "system",
+  type: "SYSTEM_GLOBAL",
+  rules: [{ priority: 1, direction: "INGRESS", action: "allow", match: { srcIpRanges: ["0.0.0.0/0"] } }],
+};
+
+function effectiveFirewalls(network: string) {
+  const name = network.split("/").pop();
+  return {
+    firewalls: FIREWALLS.filter((f) => f.network.endsWith(`/${name}`)),
+    firewallPolicys: name === "default" ? [ORG_POLICY, EDGE_POLICY, SYSTEM_POLICY] : [ORG_POLICY, SYSTEM_POLICY],
+  };
+}
 
 const list = (key: string, items: unknown[]) => ({ [key]: items });
 const agg = (kind: string, items: unknown[], where = `zones/${ZONE}`) => ({ items: { [where]: { [kind]: items } } });
@@ -303,6 +371,7 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
         },
       ]);
     if (p === "/global/firewalls") return list("items", FIREWALLS);
+    if (p === `/regions/${R}/firewallPolicies/getEffectiveFirewalls`) return effectiveFirewalls(q.get("network") ?? "");
     if (p === "/global/networks") return list("items", [{ name: "default", autoCreateSubnetworks: true }, { name: "prod" }]);
     if (p === "/aggregated/subnetworks")
       return agg(
@@ -383,6 +452,36 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
         ],
         "global",
       );
+  }
+  // Security Command Center: two threats, two misconfigurations Keelson finds too, and two it must not list (low, muted).
+  // Source properties carry an address and an email, which Keelson must not keep.
+  if (host === "securitycenter.googleapis.com" && path === `/v2/projects/${MOCK_GCP_NUMBER}/sources/-/findings`) {
+    const finding = (category: string, findingClass: string, severity: string, resourceName: string, type: string, extra: Record<string, unknown> = {}) => ({
+      finding: {
+        name: `organizations/${ORG}/sources/1/locations/global/findings/${category.replace(/\W/g, "").toLowerCase()}`,
+        resourceName,
+        state: "ACTIVE",
+        mute: "UNMUTED",
+        category,
+        findingClass,
+        severity,
+        eventTime: "2026-05-20T08:00:00Z",
+        createTime: "2026-05-20T08:05:00Z",
+        sourceProperties: { callerIp: "198.51.100.77", principalEmail: `intruder@${MOCK_GCP_DOMAIN}` },
+        ...extra,
+      },
+      resource: { name: resourceName, type },
+    });
+    const project = `//cloudresourcemanager.googleapis.com/projects/${MOCK_GCP_NUMBER}`;
+    const vm = `//compute.googleapis.com/projects/${MOCK_GCP_PROJECT}/zones/${ZONE}/instances/web-1`;
+    return list("listFindingsResults", [
+      finding("Persistence: IAM Anomalous Grant", "THREAT", "HIGH", project, "google.cloud.resourcemanager.Project"),
+      finding("Execution: Cryptocurrency Mining Hash Match", "THREAT", "CRITICAL", vm, "google.compute.Instance"),
+      finding("PUBLIC_BUCKET_ACL", "MISCONFIGURATION", "HIGH", "//storage.googleapis.com/mock-shop-public-assets", "google.cloud.storage.Bucket"),
+      finding("OS_LOGIN_DISABLED", "MISCONFIGURATION", "MEDIUM", project, "google.cloud.resourcemanager.Project"),
+      finding("Discovery: Service Account Self-Investigation", "THREAT", "LOW", project, "google.cloud.resourcemanager.Project"),
+      finding("Malware: Bad Domain", "THREAT", "HIGH", vm, "google.compute.Instance", { mute: "MUTED" }),
+    ]);
   }
   if (host === "storage.googleapis.com") {
     if (path === "/storage/v1/b")
@@ -537,6 +636,10 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
         { name: `shop.${MOCK_GCP_DOMAIN}.`, type: "A", rrdatas: ["203.0.113.60"] },
         { name: `old-assets.${MOCK_GCP_DOMAIN}.`, type: "CNAME", rrdatas: ["c.storage.googleapis.com."] },
         { name: `legacy.${MOCK_GCP_DOMAIN}.`, type: "A", rrdatas: ["203.0.113.99"] },
+        // The apex's own nameservers, a subdomain delegated to a Cloud DNS zone that was deleted (GCZ-006), and one that is served.
+        { name: `${MOCK_GCP_DOMAIN}.`, type: "NS", rrdatas: ["ns-cloud-a1.googledomains.com.", "ns-cloud-a2.googledomains.com."] },
+        { name: `partners.${MOCK_GCP_DOMAIN}.`, type: "NS", rrdatas: ["ns-cloud-d1.googledomains.com.", "ns-cloud-d2.googledomains.com."] },
+        { name: `eu.${MOCK_GCP_DOMAIN}.`, type: "NS", rrdatas: ["ns-cloud-e1.googledomains.com."] },
       ]);
   }
   if (host === "artifactregistry.googleapis.com") {
@@ -596,6 +699,16 @@ function posted(path: string, host: string): unknown | undefined {
   return undefined;
 }
 
+/** What public DNS says about the Cloud DNS zone's targets and delegated subdomains (dev/mock/dns.ts). */
+const DOH: MockDoh = {
+  "c.storage.googleapis.com": EXISTS,
+  "ns-cloud-d1.googledomains.com": EXISTS,
+  "ns-cloud-d2.googledomains.com": EXISTS,
+  "ns-cloud-e1.googledomains.com": EXISTS,
+  [`partners.${MOCK_GCP_DOMAIN}`]: LAME,
+  [`eu.${MOCK_GCP_DOMAIN}`]: EXISTS,
+};
+
 export function installMockGcp(o: MockGcpOptions = {}): () => void {
   bulk = o.registry ?? null;
   const restoreAuth = installMockGoogleAuth({ onRequest: o.onRequest });
@@ -603,6 +716,8 @@ export function installMockGcp(o: MockGcpOptions = {}): () => void {
   const real = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    const doh = mockDoh(url, DOH);
+    if (doh) return doh;
     if (
       !url.hostname.endsWith(".googleapis.com") ||
       url.hostname === "oauth2.googleapis.com" ||
@@ -617,6 +732,8 @@ export function installMockGcp(o: MockGcpOptions = {}): () => void {
       return json({ error: { code: 401, message: "Request had invalid authentication credentials.", status: "UNAUTHENTICATED" } }, 401);
     if (o.deny?.some((r) => r.test(url.pathname)))
       return json({ error: { code: 403, message: "Permission denied (mock).", status: "PERMISSION_DENIED" } }, 403);
+    if (o.sccOff && url.hostname === "securitycenter.googleapis.com")
+      return json({ error: { code: 400, message: "Security Command Center is not activated for this resource (mock).", status: "FAILED_PRECONDITION" } }, 400);
     const api = url.hostname.replace(/^(.+)\.googleapis\.com$/, "$1");
     if (o.disabled?.includes(api))
       return json(

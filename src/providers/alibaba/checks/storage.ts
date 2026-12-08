@@ -39,7 +39,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://www.alibabacloud.com/help/en/oss/user-guide/oss-bucket-acl",
       requires: ["ossAccount", "ossBuckets", "ossBucketAccess", "bucketPolicies"],
-      attackPath: true,
       title: "OSS bucket is public",
       why: "Anyone on the internet can list and download the bucket's objects, with no record of who did. Public buckets are the most common source of leaked data in object storage, because whatever is uploaded later is public too. A bucket anyone can also write to can be filled with malware served from your name, overwritten or emptied, and runs up your bill.",
       fix: '1. If the bucket shouldn\'t be public, open it in OSS → Permission Control and turn on Block Public Access. 2. Set its ACL to private and remove statements that allow "*" from its bucket policy. 3. If it serves a website, put CDN in front with private origin fetch, then make the bucket private.',

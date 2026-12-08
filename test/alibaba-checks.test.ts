@@ -12,8 +12,9 @@ import { ALIBABA_CHECKS } from "../src/providers/alibaba/catalog.ts";
 import { ALIBABA_MODULES } from "../src/providers/alibaba/checks/index.ts";
 import { ALIBABA_SOURCES } from "../src/providers/alibaba/sources.ts";
 import { bucketPolicy, escalationPaths, grantsEverything, trustOf } from "../src/providers/alibaba/policy.ts";
-import { collectAlibaba, secretInUserData, toSecurityGroup } from "../src/providers/alibaba/inventory.ts";
-import { alibabaLinks, ownAddresses, ownEndpoints } from "../src/providers/alibaba/views.ts";
+import { collectAlibaba, secretInUserData, toFirewallRule, toNetworkAcl, toSecurityGroup } from "../src/providers/alibaba/inventory.ts";
+import { alibabaLinks, ownAddresses, ownEndpoints, resourceView } from "../src/providers/alibaba/views.ts";
+import { firewallFor } from "../src/providers/alibaba/paths.ts";
 import { accountOf } from "../src/providers/alibaba/checks/define.ts";
 import { alibabaEndpointOf } from "../src/core/links.ts";
 import { CATEGORIES } from "../src/core/categories.ts";
@@ -21,7 +22,14 @@ import { providerOfUrl } from "../src/shared/providers.ts";
 import { ALIBABA_CASE_OPTS, ALIBABA_CASES, ACCOUNT, alibabaInventory, region, role } from "./alibaba-cases.ts";
 import { AlibabaClient, parseCredentials } from "../src/providers/alibaba/client.ts";
 import { installMockAlibaba, MOCK_ALIBABA_TOKEN } from "../dev/mock/alibaba.ts";
-import type { AlibabaBucket, AlibabaDatabase, AlibabaLoadBalancer } from "../src/providers/alibaba/types.ts";
+import type {
+  AlibabaBucket,
+  AlibabaCloudFirewall,
+  AlibabaDatabase,
+  AlibabaFirewallRule,
+  AlibabaLoadBalancer,
+  AlibabaNetworkAcl,
+} from "../src/providers/alibaba/types.ts";
 import { opts } from "./fixtures/inventory.ts";
 
 const run = (inv = alibabaInventory(), o = {}) => evaluateAlibaba(inv, opts(o));
@@ -101,6 +109,157 @@ test("an open port is judged by what the group is attached to, and a higher-prio
   assert.deepEqual(g([{ ...accept, IpProtocol: "ALL", PortRange: "-1/-1" }]).open, [{ protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" }]);
   const web = g([{ ...accept, PortRange: "443/443", SourceCidrIp: "173.245.48.0/20" }]);
   assert.deepEqual(web.webFrom, { cloudflare: true, other: false, prefixLists: [] }, "Cloudflare's ranges on the web ports are recognised by kind");
+});
+
+test("network ACLs and Cloud Firewall policies are read in the order Alibaba Cloud applies them", () => {
+  const entry = (Policy: string, Protocol: string, Port: string, cidr: string) => ({ Policy, Protocol, Port, SourceCidrIp: cidr, DestinationCidrIp: cidr });
+  const acl = toNetworkAcl({
+    NetworkAclId: "nacl-1",
+    VpcId: "vpc-1",
+    Resources: {
+      Resource: [
+        { ResourceId: "vsw-1", ResourceType: "VSwitch", Status: "BINDED" },
+        { ResourceId: "vsw-2", ResourceType: "VSwitch", Status: "UNBINDING" },
+      ],
+    },
+    IngressAclEntries: { IngressAclEntry: [entry("accept", "tcp", "22/22", "192.0.2.0/24"), entry("drop", "all", "-1/-1", "0.0.0.0/0")] },
+    EgressAclEntries: { EgressAclEntry: [entry("accept", "all", "-1/-1", "0.0.0.0/0")] },
+  });
+  assert.deepEqual(acl.vSwitches, ["vsw-1"], "a vSwitch being unbound is no longer filtered");
+  assert.deepEqual(acl.inbound, [
+    { action: "allow", protocol: "tcp", from: 22, to: 22, cidr: "192.0.2.0/24" },
+    { action: "deny", protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" },
+  ]);
+
+  const policy = {
+    Order: 3,
+    AclAction: "drop",
+    Proto: "TCP",
+    SourceType: "group",
+    SourceGroupType: "ip",
+    SourceGroupCidrs: ["198.51.100.0/24"],
+    DestinationType: "net",
+    Destination: "203.0.113.25/32",
+    DestPortType: "port",
+    DestPort: "3389/3389",
+    ApplicationNameList: ["ANY"],
+    Release: "true",
+  };
+  assert.deepEqual(toFirewallRule(policy), {
+    order: 3,
+    action: "deny",
+    protocol: "tcp",
+    ports: [[3389, 3389]],
+    sources: ["198.51.100.0/24"],
+    destinations: ["203.0.113.25/32"],
+    exact: true,
+  });
+  assert.equal(toFirewallRule({ ...policy, Release: "false" }), null, "a policy that is turned off doesn't apply");
+  assert.equal(toFirewallRule({ ...policy, AclAction: "log" })!.action, "allow", "observing lets traffic through");
+  assert.equal(toFirewallRule({ ...policy, ApplicationNameList: ["SSH"] })!.exact, false, "a policy for one application matches less than its ports");
+  assert.equal(toFirewallRule({ ...policy, RepeatType: "Daily" })!.exact, false, "so does one for a time window");
+  assert.equal(toFirewallRule({ ...policy, SourceType: "location", Source: "CN" })!.sources, null, "a region isn't a list of addresses");
+});
+
+test("a vSwitch's network ACL and Cloud Firewall's internet border decide whether a group's rules reach the internet", () => {
+  const ssh = [{ protocol: "tcp", from: 22, to: 22, cidr: "0.0.0.0/0" }];
+  const acl = (inbound: AlibabaNetworkAcl["inbound"]): AlibabaNetworkAcl => ({
+    id: "nacl-1",
+    vpcId: "vpc-1",
+    vSwitches: ["vsw-1"],
+    inbound,
+    outbound: [{ action: "allow", protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" }],
+  });
+  const base = region();
+  const at = (o: { acl?: AlibabaNetworkAcl; fw?: AlibabaCloudFirewall; open?: typeof ssh } = {}) =>
+    alibabaInventory({
+      regions: [
+        region({
+          securityGroups: [{ ...base.securityGroups![0], open: o.open ?? ssh, inbound: o.open ?? ssh }, base.securityGroups![1]],
+          instances: base.instances!.map((i) => ({ ...i, vSwitchId: "vsw-1" })),
+          interfaces: base.interfaces!.map((i) => ({ ...i, vSwitchId: "vsw-1" })),
+          networkAcls: o.acl ? [o.acl] : [],
+        }),
+      ],
+      cloudFirewall: o.fw,
+    });
+  const lnw = (inv: ReturnType<typeof at>) => run(inv).findings.find((f) => f.checkId === "LNW-001")!;
+  const office = "192.0.2.128/28";
+
+  assert.equal(lnw(at()).severity, "high", "no ACL on the vSwitch: the group decides");
+  const denied = lnw(at({ acl: acl([{ action: "deny", protocol: "tcp", from: 22, to: 22, cidr: "0.0.0.0/0" }]) }));
+  assert.equal(denied.severity, "medium");
+  assert.match(denied.detail, /network ACL nacl-1 denies tcp 22$/);
+  assert.equal(denied.evidence?.admits, undefined);
+  const narrowed = lnw(
+    at({
+      acl: acl([
+        { action: "allow", protocol: "tcp", from: 22, to: 22, cidr: office },
+        { action: "deny", protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" },
+      ]),
+    }),
+  );
+  assert.equal(narrowed.severity, "medium");
+  assert.deepEqual(narrowed.evidence?.admits, [office], "who the rule lets in through the ACL");
+  // The first entry that matches wins: an accept above the drop lets everyone through.
+  const first = acl([
+    { action: "allow", protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" },
+    { action: "deny", protocol: "tcp", from: 22, to: 22, cidr: "0.0.0.0/0" },
+  ]);
+  assert.equal(lnw(at({ acl: first })).severity, "high");
+  // ACLs are stateless: no way back out for the replies is no connection.
+  const silent = { ...acl([{ action: "allow", protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" }]), outbound: [] };
+  assert.match(lnw(at({ acl: silent })).detail, /doesn't let replies out on ports 1024-65535/);
+
+  const rule = (r: Partial<AlibabaFirewallRule>): AlibabaFirewallRule => ({
+    order: 1,
+    action: "deny",
+    protocol: "tcp",
+    ports: [[22, 22]],
+    sources: ["0.0.0.0/0"],
+    destinations: ["0.0.0.0/0"],
+    exact: true,
+    ...r,
+  });
+  const ip = base.interfaces![0].publicIp!;
+  const fw = (rules: AlibabaFirewallRule[], protectedIps = [ip]): AlibabaCloudFirewall => ({ on: true, protected: protectedIps, rules });
+  const blocked = lnw(at({ fw: fw([rule({ order: 1, action: "allow", sources: [office] }), rule({ order: 2 })]) }));
+  assert.equal(blocked.severity, "medium");
+  assert.match(blocked.detail, /Cloud Firewall's internet border lets only some addresses in on tcp 22/);
+  assert.ok(blocked.evidence?.admits?.includes(office) && !blocked.evidence.admits.includes("0.0.0.0/0"));
+  assert.equal(lnw(at({ fw: fw([rule({})], []) })).severity, "high", "an address whose protection is off isn't filtered");
+  assert.equal(lnw(at({ fw: { on: false, protected: [], rules: [] } })).severity, "high", "nor is any without Cloud Firewall");
+  assert.equal(lnw(at({ fw: fw([rule({ destinations: ["198.51.100.7/32"] })]) })).severity, "high", "a policy for another address doesn't apply");
+  const inexact = lnw(at({ fw: fw([rule({ exact: false })]) }));
+  assert.equal(inexact.severity, "high", "a drop policy for an application isn't counted");
+  assert.match(inexact.detail, /Keelson can't tell whether all of it gets through: Cloud Firewall has drop policies for an application/);
+  assert.equal(firewallFor(fw([]), ip)!.acl.inbound.at(-1)!.action, "allow", "traffic no policy matches passes");
+
+  // A placement nothing from the internet gets into says so on its resource row.
+  const shut = at({ acl: acl([{ action: "deny", protocol: "all", from: null, to: null, cidr: "0.0.0.0/0" }]) });
+  const row = resourceView(shut, []).rows.find((r) => r.id === "i-1")!;
+  assert.equal(row.exposure, `Public address ${ip}, but its vSwitch's network ACL nacl-1 lets no one from the internet in`);
+});
+
+test("a load balancer's listener that Cloud Firewall keeps the internet from is one step lower", () => {
+  const clb = (fw?: AlibabaCloudFirewall) => {
+    const inv = ALIBABA_CASES["LNW-005"]();
+    return run({ ...inv, cloudFirewall: fw }).findings.find((f) => f.checkId === "LNW-005")!;
+  };
+  assert.equal(clb().severity, "high");
+  const drop: AlibabaFirewallRule = {
+    order: 1,
+    action: "deny",
+    protocol: "tcp",
+    ports: [[2222, 2222]],
+    sources: ["0.0.0.0/0"],
+    destinations: null,
+    exact: true,
+  };
+  const kept = clb({ on: true, protected: ["203.0.113.30"], rules: [{ ...drop, destinations: ["0.0.0.0/0"] }] });
+  assert.equal(kept.severity, "medium");
+  assert.match(kept.detail, /but the internet doesn't reach it: Cloud Firewall's internet border denies tcp 2222/);
+  assert.equal(clb({ on: true, protected: [], rules: [{ ...drop, destinations: ["0.0.0.0/0"] }] }).severity, "high", "unprotected: unchanged");
 });
 
 test("a group that only load balancers and Alibaba Cloud's services use isn't judged as a server's, and repeated rules read once", () => {

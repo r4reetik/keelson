@@ -16,7 +16,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://vercel.com/docs/domains/renew-a-domain",
       requires: ["domains"],
-      attackPath: true,
       title: "Domain registered through Vercel is about to lapse",
       why: "Auto-renew is off and the registration ends soon. A lapsed domain stops resolving, and anyone can register it afterwards and receive your traffic and email.",
       fix: "Turn on auto-renew for the domain under Domains, or renew it now. Check the payment method on file.",

@@ -149,7 +149,6 @@ export default defineChecks(
       severity: "high",
       docs: `${WAF_DOCS}/tools/ip-access-rules/`,
       requires: ["firewallRules", "accountIpRules"],
-      attackPath: true,
       title: "IP Access rule allowlists a whole country, network or large IP range",
       why: "Allowlisted requests skip the WAF, rate limiting and bot protection entirely, so anyone in that range is never inspected.",
       fix: "1. Open Security → WAF → Tools (or the account's IP Access rules). 2. Replace the allow rule with specific addresses, or a custom rule that skips only what's needed.",

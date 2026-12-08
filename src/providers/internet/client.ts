@@ -18,6 +18,7 @@ import { INTERNET_SOURCES, type InternetSourceKey } from "./sources.ts";
 import type { Coverage } from "../../shared/api.ts";
 import type { ShodanService, ShodanView, ShodanVuln } from "./types.ts";
 import { request } from "../../core/net.ts";
+import { cpeProduct } from "../../shared/hosts.ts";
 
 export const CRTSH = "https://crt.sh";
 export const SHODAN_API = "https://api.shodan.io";
@@ -214,7 +215,13 @@ function fromApi(b: Json): ShodanView {
     for (const [id, v] of Object.entries((d?.vulns ?? {}) as Record<string, Json>)) {
       const cvss = num(v?.cvss);
       const cur = vulns.get(id);
-      vulns.set(id, { id, cvss: cur?.cvss != null && (cvss == null || cur.cvss > cvss) ? cur.cvss : cvss });
+      const port = Number(d?.port);
+      vulns.set(id, {
+        id,
+        cvss: cur?.cvss != null && (cvss == null || cur.cvss > cvss) ? cur.cvss : cvss,
+        // Which banner listed it says which service it is about.
+        ports: [...new Set([...(cur?.ports ?? []), ...(Number.isInteger(port) ? [port] : [])])],
+      });
     }
   return {
     ports: ports(b?.ports ?? services.map((s) => s.port)),
@@ -226,11 +233,12 @@ function fromApi(b: Json): ShodanView {
   };
 }
 
-/** InternetDB: ports, hostnames and CVE IDs, with no products or scores. */
+/** InternetDB: ports, hostnames, CVE IDs and the software's CPEs, with no products per port or scores. */
 function fromInternetDb(b: Json): ShodanView {
   return {
     ports: ports(b?.ports),
     services: [],
+    products: [...new Set<string>((Array.isArray(b?.cpes) ? b.cpes : []).map((c: unknown) => cpeProduct(String(c))).filter(Boolean))],
     vulns: (Array.isArray(b?.vulns) ? b.vulns : [])
       .map((id: unknown) => ({ id: String(id), cvss: null }))
       .filter((v: ShodanVuln) => /^CVE-\d{4}-\d+$/.test(v.id)),

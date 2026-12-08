@@ -25,6 +25,7 @@ import { installMockWorkspace } from "./googleworkspace.ts";
 import { installMockGitlab } from "./gitlab.ts";
 import { installMockInternet } from "./internet.ts";
 import { installMockNetworks, seedNetworks } from "./networks.ts";
+import { installMockRanges } from "./ranges.ts";
 import { installMockIdp, MOCK_CLIENT_ID, MOCK_CLIENT_SECRET, MOCK_ISSUER, serveMockIdp } from "./oidc.ts";
 import { seedKnownAddresses } from "./addresses.ts";
 import { MOCK_DIGEST, mockTrivy } from "./trivy.ts";
@@ -67,6 +68,8 @@ installMockGitea();
 installMockGitlab();
 // After Cloudflare's, so Sonar's public DNS answers come first.
 installMockInternet();
+// After GitHub's and AWS's, so the vendors' address lists (GitHub's meta, AWS's ip-ranges) answer first.
+installMockRanges();
 installMockNetworks();
 installMockIdp();
 const port = Number(process.env.KEELSON_PORT || 4317);
@@ -83,6 +86,8 @@ const running = await start({
   updateCheck: false,
 });
 const { repo, vault, scanner } = running;
+// The vendors' address lists at once, rather than after the usual pause, so the mock labels with them from the start.
+await running.ranges?.refresh();
 const signup = process.argv.includes("--signup");
 if (!signup) {
   const passwordHash = hashPasswordSync(MOCK_PASSWORD);

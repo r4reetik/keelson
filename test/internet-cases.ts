@@ -107,6 +107,7 @@ export function internetInventory(extra: Partial<InternetInventory> = {}): Inter
     loadBalancers: [loadBalancer()],
     exposure: [],
     amass: null,
+    inside: [],
     ...extra,
   };
 }

@@ -33,6 +33,7 @@ export function dash(inv: Pick<VercelInventory, "slug" | "personal">) {
     members: team("members"),
     security: team("security"),
     domains: `${base}/~/domains`,
+    domain: (name: string) => `${base}/~/domains/${encodeURIComponent(name)}`,
     drains: team("drains"),
     webhooks: team("webhooks"),
     tokens: "https://vercel.com/account/settings/tokens",

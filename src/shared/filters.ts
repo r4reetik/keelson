@@ -3,6 +3,7 @@
 
 import type { Finding } from "./api.ts";
 import { hasLabel } from "./known-addresses.ts";
+import { matchesSeen, type SeenFilter } from "./sightings.ts";
 import { findingTriageText, haystack, holdsWords, searchWords, SEARCH_TEXT } from "./search.ts";
 
 /** Status tabs on the Findings page. */
@@ -32,6 +33,8 @@ export interface FindingFilters {
   spans?: "1";
   /** A label of who the finding's rule lets in: a known address's tag, or Internet, Cloudflare, Private, Unknown. */
   admits?: string;
+  /** "yes": Sonar's latest scan saw the finding's port answering on its address; "no": Shodan answered for it and didn't report it. */
+  seen?: SeenFilter;
   q?: string;
 }
 
@@ -47,6 +50,7 @@ export const FILTER_PARAMS = {
   confidence: "confidence",
   spans: "spans",
   admits: "admits",
+  seen: "seen",
   q: "q",
 } as const satisfies Record<keyof FindingFilters, string>;
 
@@ -92,6 +96,7 @@ function passes(f: FindingFilters): (x: Finding) => boolean {
     (!f.confidence || (f.confidence === "config" ? x.confidence === null : x.confidence === f.confidence)) &&
     (!f.spans || x.spans.length > 0) &&
     (!f.admits || hasLabel(x.admits, f.admits)) &&
+    (!f.seen || matchesSeen(x.sightings, f.seen)) &&
     (!words.length || holdsWords(textOf(x), words));
 }
 

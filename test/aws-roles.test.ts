@@ -36,7 +36,7 @@ import {
 import { awsMachineIdentity, awsTrust, clientFor, listAwsAccounts, verifyAws } from "../src/providers/aws/permissions.ts";
 import { signSession, type RolesAnywhere } from "../src/providers/aws/rolesanywhere.ts";
 import { Credentials } from "../src/providers/aws/session.ts";
-import { AwsClient } from "../src/providers/aws/client.ts";
+import { AwsClient, REST_POSTS, restPostAction } from "../src/providers/aws/client.ts";
 import { signGet } from "../src/providers/aws/sigv4.ts";
 import { machineRequest } from "../src/core/net.ts";
 import { maskToken } from "../src/config.ts";
@@ -337,6 +337,11 @@ describe("a role in each account", () => {
     assert.equal(call.externalId, EXTERNAL);
     assert.equal(call.policyArn, AWS_READ_POLICY_ARN);
     assert.deepEqual(JSON.parse(call.policy!).Statement[0].Action, ["ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]);
+    assert.deepEqual(
+      JSON.parse(call.policy!).Statement[1].Action,
+      ["amplify:ListApps", "amplify:ListBranches"],
+      "and the configuration reads SecurityAudit leaves out",
+    );
     const req = sent.find((r) => r.url.searchParams.get("Action") === "AssumeRole")!;
     assert.equal(req.method, "GET");
     assert.equal(req.url.hostname, "sts.us-east-1.amazonaws.com", "a regional endpoint, whose sessions work in opt-in regions too");
@@ -408,7 +413,9 @@ describe("a role in each account", () => {
     await new Scanner(repo, vault, () => {}).start("test", [MOCK_AWS_MEMBER]).done;
     for (const r of sent) {
       if (r.url.hostname.startsWith("sts.")) assert.ok(["GetCallerIdentity", "AssumeRole"].includes(r.url.searchParams.get("Action") ?? ""), r.url.href);
-      if (r.method === "POST") assert.ok(r.headers.get("x-amz-target"), `a POST is a read action of a POST-only API: ${r.url.href}`);
+      // A POST is a read action of a POST-only API: named in its target header (JSON APIs), or by its path (REST APIs).
+      const restRead = Object.keys(REST_POSTS).some((service) => r.url.hostname.startsWith(`${service}.`) && restPostAction(service, r.url.pathname));
+      if (r.method === "POST") assert.ok(r.headers.get("x-amz-target") || restRead, `a POST is a read action of a POST-only API: ${r.url.href}`);
     }
   });
 });

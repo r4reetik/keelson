@@ -15,7 +15,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://cloud.google.com/kubernetes-engine/docs/how-to/authorized-networks",
       requires: ["gke"],
-      attackPath: true,
       title: "GKE control plane is reachable from the whole internet",
       why: "The cluster's API server has a public endpoint with no authorized networks, or with 0.0.0.0/0 among them. Anyone can reach its login, and a leaked kubeconfig or a Kubernetes vulnerability works from anywhere.",
       fix: "Turn on authorized networks with your office, VPN and CI ranges (Clusters → the cluster → Networking → Control plane authorized networks), or use the DNS-based endpoint with IAM, or a private endpoint.",

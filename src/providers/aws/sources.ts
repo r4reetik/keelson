@@ -47,6 +47,16 @@ const DEFS = {
     permission: "iam:GetAccountAuthorizationDetails",
     probe: iam("GetAccountAuthorizationDetails", { MaxItems: "1", "Filter.member.1": "LocalManagedPolicy" }),
   },
+  iamManagedPolicies: {
+    label: "AWS managed policies' documents, for what identities and boundaries allow",
+    permission: "iam:ListPolicies, iam:GetPolicy, iam:GetPolicyVersion",
+    probe: iam("ListPolicies", { Scope: "AWS", OnlyAttached: "true", MaxItems: "1" }),
+  },
+  organization: {
+    label: "The organization's service control and resource control policies",
+    permission:
+      "organizations:DescribeOrganization, organizations:ListRoots, organizations:ListPolicies, organizations:DescribePolicy, organizations:ListTargetsForPolicy, organizations:ListOrganizationalUnitsForParent, organizations:ListAccountsForParent",
+  },
   s3Account: {
     label: "S3 Block Public Access for the account",
     permission: "s3:GetAccountPublicAccessBlock",
@@ -83,6 +93,13 @@ const DEFS = {
     regional: true,
   },
   vpcs: { label: "VPCs and flow logs", permission: "ec2:DescribeVpcs, ec2:DescribeFlowLogs", probe: ec2("DescribeVpcs"), regional: true },
+  // No check requires them: without them, what the internet reaches is judged from security groups alone, as before.
+  networkAcls: {
+    label: "Network ACLs and route tables (what reaches a subnet)",
+    permission: "ec2:DescribeNetworkAcls, ec2:DescribeRouteTables",
+    probe: ec2("DescribeNetworkAcls", { MaxResults: "5" }),
+    regional: true,
+  },
   databases: {
     label: "RDS databases",
     permission: "rds:DescribeDBInstances",
@@ -113,15 +130,32 @@ const DEFS = {
     regional: true,
   },
   apiDomains: {
-    label: "API Gateway custom domain names",
+    label: "API Gateway custom domain names and their API mappings",
     permission: "apigateway:GET",
     probe: (c) => c.json("apigateway", HOME_REGION, "/domainnames", { limit: "1" }),
+    regional: true,
+  },
+  apiGateway: {
+    label: "API Gateway APIs, with their resource policies, routes, integrations and stages",
+    permission: "apigateway:GET",
+    probe: (c) => c.json("apigateway", HOME_REGION, "/restapis", { limit: "1" }),
     regional: true,
   },
   guardduty: {
     label: "GuardDuty detectors",
     permission: "guardduty:ListDetectors, guardduty:GetDetector",
     probe: (c) => c.json("guardduty", HOME_REGION, "/detector", {}),
+    regional: true,
+  },
+  threats: {
+    label: "GuardDuty's active findings",
+    permission: "guardduty:ListFindings, guardduty:GetFindings",
+    regional: true,
+  },
+  accessAnalyzer: {
+    label: "IAM Access Analyzer's analyzers and their active findings",
+    permission: "access-analyzer:ListAnalyzers, access-analyzer:ListFindings",
+    probe: (c) => c.json("access-analyzer", HOME_REGION, "/analyzer", { maxResults: "1" }),
     regional: true,
   },
   cloudfront: {
@@ -135,6 +169,10 @@ const DEFS = {
     probe: (c) => c.xml("route53", HOME_REGION, "route53.amazonaws.com", "/2013-04-01/hostedzone", { maxitems: "1" }),
   },
   ipRanges: { label: "AWS's published address ranges (ip-ranges.amazonaws.com)", permission: "None: a public file, read without the access key" },
+  doh: {
+    label: "Public DNS lookups of Route 53's CNAME targets and delegated subdomains (cloudflare-dns.com)",
+    permission: "None: public DNS queries, sent without the access key",
+  },
   serverCertificates: { label: "IAM server certificates", permission: "iam:ListServerCertificates", probe: iam("ListServerCertificates") },
   bucketPolicies: { label: "S3 bucket policies (reduced to the accounts they allow, never stored)", permission: "s3:GetBucketPolicy" },
   functionPolicies: { label: "Lambda function policies", permission: "lambda:GetPolicy", regional: true },
@@ -221,6 +259,28 @@ const DEFS = {
     label: "CISA's catalog of known exploited vulnerabilities",
     permission: "None: a public file, read from www.cisa.gov without a credential",
   },
+  cloudtrailEvents: {
+    label: "CloudTrail event history: who last changed the resources of failing findings",
+    permission: "cloudtrail:LookupEvents",
+    probe: (c) => c.rpc("cloudtrail", HOME_REGION, "LookupEvents", { MaxResults: 1 }),
+    regional: true,
+  },
+  inspector: {
+    label: "Amazon Inspector: which EC2 instances it scans for package vulnerabilities, and what it found",
+    permission: "inspector2:BatchGetAccountStatus, inspector2:ListCoverage, inspector2:ListFindings",
+    probe: (c) => c.restPost("inspector2", HOME_REGION, "BatchGetAccountStatus", { accountIds: [] }),
+    regional: true,
+  },
+  ssmInventory: {
+    label: "Systems Manager: managed EC2 instances, their operating system and installed packages (inventory)",
+    permission: "ssm:DescribeInstanceInformation, ssm:ListInventoryEntries",
+    probe: (c) => c.rpc("ssm", HOME_REGION, "DescribeInstanceInformation", { MaxResults: 5 }),
+    regional: true,
+  },
+  grype: {
+    label: "Known vulnerabilities in the packages installed on EC2 instances that Inspector doesn't scan (Anchore Grype)",
+    permission: toolNeed("grype"),
+  },
   ecs: {
     label: "ECS services and their task definitions (environment variables scanned for credentials, never stored)",
     permission: "ecs:ListClusters, ecs:ListServices, ecs:DescribeServices, ecs:DescribeTaskDefinition",
@@ -281,6 +341,55 @@ const DEFS = {
     label: "CodeBuild projects (environment variables scanned for credentials, never stored)",
     permission: "codebuild:ListProjects, codebuild:BatchGetProjects",
     probe: (c) => c.rpc("codebuild", HOME_REGION, "ListProjects", {}),
+    regional: true,
+  },
+  cloudformation: {
+    label: "CloudFormation stacks: parameters, outputs and templates (scanned for credentials, never stored)",
+    permission: "cloudformation:DescribeStacks, cloudformation:GetTemplate",
+    probe: (c) => c.query("cloudformation", HOME_REGION, "DescribeStacks"),
+    regional: true,
+  },
+  ssmParameters: {
+    label: "Systems Manager Parameter Store: parameters' names and types (never their values)",
+    permission: "ssm:DescribeParameters",
+    probe: (c) => c.rpc("ssm", HOME_REGION, "DescribeParameters", { MaxResults: 1 }),
+    regional: true,
+  },
+  beanstalk: {
+    label: "Elastic Beanstalk environments' environment properties (scanned for credentials, never stored)",
+    permission: "elasticbeanstalk:DescribeEnvironments, elasticbeanstalk:DescribeConfigurationSettings",
+    probe: (c) => c.query("elasticbeanstalk", HOME_REGION, "DescribeEnvironments", { MaxRecords: "1" }),
+    regional: true,
+  },
+  batch: {
+    label: "AWS Batch job definitions' container environment (scanned for credentials, never stored)",
+    permission: "batch:DescribeJobDefinitions",
+    probe: (c) => c.restPost("batch", HOME_REGION, "DescribeJobDefinitions", { maxResults: 1 }),
+    regional: true,
+  },
+  stepFunctions: {
+    label: "Step Functions state machines' definitions (scanned for credentials, never stored)",
+    permission: "states:ListStateMachines, states:DescribeStateMachine",
+    probe: (c) => c.rpc("states", HOME_REGION, "ListStateMachines", { maxResults: 1 }),
+    regional: true,
+  },
+  glue: {
+    label: "Glue jobs' arguments (scanned for credentials, never stored)",
+    permission: "glue:GetJobs",
+    probe: (c) => c.rpc("glue", HOME_REGION, "GetJobs", { MaxResults: 1 }),
+    regional: true,
+  },
+  amplify: {
+    label: "Amplify apps' and branches' environment variables (scanned for credentials, never stored)",
+    permission:
+      "amplify:ListApps, amplify:ListBranches. SecurityAudit doesn't grant them: add them to the key's user or the role in an inline policy (both only read)",
+    probe: (c) => c.json("amplify", HOME_REGION, "/apps", { maxResults: "1" }),
+    regional: true,
+  },
+  appRunner: {
+    label: "App Runner services' environment variables and commands (scanned for credentials, never stored)",
+    permission: "apprunner:ListServices, apprunner:DescribeService",
+    probe: (c) => c.rpc("apprunner", HOME_REGION, "ListServices", { MaxResults: 1 }),
     regional: true,
   },
   eventBuses: {

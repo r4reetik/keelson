@@ -6,8 +6,8 @@
 // Keelson assumes the role with the entity's external ID (sts:ExternalId), which
 // it makes itself and never takes from the person adding accounts, so a role set up
 // for one entity can't be reached from another entity on the same Keelson. Each
-// session is also limited to SecurityAudit and the three ECR pull actions, whatever
-// else the role was given.
+// session is also limited to SecurityAudit, the three ECR pull actions and the
+// Amplify reads SecurityAudit leaves out, whatever else the role was given.
 
 /** The role name suggested everywhere. */
 export const AWS_ROLE_NAME = "KeelsonAudit";
@@ -18,9 +18,21 @@ export const AWS_READ_POLICY_ARN = "arn:aws:iam::aws:policy/SecurityAudit";
 /** The reads beyond SecurityAudit that let Trivy pull an ECR image to scan it (see AGENTS.md, Container images). */
 export const AWS_IMAGE_ACTIONS = ["ecr:GetAuthorizationToken", "ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"] as const;
 
+/**
+ * Configuration reads SecurityAudit doesn't grant, for checks that would otherwise be coverage gaps: Amplify's apps and branches,
+ * whose environment variables are scanned for credentials (AGENTS.md, AWS as built). Both only read.
+ */
+export const AWS_EXTRA_READ_ACTIONS = ["amplify:ListApps", "amplify:ListBranches"] as const;
+
 /** The inline session policy sent with every AssumeRole, beside SecurityAudit: together they are all a session can do. */
 export const awsSessionPolicy = (): string =>
-  JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: [...AWS_IMAGE_ACTIONS], Resource: "*" }] });
+  JSON.stringify({
+    Version: "2012-10-17",
+    Statement: [
+      { Effect: "Allow", Action: [...AWS_IMAGE_ACTIONS], Resource: "*" },
+      { Effect: "Allow", Action: [...AWS_EXTRA_READ_ACTIONS], Resource: "*" },
+    ],
+  });
 
 /** Keelson makes external IDs in this shape; AWS allows 2 to 1224 of [\w+=,.@:/-]. */
 export const EXTERNAL_ID_PATTERN = /^keelson-[0-9a-f]{32}$/;
@@ -56,8 +68,8 @@ export const awsTrustPolicy = (t: AwsTrustee, externalId: string): string =>
   JSON.stringify({ Version: "2012-10-17", Statement: [awsTrustStatement(t, externalId)] }, null, 2);
 
 /**
- * A CloudFormation template that creates the role: trusted by Keelson with the external ID, given SecurityAudit and the
- * three ECR pull actions, sessions of at most an hour. The same template works as a stack in one account and as a
+ * A CloudFormation template that creates the role: trusted by Keelson with the external ID, given SecurityAudit, the
+ * three ECR pull actions and the Amplify reads, sessions of at most an hour. The same template works as a stack in one account and as a
  * StackSet across an organization.
  */
 export function awsRoleTemplate(t: AwsTrustee, externalId: string, roleName = AWS_ROLE_NAME): string {
@@ -65,7 +77,7 @@ export function awsRoleTemplate(t: AwsTrustee, externalId: string, roleName = AW
   const like = (s.Condition.ArnLike?.["aws:PrincipalArn"] as string[] | undefined) ?? [];
   return [
     `AWSTemplateFormatVersion: "2010-09-09"`,
-    `Description: Read-only role Keelson assumes to scan this account (SecurityAudit and ECR image pulls).`,
+    `Description: Read-only role Keelson assumes to scan this account (SecurityAudit, ECR image pulls and Amplify reads).`,
     `Resources:`,
     `  KeelsonAuditRole:`,
     `    Type: AWS::IAM::Role`,
@@ -93,6 +105,14 @@ export function awsRoleTemplate(t: AwsTrustee, externalId: string, roleName = AW
     `              - Effect: Allow`,
     `                Action:`,
     ...AWS_IMAGE_ACTIONS.map((a) => `                  - ${a}`),
+    `                Resource: "*"`,
+    `        - PolicyName: keelson-read-more`,
+    `          PolicyDocument:`,
+    `            Version: "2012-10-17"`,
+    `            Statement:`,
+    `              - Effect: Allow`,
+    `                Action:`,
+    ...AWS_EXTRA_READ_ACTIONS.map((a) => `                  - ${a}`),
     `                Resource: "*"`,
     ``,
   ].join("\n");

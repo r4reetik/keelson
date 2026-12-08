@@ -333,6 +333,9 @@ export async function discover(client: InternetClient, input: DiscoverInput): Pr
     loadBalancers,
     exposure: [...(related.awsExposure ?? []), ...(related.alibabaExposure ?? []), ...(related.gcpExposure ?? [])],
     amass,
+    // Only what was read from inside is listed: an address without an entry stays unknown, so a list that is missing
+    // (an account not scanned since) can't set anything aside.
+    inside: related.awsHostVulns ?? [],
   };
 }
 

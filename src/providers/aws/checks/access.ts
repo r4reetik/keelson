@@ -44,7 +44,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_manage-edit.html",
       requires: ["iamDetails"],
-      attackPath: true,
       title: "IAM identity can give itself more access",
       why: "Its policies aren't administrator access, but they let it get there: change or attach a policy, create keys or passwords for other users, or hand a stronger role to an instance or function it starts. Whoever holds its credentials can take over the account.",
       fix: '1. Open the policy named in the finding. 2. Remove the IAM actions listed, or limit them to named resources (Resource with an ARN, not "*"). 3. For iam:PassRole, name the roles it may pass and add an iam:PassedToService condition.',
@@ -93,8 +92,18 @@ export default defineChecks(
         zone: GLOBAL,
         resource: e.name,
         pass: false,
-        detail: `The ${e.kind} can use ${e.paths.join(", ")}, through ${e.via}`,
+        // A limit that took some paths away is named, so nobody reads it as having taken them all.
+        detail: `The ${e.kind} can use ${e.paths.join(", ")}, through ${e.via}${e.limit ? `, even with ${e.limit}` : ""}`,
         link: link[e.kind](e.name),
+      });
+    // Identities whose policies would let them escalate, or make them administrators, if a limit didn't take it away.
+    for (const l of inv.limited ?? [])
+      report("AID-013", {
+        zone: GLOBAL,
+        resource: l.name,
+        pass: true,
+        detail: `Its policies would give it ${l.wouldHave}, but ${l.limit} takes that away`,
+        link: link[l.kind](l.name),
       });
     if (inv.escalations) report.passIfNone("AID-013", "account", GLOBAL);
 

@@ -2,6 +2,7 @@
 // Repositories page, and the Pages custom domains Cloudflare's checks need.
 
 import { branchGuard } from "./checks/branches.ts";
+import { githubOidcJobs } from "./checks/workflows.ts";
 import { countBySeverity } from "../../shared/severity.ts";
 import type { ProviderLinks, RepoDependencySummary, RepoRow } from "../../shared/api.ts";
 import type { RepoDependencies } from "../../shared/dependencies.ts";
@@ -92,5 +93,8 @@ export function githubLinks(inv: GithubInventory): ProviderLinks {
   // Which images each repository's workflows push: complete only when every repository's workflows were read.
   if (everyRepo && inv.dependencies && !inv.unreadable.includes("manifests"))
     out.githubImageBuilds = inv.dependencies.repos.flatMap((d) => (d.builds ?? []).map((b) => ({ ...b, repo: `${inv.login}/${d.repo}`.toLowerCase() })));
+  // Jobs outsiders can start that can get an OIDC token: complete only when every repository's workflows were read.
+  const oidc = everyRepo ? githubOidcJobs(inv) : null;
+  if (oidc) out.githubOidcJobs = oidc;
   return out;
 }

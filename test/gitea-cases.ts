@@ -6,7 +6,7 @@
 import type { GiteaCheckId } from "../src/providers/gitea/checks/index.ts";
 import type { GiteaBranchRule, GiteaInventory, GiteaRepo } from "../src/providers/gitea/types.ts";
 import type { DepPackage } from "../src/shared/dependencies.ts";
-import { dependencies, pkg, repoDeps, vuln } from "./github-cases.ts";
+import { dependencies, INJECTION_WORKFLOW, pkg, repoDeps, SAFE_WORKFLOW, vuln, workflow } from "./github-cases.ts";
 
 export const NOW = Date.parse("2026-06-01T00:00:00Z");
 const days = (n: number) => NOW + n * 86_400_000;
@@ -74,6 +74,27 @@ export function giteaInventory(extra: Partial<GiteaInventory> = {}): GiteaInvent
 
 const withPackages = (...packages: DepPackage[]) => giteaInventory({ dependencies: dependencies([repoDeps({ packages })]) });
 
+/** A workflow anyone who can comment on a pull request starts, which fetches its code and runs the tests with a secret. */
+const GITEA_PWN = `on:
+  issue_comment:
+    types: [created]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the pull request
+        run: git fetch origin pull/\${{ github.event.issue.number }}/head:pr && git checkout pr
+      - name: Test
+        run: make test
+        env:
+          REGISTRY_TOKEN: \${{ secrets.REGISTRY_TOKEN }}
+`;
+const withWorkflow = (text: string) =>
+  giteaInventory({
+    dependencies: dependencies([repoDeps({ workflows: [workflow(SAFE_WORKFLOW, ".gitea/workflows/triage.yml"), workflow(text, ".gitea/workflows/x.yml")] })]),
+  });
+
 export const GITEA_CASES: Record<GiteaCheckId, () => GiteaInventory> = {
   "TED-001": () => withPackages(pkg({ vulns: [vuln({ kev: true, severity: "medium", epss: 0.9 })] })),
   "TED-002": () => withPackages(pkg({ vulns: [vuln()] })),
@@ -84,6 +105,8 @@ export const GITEA_CASES: Record<GiteaCheckId, () => GiteaInventory> = {
     }),
   "TED-005": () => giteaInventory({ dependencies: dependencies([repoDeps({ parts: [{ ...repoDeps().parts[0], lockfile: null, unpinned: ["left-pad"] }] })]) }),
   "TED-006": () => withPackages(pkg({ name: "readline", licenses: ["GPL-3.0-only"], licenseRisk: "strong" })),
+  "TEA-001": () => withWorkflow(GITEA_PWN),
+  "TEA-002": () => withWorkflow(INJECTION_WORKFLOW),
   "TEI-001": () => giteaInventory({ noTwoFactor: ["ben"] }),
   "TEI-002": () =>
     giteaInventory({ teams: [{ name: "Owners", permission: "owner", allRepos: true, members: ["ana", "ben", "chloe", "dan", "erin", "farid"] }] }),

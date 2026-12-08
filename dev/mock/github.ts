@@ -281,7 +281,9 @@ const SECRET_SCANNING = [
 // one source file that Keelson must never fetch. "web" is an npm workspace monorepo (two apps sharing a lock file)
 // with a vulnerable XML parser that attackers exploit, a GPL package and a workflow that uses an action by its tag;
 // "api" is a Go service with a Python worker that installs a malicious package and a package without a pinned
-// version; "infra" has scripts installed without a lock file.
+// version; "infra" has scripts installed without a lock file. "web" also has two workflows anyone can start: one
+// builds a pull request's code with an OIDC token for the AWS role "github-deploy" (dev/mock/aws.ts), the other
+// writes a new issue's title into a script.
 /** A GitHub Actions expression, as a workflow file writes it. */
 const E = (expr: string) => `\${{ ${expr} }}`;
 const lock = (packages: Record<string, unknown>) => JSON.stringify({ name: "mock-web", lockfileVersion: 3, requires: true, packages }, null, 2);
@@ -335,6 +337,54 @@ const FILES: Record<string, Record<string, string>> = {
       `      - run: docker build -t 111122223333.dkr.ecr.eu-west-1.amazonaws.com/web:${E("github.sha")} apps/site`,
       `      - run: docker push 111122223333.dkr.ecr.eu-west-1.amazonaws.com/web:${E("github.sha")}`,
       "      - run: docker tag web $REGISTRY/$IMAGE_NAME:latest && docker push $REGISTRY/$IMAGE_NAME:latest",
+      "",
+    ].join("\n"),
+    // A preview build for every pull request, forks included, that opted out of actions/checkout's protection.
+    ".github/workflows/preview.yml": [
+      "name: preview",
+      "on:",
+      "  pull_request_target:",
+      "    types: [opened, synchronize]",
+      "permissions:",
+      "  contents: read",
+      "  id-token: write",
+      "  pull-requests: write",
+      "jobs:",
+      "  build:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "        with:",
+      `          ref: ${E("github.event.pull_request.head.sha")}`,
+      "          allow-unsafe-pr-checkout: true",
+      "      - name: Build",
+      "        run: npm ci && npm run build",
+      "        env:",
+      `          PREVIEW_TOKEN: ${E("secrets.PREVIEW_TOKEN")}`,
+      "      - uses: aws-actions/configure-aws-credentials@0123456789abcdef0123456789abcdef01234567 # v4",
+      "        with:",
+      "          role-to-assume: arn:aws:iam::111122223333:role/github-deploy",
+      "          aws-region: eu-west-1",
+      "",
+    ].join("\n"),
+    // Thanks whoever opens an issue, by its title: the title is written into the script.
+    ".github/workflows/triage.yml": [
+      "name: triage",
+      "on:",
+      "  issues:",
+      "    types: [opened]",
+      "jobs:",
+      "  thank:",
+      "    runs-on: ubuntu-latest",
+      "    permissions:",
+      "      issues: write",
+      "    steps:",
+      "      - name: Thank the reporter",
+      "        run: |",
+      `          echo "Thanks for reporting: ${E("github.event.issue.title")}"`,
+      `          gh issue comment ${E("github.event.issue.number")} --body "Thanks, we'll look at it."`,
+      "        env:",
+      `          GH_TOKEN: ${E("github.token")}`,
       "",
     ].join("\n"),
   },

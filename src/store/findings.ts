@@ -276,6 +276,7 @@ function toFinding(r: Joined, sla: SlaDays, today: string): StoredFinding {
     zone: r.zone,
     resource: r.resource,
     title: r.title,
+    ...(check?.reportedBy ? { checkTitle: check.title } : {}),
     detail: r.detail || "",
     link: r.link,
     evidence: r.evidence ? JSON.parse(r.evidence) : null,

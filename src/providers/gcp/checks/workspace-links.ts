@@ -18,7 +18,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://support.google.com/a/answer/9176657",
       requires: ["iam"],
-      attackPath: true,
       title: "Google Cloud administrator signs in without 2-Step Verification",
       why: "This person holds Owner, Editor or another administrator role on the project, and their Workspace account isn't enrolled in 2-Step Verification. One phished or reused password signs in to the console as them.",
       fix: "1. Have them enroll in 2-Step Verification now (security keys for administrators). 2. Enforce it for their organizational unit in the Admin console under Security → Authentication → 2-Step Verification.",

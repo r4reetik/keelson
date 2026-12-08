@@ -5,6 +5,7 @@
 // reaches whose role is an administrator, and credentials left in start-up scripts.
 
 import { defineChecks, roleOfProfile } from "./define.ts";
+import { groupsThrough } from "../paths.ts";
 
 /**
  * Lambda runtimes past their deprecation date: AWS no longer applies security patches to them.
@@ -38,7 +39,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/ebs/latest/userguide/ebs-modifying-snapshot-permissions.html",
       requires: ["ebs"],
-      attackPath: true,
       title: "EBS snapshot is public",
       why: "Any AWS account can copy the snapshot and mount it: the whole disk, with whatever databases, keys and configuration were on it.",
       fix: "In EC2 → Snapshots, select the snapshot → Actions → Modify permissions, and set it to Private. Treat every secret that was on the disk as leaked and rotate it.",
@@ -75,7 +75,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2.html",
       requires: ["instances", "securityGroups", "iamDetails"],
-      attackPath: true,
       title: "Internet-facing instance runs with administrator access",
       why: "The instance has a public address and open ports, and the role attached to it can do anything in the account. One vulnerability in whatever listens there (a web app, an SSH daemon, an exposed admin tool) hands the attacker the role's credentials, and with them the account.",
       fix: "1. Give the instance a role with only the permissions its software uses. IAM Access Analyzer can generate one from the role's CloudTrail activity. 2. Require IMDSv2 on the instance. 3. Put it behind a load balancer and close its public ports, or remove its public address.",
@@ -127,8 +126,13 @@ export default defineChecks(
             link: d.instance(zone, i.id),
           });
 
-        // Reachable: a public address, and a security group that lets the internet in on something.
-        const open = (r.securityGroups ?? []).filter((g) => i.securityGroups.includes(g.id) && g.open.length);
+        // Reachable: a public address, and a security group that lets the internet in on something, as the instance's
+        // subnet sees it (its network ACL and routes may keep the internet out).
+        const open = groupsThrough(
+          r,
+          [i.subnetId],
+          (r.securityGroups ?? []).filter((g) => i.securityGroups.includes(g.id)),
+        ).filter((g) => g.open.length);
         const role = roleOfProfile(inv, i.profile);
         if (!i.publicIp || !open.length || !role || !inv.roles || !r.securityGroups) continue;
         report("AEC-007", {
@@ -139,7 +143,9 @@ export default defineChecks(
           severity: role.admin && i.imdsV2 === false ? "critical" : undefined,
           detail: role.admin
             ? `Public at ${i.publicIp} through ${open.map((g) => g.name).join(", ")}, running as ${role.name}, which has administrator access${i.imdsV2 === false ? ". IMDSv1 is still allowed" : ""}`
-            : "",
+            : role.limit
+              ? `Runs as ${role.name}, whose policies would give it administrator access, but ${role.limit} takes that away`
+              : "",
           evidence: role.admin
             ? {
                 chain: [

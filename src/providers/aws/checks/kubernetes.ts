@@ -16,6 +16,7 @@ import { DATABASE_PORTS } from "../../../core/ports.ts";
 import type { Severity } from "../../../core/types.ts";
 import { kubeExposure, workloadKey, type KubeExposure } from "../kubernetes.ts";
 import type { KubeBinding, KubeWorkload } from "../types.ts";
+import { listenerReach } from "../paths.ts";
 
 const SYSTEM_NAMESPACE = "kube-system";
 /** Ports that shouldn't face the internet through a load balancer open to anyone: databases, SSH and RDP. */
@@ -40,7 +41,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html",
       requires: ["kubernetes", "kubernetesRbac"],
-      attackPath: true,
       title: "EKS cluster lets anonymous or every signed-in user do more than discovery",
       why: "A role binding grants permissions to system:anonymous, system:unauthenticated or system:authenticated. Anyone who reaches the API endpoint, or every identity the cluster knows, gets them without being named.",
       fix: "Delete the binding (kubectl delete clusterrolebinding <name>, or rolebinding -n <namespace>) and bind the role to the users, groups or service accounts that need it instead.",
@@ -59,7 +59,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html",
       requires: ["kubernetes", "kubernetesRbac"],
-      attackPath: true,
       title: "An EKS workload's service account can take over the cluster or read every secret",
       why: "Its pods carry a token for a service account that can create pods, exec into them, impersonate, bind roles or read Secrets across the cluster. Whoever compromises the application gets the cluster, not only the application.",
       fix: "Give the workload a service account of its own, bound to a Role in its namespace with only what it needs. If it must read Secrets, name them (resourceNames). If it doesn't call the Kubernetes API, set automountServiceAccountToken: false.",
@@ -69,7 +68,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/eks/latest/best-practices/pod-security.html",
       requires: ["kubernetes"],
-      attackPath: true,
       title: "An EKS workload can take over the node it runs on",
       why: "A privileged container, one in the host's network, processes or IPC, one with capabilities such as SYS_ADMIN, or one that mounts the node's own files or container runtime can act as the node: read every other pod's tokens and files, and use the node's IAM role.",
       fix: "Remove privileged, hostNetwork, hostPID and hostIPC from the pod spec, drop the added capabilities, and replace hostPath volumes with emptyDir, a ConfigMap or a persistent volume. Enforce the baseline Pod Security Standard on the namespace (pod-security.kubernetes.io/enforce: baseline).",
@@ -97,7 +95,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/eks/latest/userguide/access-entries.html",
       requires: ["eksAccess"],
-      attackPath: true,
       title: "An AWS account outside the entity can administer an EKS cluster",
       why: "An access entry with a cluster admin policy, or an aws-auth mapping to system:masters or a group bound to cluster-admin, names an IAM identity in an account none of the entity's accounts are. Whoever controls that account controls the cluster.",
       fix: "In EKS → the cluster → Access, delete the access entry (or remove the mapping from aws-auth in kube-system), or give it a policy scoped to the namespaces it needs. Connect that account to the entity if it is yours.",
@@ -116,7 +113,6 @@ export default defineChecks(
       severity: "critical",
       docs: "https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html",
       requires: ["eksAccess", "iamDetails"],
-      attackPath: true,
       title: "An EKS workload can act as an IAM role with administrator access",
       why: "A service account is given, through EKS Pod Identity or IRSA, an IAM role with administrator access or a way to grant itself more. Whoever compromises a pod that runs as it controls the AWS account.",
       fix: "Give the service account a role with only the actions and resources the application uses, and keep administrator roles out of the cluster.",
@@ -126,7 +122,6 @@ export default defineChecks(
       severity: "high",
       docs: "https://docs.aws.amazon.com/eks/latest/userguide/network-load-balancing.html",
       requires: ["kubernetes"],
-      attackPath: true,
       title: "EKS Service puts a database or admin port on an internet-facing load balancer",
       why: "A LoadBalancer Service with no source ranges opens a database, SSH or RDP port to every address on the internet, through a load balancer Kubernetes made for it.",
       fix: "Make the load balancer internal (service.beta.kubernetes.io/aws-load-balancer-scheme: internal), or set spec.loadBalancerSourceRanges to the addresses that need it. Reach databases from inside the VPC instead.",
@@ -234,7 +229,8 @@ export default defineChecks(
           const lb = s.hostnames.map((h) => byName.get(h)).find(Boolean);
           const internet = lb ? lb.internetFacing : s.scheme === "internet-facing";
           const anyone = !s.sourceRanges.length || s.sourceRanges.some((c) => c === "0.0.0.0/0" || c === "::/0");
-          const ports = s.ports.filter((p) => ADMIN_PORTS[p.port]);
+          // A port its load balancer's subnets let nobody on the internet reach isn't open to any address.
+          const ports = s.ports.filter((p) => ADMIN_PORTS[p.port] && (!lb || listenerReach(r, lb, p.port, "tcp").reaches !== false));
           const fails = internet && anyone && ports.length > 0;
           report("AEK-010", {
             ...at(`Service ${s.namespace}/${s.name}`),

@@ -618,7 +618,7 @@ export function routeText(m: Pick<RouteMap, "nodes">, r: ReachRoute): string {
 }
 
 /** A step's "how" that is a port or a protocol ("443 HTTPS", "tcp 22"), not a sentence. */
-const PORTS = /^(tcp|udp|icmp|all|any|\d)/i;
+const PORTS = /^(?:(?:tcp|udp|icmp|all|any)\b|\d)/i;
 
 const sourceText = (label: string) => (label === BUILT_IN.internet ? "the internet" : label === BUILT_IN.unknown ? "addresses nobody named" : label);
 

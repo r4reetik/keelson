@@ -24,6 +24,8 @@ import type {
   VercelWebhook,
 } from "./types.ts";
 import type { ProgressEvent } from "../../core/types.ts";
+import { lookupDangling, type DanglingLookups } from "../../core/dangling-dns.ts";
+import { vercelZones } from "./checks/dangling.ts";
 
 const PROJECT_CONCURRENCY = 4;
 
@@ -64,6 +66,9 @@ export async function collectVercel(client: VercelClient, onProgress: (p: Progre
     personal ? Promise.resolve(null) : client.list("sharedEnv", "/v1/env", "data"),
   ]);
 
+  const domainList = domains ? domains.map(toDomain) : null;
+  const dangling = domainList ? await readDns(client, domainList) : null;
+
   // A personal account has no members to read, so that source is never noted and isn't a gap.
   const unreadable = [...client.coverage.values()].filter((c) => !c.ok).map((c) => c.key);
 
@@ -79,7 +84,8 @@ export async function collectVercel(client: VercelClient, onProgress: (p: Progre
     invites: memberBody?.invites ?? null,
     tokens: tokenBody ? toTokens(tokenBody, client.team) : null,
     projects,
-    domains: domains ? domains.map(toDomain) : null,
+    domains: domainList,
+    dangling,
     certs: certs ? (certs.certs ?? []).map(toCert) : null,
     drains: drains ? ((Array.isArray(drains) ? drains : drains.drains) ?? []).map(toDrain) : null,
     webhooks: webhooks ? (Array.isArray(webhooks) ? webhooks : []).map(toWebhook) : null,
@@ -283,14 +289,53 @@ function toProject(p: Json, domains: Json[] | null, envBody: Json, firewall: Jso
 }
 
 function toDomain(d: Json): VercelDomain {
+  const nameservers: string[] = Array.isArray(d.nameservers) ? d.nameservers.map(String) : [];
   return {
     name: String(d.name),
     verified: d.verified !== false,
     registrar: !!d.boughtAt,
     renew: typeof d.renew === "boolean" ? d.renew : null,
     expiresAt: num(d.expiresAt),
-    nameservers: Array.isArray(d.nameservers) ? d.nameservers.map(String) : [],
+    nameservers,
+    // Vercel serves the domain's DNS ("zeit.world"): its records are read for the dangling DNS checks.
+    ...(d.serviceType === "zeit.world" || (nameservers.length && nameservers.every((n) => VERCEL_NS.test(n))) ? { dns: null } : {}),
   };
+}
+
+const VERCEL_NS = /(^|\.)vercel-dns\.com\.?$/i;
+/** The only record types kept: what the dangling DNS checks read. A TXT or MX value is never stored. */
+const DNS_TYPES = new Set(["CNAME", "ALIAS", "NS"]);
+
+/**
+ * The CNAME, ALIAS and NS records of every domain whose DNS Vercel serves, then what public DNS says about their
+ * targets and delegated subdomains (VDM-004, VDM-005). Vercel names a record relative to its domain ("" for the apex).
+ */
+async function readDns(client: VercelClient, domains: VercelDomain[]): Promise<DanglingLookups | null> {
+  const served = domains.filter((d) => d.dns !== undefined);
+  if (!served.length) return null;
+  await pool(served, 4, async (dom) => {
+    const list = await client.list("dnsRecords", `/v5/domains/${encodeURIComponent(dom.name)}/records`, "records");
+    dom.dns = list
+      ? list
+          .filter((r: Json) => DNS_TYPES.has(String(r.type)))
+          .map((r: Json) => {
+            const name = String(r.name ?? "")
+              .toLowerCase()
+              .replace(/\.$/, "");
+            const apex = dom.name.toLowerCase();
+            return {
+              name: !name || name === "@" ? apex : name === apex || name.endsWith(`.${apex}`) ? name : `${name}.${apex}`,
+              type: String(r.type),
+              value: String(r.value ?? "")
+                .toLowerCase()
+                .replace(/\.$/, ""),
+            };
+          })
+      : null;
+  });
+  const { lookups, error } = await lookupDangling(vercelZones(domains));
+  client.note("doh", !error, error ?? undefined);
+  return lookups;
 }
 
 function toCert(c: Json): VercelCert {

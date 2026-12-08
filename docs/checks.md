@@ -5,8 +5,12 @@
 Keelson runs its own checks on every provider, and imports Cloudflare Security Center insights alongside them.
 A check evaluates every resource it applies to (an account, zone, project, bucket, hostname, rule, token…) as pass or fail;
 each failure is a finding. Severity is the check's default, and a finding can raise or lower it
-(for example, a public R2 bucket is critical when it holds backups). Checks marked **Attack path** describe a concrete way in
-and are shown first on the Overview. When the token can't read a source a check needs, the check is skipped, never passed.
+(for example, a public R2 bucket is critical when it holds backups). When the credential can't read a source a check needs,
+the check is skipped, never passed.
+
+Checks marked **Way in on attack paths** find a way into something: an exploited or critical vulnerability, remote administration
+or a database open, an API anyone can call, a stored credential, or instance metadata without a token. Where the internet or a
+known address reaches that thing and the role it runs as reaches more, the Attack paths page and the Overview show the whole path.
 
 Checks marked **Spans providers** (XP-) compare an account with the other accounts in its entity, for example Cloudflare or Route 53
 DNS records with the domains of the entity's Vercel projects, or with the endpoints its AWS and Alibaba Cloud accounts have. They read the latest scan
@@ -31,46 +35,46 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Vercel | [Secrets](#vercel-secrets) | 8 |
 | Vercel | [TLS & HTTPS](#vercel-tls--https) | 1 |
 | Vercel | [WAF & bots](#vercel-waf--bots) | 8 |
-| Vercel | [DNS](#vercel-dns) | 2 |
+| Vercel | [DNS](#vercel-dns) | 4 |
 | Vercel | [Platform](#vercel-platform) | 4 |
 | Vercel | [Monitoring](#vercel-monitoring) | 4 |
 | Vercel | [Change risk](#vercel-change-risk) | 1 |
-| AWS | [Attack surface](#aws-attack-surface) | 29 |
-| AWS | [Identity & access](#aws-identity--access) | 28 |
-| AWS | [Secrets](#aws-secrets) | 12 |
-| AWS | [TLS & HTTPS](#aws-tls--https) | 11 |
-| AWS | [WAF & bots](#aws-waf--bots) | 4 |
-| AWS | [DNS](#aws-dns) | 7 |
+| AWS | [Attack surface](#aws-attack-surface) | 32 |
+| AWS | [Identity & access](#aws-identity--access) | 32 |
+| AWS | [Secrets](#aws-secrets) | 20 |
+| AWS | [TLS & HTTPS](#aws-tls--https) | 12 |
+| AWS | [WAF & bots](#aws-waf--bots) | 7 |
+| AWS | [DNS](#aws-dns) | 9 |
 | AWS | [Platform](#aws-platform) | 16 |
 | AWS | [Supply chain](#aws-supply-chain) | 3 |
-| AWS | [Monitoring](#aws-monitoring) | 8 |
+| AWS | [Monitoring](#aws-monitoring) | 9 |
 | AWS | [Change risk](#aws-change-risk) | 3 |
 | Alibaba Cloud | [Attack surface](#alibaba-cloud-attack-surface) | 13 |
-| Alibaba Cloud | [Identity & access](#alibaba-cloud-identity--access) | 23 |
+| Alibaba Cloud | [Identity & access](#alibaba-cloud-identity--access) | 24 |
 | Alibaba Cloud | [Secrets](#alibaba-cloud-secrets) | 6 |
 | Alibaba Cloud | [TLS & HTTPS](#alibaba-cloud-tls--https) | 4 |
 | Alibaba Cloud | [WAF & bots](#alibaba-cloud-waf--bots) | 1 |
-| Alibaba Cloud | [DNS](#alibaba-cloud-dns) | 7 |
+| Alibaba Cloud | [DNS](#alibaba-cloud-dns) | 9 |
 | Alibaba Cloud | [Platform](#alibaba-cloud-platform) | 4 |
 | Alibaba Cloud | [Supply chain](#alibaba-cloud-supply-chain) | 3 |
-| Alibaba Cloud | [Monitoring](#alibaba-cloud-monitoring) | 3 |
+| Alibaba Cloud | [Monitoring](#alibaba-cloud-monitoring) | 4 |
 | Alibaba Cloud | [Change risk](#alibaba-cloud-change-risk) | 1 |
 | Google Cloud | [Attack surface](#google-cloud-attack-surface) | 18 |
-| Google Cloud | [Identity & access](#google-cloud-identity--access) | 41 |
+| Google Cloud | [Identity & access](#google-cloud-identity--access) | 42 |
 | Google Cloud | [Secrets](#google-cloud-secrets) | 7 |
 | Google Cloud | [TLS & HTTPS](#google-cloud-tls--https) | 4 |
 | Google Cloud | [WAF & bots](#google-cloud-waf--bots) | 2 |
-| Google Cloud | [DNS](#google-cloud-dns) | 9 |
+| Google Cloud | [DNS](#google-cloud-dns) | 11 |
 | Google Cloud | [Platform](#google-cloud-platform) | 8 |
 | Google Cloud | [Supply chain](#google-cloud-supply-chain) | 3 |
-| Google Cloud | [Monitoring](#google-cloud-monitoring) | 2 |
+| Google Cloud | [Monitoring](#google-cloud-monitoring) | 3 |
 | Google Workspace | [Attack surface](#google-workspace-attack-surface) | 2 |
 | Google Workspace | [Identity & access](#google-workspace-identity--access) | 33 |
 | Google Workspace | [Email](#google-workspace-email) | 9 |
 | Google Workspace | [Supply chain](#google-workspace-supply-chain) | 2 |
 | Google Workspace | [Monitoring](#google-workspace-monitoring) | 1 |
 | GitHub | [Identity & access](#github-identity--access) | 9 |
-| GitHub | [Deployments](#github-deployments) | 5 |
+| GitHub | [Deployments](#github-deployments) | 7 |
 | GitHub | [Secrets](#github-secrets) | 4 |
 | GitHub | [TLS & HTTPS](#github-tls--https) | 3 |
 | GitHub | [Platform](#github-platform) | 4 |
@@ -83,6 +87,7 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | GitLab | [Change risk](#gitlab-change-risk) | 4 |
 | Gitea | [Attack surface](#gitea-attack-surface) | 2 |
 | Gitea | [Identity & access](#gitea-identity--access) | 5 |
+| Gitea | [Deployments](#gitea-deployments) | 2 |
 | Gitea | [Secrets](#gitea-secrets) | 1 |
 | Gitea | [Supply chain](#gitea-supply-chain) | 6 |
 | Gitea | [Change risk](#gitea-change-risk) | 4 |
@@ -96,7 +101,7 @@ of those accounts, and are skipped when the entity has no scanned account on the
 
 #### ATS-001: Origin IP of a proxied host is exposed
 
-**Severity:** High · **Attack path** · **Reads:** DNS records, Public DNS lookups · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
+**Severity:** High · **Reads:** DNS records, Public DNS lookups · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
 
 Cloudflare only protects traffic that goes through it. Once an attacker knows the origin address, they can attack it directly, around the WAF and DDoS protection. When the origin is a load balancer or address in one of the entity's AWS or Alibaba Cloud accounts, its security groups decide how bad that is: critical when they let anyone in, low when they admit only Cloudflare's ranges.
 
@@ -116,7 +121,7 @@ Turn on Authenticated Origin Pulls and require the client certificate at the ori
 
 #### ATS-003: Admin or internal tool reachable without Access
 
-**Severity:** High · **Attack path** · **Reads:** DNS records, Access applications · [Cloudflare docs](https://developers.cloudflare.com/cloudflare-one/applications/configure-apps/self-hosted-public-app/)
+**Severity:** High · **Reads:** DNS records, Access applications · [Cloudflare docs](https://developers.cloudflare.com/cloudflare-one/applications/configure-apps/self-hosted-public-app/)
 
 Admin consoles and pre-production services exposed to the internet are prime targets, and they are rarely hardened like production.
 
@@ -126,7 +131,7 @@ Put the hostname behind a Cloudflare Access application, or take it off public D
 
 #### ATS-004: Tunnel publishes SSH, RDP or raw TCP without Access
 
-**Severity:** High · **Attack path** · **Reads:** Tunnel configurations, Access applications · [Cloudflare docs](https://developers.cloudflare.com/cloudflare-one/applications/non-http/)
+**Severity:** High · **Reads:** Tunnel configurations, Access applications · [Cloudflare docs](https://developers.cloudflare.com/cloudflare-one/applications/non-http/)
 
 Anyone who knows the hostname reaches the service's login prompt through your tunnel.
 
@@ -156,7 +161,7 @@ Add the public hostname to the tunnel's configuration, or remove the stale DNS r
 
 #### ATS-007: Subdomain can be taken over
 
-**Severity:** Critical · **Attack path** · **Reads:** DNS records, Takeover probes · [Cloudflare docs](https://developers.cloudflare.com/dns/manage-dns-records/troubleshooting/)
+**Severity:** Critical · **Reads:** DNS records, Takeover probes · [Cloudflare docs](https://developers.cloudflare.com/dns/manage-dns-records/troubleshooting/)
 
 The hostname points at a provider resource that no longer exists. Anyone can claim it and serve content, phishing pages or cookies on your domain.
 
@@ -166,7 +171,7 @@ Delete the DNS record now, or recreate the resource at the provider before someo
 
 #### ATS-008: Delegated subdomain's nameservers don't answer
 
-**Severity:** High · **Attack path** · **Reads:** DNS records, Public DNS lookups · [Cloudflare docs](https://developers.cloudflare.com/dns/manage-dns-records/how-to/subdomains-outside-cloudflare/)
+**Severity:** High · **Reads:** DNS records, Public DNS lookups · [Cloudflare docs](https://developers.cloudflare.com/dns/manage-dns-records/how-to/subdomains-outside-cloudflare/)
 
 If the nameservers a subdomain is delegated to don't serve it, someone may be able to register the zone at that DNS provider and control the subdomain.
 
@@ -176,7 +181,7 @@ Remove the NS delegation, or fix the zone at the delegated DNS provider.
 
 #### ATS-009: Spectrum publishes SSH, RDP or another admin protocol to the internet
 
-**Severity:** High · **Attack path** · **Reads:** Spectrum applications · [Cloudflare docs](https://developers.cloudflare.com/spectrum/reference/configuration-options/)
+**Severity:** High · **Reads:** Spectrum applications · [Cloudflare docs](https://developers.cloudflare.com/spectrum/reference/configuration-options/)
 
 Remote-administration ports behind Spectrum are still open to everyone: Spectrum proxies the connection but doesn't authenticate it.
 
@@ -188,7 +193,7 @@ Put the service behind Access (Cloudflare Tunnel with an Access application, or 
 
 #### TRF-001: Managed rules are catching attacks but only logging them
 
-**Severity:** High · **Attack path** · **Reads:** WAF rulesets, Security analytics · [Cloudflare docs](https://developers.cloudflare.com/waf/managed-rules/deploy-zone-dashboard/)
+**Severity:** High · **Reads:** WAF rulesets, Security analytics · [Cloudflare docs](https://developers.cloudflare.com/waf/managed-rules/deploy-zone-dashboard/)
 
 The WAF recognises these requests as attacks and lets every one through, because the managed rules are overridden to log only.
 
@@ -221,7 +226,7 @@ Login requests carried passwords known from public breaches and reached the appl
 
 #### TRF-004: A sensitive file or debug page is being served
 
-**Severity:** High · **Attack path** · **Reads:** Security analytics · [Cloudflare docs](https://developers.cloudflare.com/waf/custom-rules/use-cases/)
+**Severity:** High · **Reads:** Security analytics · [Cloudflare docs](https://developers.cloudflare.com/waf/custom-rules/use-cases/)
 
 Paths like /.env, /.git/, /actuator/env or /server-status answered 200 with real content: these usually leak credentials, source code or internal state.
 
@@ -567,7 +572,7 @@ In the device profile (Settings → WARP Client → Device settings), turn on Lo
 
 #### ZT-019: Tunnel routes a very broad private network
 
-**Severity:** Medium · **Attack path** · **Reads:** Private network routes · [Cloudflare docs](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/private-net/cloudflared/)
+**Severity:** Medium · **Reads:** Private network routes · [Cloudflare docs](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/private-net/cloudflared/)
 
 A route this wide puts a whole network range in reach of every enrolled device; only Gateway network policies stand in the way.
 
@@ -882,7 +887,7 @@ Under Security → DDoS → HTTP DDoS attack protection, remove the override, or
 
 #### WAF-020: IP Access rule allowlists a whole country, network or large IP range
 
-**Severity:** High · **Attack path** · **Reads:** IP access and lockdown rules, Account IP access rules · [Cloudflare docs](https://developers.cloudflare.com/waf/tools/ip-access-rules/)
+**Severity:** High · **Reads:** IP access and lockdown rules, Account IP access rules · [Cloudflare docs](https://developers.cloudflare.com/waf/tools/ip-access-rules/)
 
 Allowlisted requests skip the WAF, rate limiting and bot protection entirely, so anyone in that range is never inspected.
 
@@ -924,7 +929,7 @@ A script flagged as malicious runs in your visitors' browsers: card skimmers and
 
 #### WAF-012: Managed rules weakened by overrides
 
-**Severity:** High · **Attack path** · **Reads:** WAF rulesets · [Cloudflare docs](https://developers.cloudflare.com/waf/managed-rules/deploy-zone-dashboard/)
+**Severity:** High · **Reads:** WAF rulesets · [Cloudflare docs](https://developers.cloudflare.com/waf/managed-rules/deploy-zone-dashboard/)
 
 The managed ruleset is deployed, but overrides switch rules or whole categories to log-only or off, so matching attacks pass through.
 
@@ -934,7 +939,7 @@ Review the overrides under Security → WAF → Managed rules. Keep exceptions a
 
 #### WAF-013: Security skipped based on a field anyone can set
 
-**Severity:** High · **Attack path** · **Reads:** WAF rulesets · [Cloudflare docs](https://developers.cloudflare.com/waf/custom-rules/skip/)
+**Severity:** High · **Reads:** WAF rulesets · [Cloudflare docs](https://developers.cloudflare.com/waf/custom-rules/skip/)
 
 Headers, cookies, the User-Agent and the query string are chosen by the client. Anyone who learns the value skips your security rules.
 
@@ -1076,7 +1081,7 @@ Prefer explicit records; if the wildcard is needed, proxy it or restrict what th
 
 #### DNS-009: DNS-only load balancer publishes its origin addresses
 
-**Severity:** High · **Attack path** · **Reads:** Load balancers, Load balancer pools · [Cloudflare docs](https://developers.cloudflare.com/load-balancing/understand-basics/proxy-modes/)
+**Severity:** High · **Reads:** Load balancers, Load balancer pools · [Cloudflare docs](https://developers.cloudflare.com/load-balancing/understand-basics/proxy-modes/)
 
 A load balancer that isn't proxied answers DNS queries with the origins' real IP addresses, so anyone can bypass Cloudflare and attack them directly.
 
@@ -1086,7 +1091,7 @@ Turn on Proxied for the load balancer under Traffic → Load Balancing, unless i
 
 #### XP-001: DNS record points at Vercel, but no Vercel project in the entity serves it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** DNS records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
+**Severity:** High · **Spans providers** · **Reads:** DNS records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
 
 The record sends visitors to Vercel, yet none of the entity's Vercel projects has this hostname. Whoever adds it to their own Vercel project first serves your traffic under your domain.
 
@@ -1098,7 +1103,7 @@ The record sends visitors to Vercel, yet none of the entity's Vercel projects ha
 
 #### XP-004: DNS record points at an AWS resource that no AWS account in the entity has
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** DNS records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
+**Severity:** High · **Spans providers** · **Reads:** DNS records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
 
 The record names a CloudFront distribution, load balancer or S3 bucket that none of the entity's AWS accounts has. A missing bucket or CloudFront alias can be claimed by anyone, who then serves content under your hostname. A missing load balancer can't be claimed (its name is random), so that record is dead, or points into an AWS account Keelson doesn't see.
 
@@ -1110,7 +1115,7 @@ The record names a CloudFront distribution, load balancer or S3 bucket that none
 
 #### XP-007: DNS record points at an AWS address the entity released
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** DNS records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
+**Severity:** High · **Spans providers** · **Reads:** DNS records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
 
 Keelson saw this address in one of the entity's AWS accounts on an earlier scan, and it is gone now: the instance was stopped or deleted, or the Elastic IP was released. AWS hands released addresses to other customers, and whoever gets this one receives your hostname's traffic, through Cloudflare's proxy too, and can obtain a certificate for it.
 
@@ -1147,7 +1152,7 @@ The record names an OSS bucket, load balancer or CDN domain that none of the ent
 
 #### XP-017: DNS record points at an Alibaba Cloud address the entity released
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** DNS records · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/eip/user-guide/release-an-eip)
+**Severity:** High · **Spans providers** · **Reads:** DNS records · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/eip/user-guide/release-an-eip)
 
 Keelson saw this address in one of the entity's Alibaba Cloud accounts on an earlier scan, and it is gone now: the instance was released or the EIP was given back. Alibaba Cloud hands released addresses to other customers, and whoever gets this one receives your hostname's traffic, through Cloudflare's proxy too, and can obtain a certificate for it.
 
@@ -1171,7 +1176,7 @@ The record names a Cloud Storage bucket that none of the entity's Google Cloud p
 
 #### XP-036: DNS record points at a Google Cloud address the entity released
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** DNS records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
+**Severity:** High · **Spans providers** · **Reads:** DNS records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
 
 Keelson saw this address in one of the entity's Google Cloud projects on an earlier scan, and it is gone now: the instance was deleted or the address released. Google hands released addresses to other customers, and whoever gets this one receives your hostname's traffic, through Cloudflare's proxy too, and can obtain a certificate for it.
 
@@ -1183,7 +1188,7 @@ Keelson saw this address in one of the entity's Google Cloud projects on an earl
 
 #### XP-009: DNS record points at GitHub Pages, but no Pages site in the entity uses it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** DNS records · [GitHub docs](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages)
+**Severity:** High · **Spans providers** · **Reads:** DNS records · [GitHub docs](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages)
 
 The record sends visitors to GitHub Pages, yet none of the entity's GitHub organizations has a Pages site with this hostname. Anyone can create a Pages site in their own account with this hostname as its custom domain and serve content under it, unless the domain is verified for your organization.
 
@@ -1196,7 +1201,7 @@ The record sends visitors to GitHub Pages, yet none of the entity's GitHub organ
 
 #### XP-028: DNS record points at GitLab Pages, but no Pages site in the entity uses it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** DNS records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
+**Severity:** High · **Spans providers** · **Reads:** DNS records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
 
 The record sends visitors to GitLab Pages, yet none of the entity's GitLab groups has a Pages site with this hostname. GitLab asks for a verification record before it serves a custom domain, so a stranger needs that record too; but a record left from a site that was deleted, with its verification record still in DNS, lets whoever recreates the site's address serve content under your name.
 
@@ -1429,7 +1434,7 @@ Open Logs → Access, filter by the application, and see who is failing: block a
 
 #### CHG-001: Security rule disabled or deleted recently
 
-**Severity:** High · **Attack path** · **Reads:** Audit logs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/)
+**Severity:** High · **Reads:** Audit logs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/)
 
 Turning off a block, challenge or rate limiting rule removes protection immediately, and is easy to forget to undo.
 
@@ -1439,7 +1444,7 @@ Confirm the change was intended. Re-enable the rule, or record why it was remove
 
 #### CHG-002: Access policy widened recently
 
-**Severity:** Medium · **Attack path** · **Reads:** Audit logs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/)
+**Severity:** Medium · **Reads:** Audit logs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/)
 
 Adding Everyone, a Bypass rule or outside email addresses lets more people into an internal application.
 
@@ -1449,7 +1454,7 @@ Confirm the change with the application owner, and prefer identity-provider grou
 
 #### CHG-003: Zone security setting lowered recently
 
-**Severity:** High · **Attack path** · **Reads:** Audit logs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/)
+**Severity:** High · **Reads:** Audit logs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/account/account-security/review-audit-logs/)
 
 A weaker SSL mode, security level or TLS minimum applies to all traffic the moment it's saved.
 
@@ -1581,7 +1586,7 @@ Switch Settings → Security → Secure Backend Access with OIDC Federation to T
 
 #### VDP-001: Preview deployments are open to anyone
 
-**Severity:** High · **Attack path** · **Reads:** Projects · [Vercel docs](https://vercel.com/docs/deployment-protection)
+**Severity:** High · **Reads:** Projects · [Vercel docs](https://vercel.com/docs/deployment-protection)
 
 Every branch and pull request gets a public URL. Previews often run unreleased code against staging data, and their URLs are easy to find in Git comments and logs.
 
@@ -1602,7 +1607,7 @@ In Settings → Deployment Protection, choose Standard Protection, which covers 
 
 #### VDP-003: Pull requests from forks deploy without approval
 
-**Severity:** High · **Attack path** · **Reads:** Projects · [Vercel docs](https://vercel.com/docs/git/vercel-for-github#git-fork-protection)
+**Severity:** High · **Reads:** Projects · [Vercel docs](https://vercel.com/docs/git/vercel-for-github#git-fork-protection)
 
 Anyone can open a pull request from a fork. Without Git Fork Protection it deploys straight away, with the project's environment variables, so code you never reviewed can read your secrets.
 
@@ -1687,7 +1692,7 @@ Rotate the secret, delete the variable, and add the new value again with Sensiti
 
 #### VEN-003: Secret-looking variable is sent to browsers
 
-**Severity:** High · **Attack path** · **Reads:** Environment variable names and types · [Vercel docs](https://vercel.com/docs/environment-variables/framework-environment-variables)
+**Severity:** High · **Reads:** Environment variable names and types · [Vercel docs](https://vercel.com/docs/environment-variables/framework-environment-variables)
 
 Frameworks copy variables with prefixes like NEXT_PUBLIC_ or VITE_ into the JavaScript every visitor downloads. A key or token there is public.
 
@@ -1727,7 +1732,7 @@ Give Development its own non-production credential, and keep the production valu
 
 #### VEN-008: Credential written into a build or install command
 
-**Severity:** High · **Attack path** · **Reads:** Projects · [Vercel docs](https://vercel.com/docs/builds/configure-a-build#build-command)
+**Severity:** High · **Reads:** Projects · [Vercel docs](https://vercel.com/docs/builds/configure-a-build#build-command)
 
 Project commands are shown in the dashboard and returned by the API to anyone with access to the project, and they appear in build logs. A token written into one is effectively public to the team.
 
@@ -1813,7 +1818,7 @@ Check the rule's matches in the Firewall tab, then switch it to Deny or Challeng
 
 #### VFW-006: A wide IP range skips the firewall
 
-**Severity:** High · **Attack path** · **Reads:** Firewall configuration · [Vercel docs](https://vercel.com/docs/vercel-firewall/vercel-waf/ip-blocking)
+**Severity:** High · **Reads:** Firewall configuration · [Vercel docs](https://vercel.com/docs/vercel-firewall/vercel-waf/ip-blocking)
 
 A bypass rule for a large network turns the firewall off for everyone in it, including attackers who share that network or cloud provider.
 
@@ -1833,7 +1838,7 @@ Add a custom rule with the Rate Limit action for login, sign-up and API paths in
 
 #### XP-003: Cloudflare's protection can be skipped through the *.vercel.app URL
 
-**Severity:** Medium · **Attack path** · **Spans providers** · **Reads:** Projects, Project domains · [Vercel docs](https://vercel.com/docs/deployment-protection#understanding-deployment-protection-by-environment)
+**Severity:** Medium · **Spans providers** · **Reads:** Projects, Project domains · [Vercel docs](https://vercel.com/docs/deployment-protection#understanding-deployment-protection-by-environment)
 
 The custom domain is proxied through Cloudflare, so Cloudflare's WAF, rate limits and bot rules guard it. The same site also answers on public *.vercel.app deployment URLs, which go straight to Vercel without any of that.
 
@@ -1845,7 +1850,7 @@ In the Vercel project's Settings → Deployment Protection, choose Standard Prot
 
 #### VDM-001: Domain registered through Vercel is about to lapse
 
-**Severity:** High · **Attack path** · **Reads:** Domains · [Vercel docs](https://vercel.com/docs/domains/renew-a-domain)
+**Severity:** High · **Reads:** Domains · [Vercel docs](https://vercel.com/docs/domains/renew-a-domain)
 
 Auto-renew is off and the registration ends soon. A lapsed domain stops resolving, and anyone can register it afterwards and receive your traffic and email.
 
@@ -1862,6 +1867,29 @@ Vercel couldn't confirm you own the domain, usually because another team or acco
 **How to fix**
 
 Add the TXT record Vercel shows under the project's Settings → Domains, or remove the domain if it isn't yours.
+
+#### VDM-004: Vercel DNS record points at a name that doesn't exist
+
+**Severity:** High · **Reads:** DNS records of the domains whose DNS Vercel serves (CNAME, ALIAS and NS only), Public DNS lookups of Vercel DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) · [Vercel docs](https://vercel.com/docs/domains/managing-dns-records)
+
+Public DNS answers that the record's target doesn't exist (NXDOMAIN). When the target is a cloud or hosting provider's name (an app, a bucket, a CDN or Front Door endpoint), whoever creates a resource with that name next serves content, phishing pages or cookies under your hostname. Names a provider can't hand to someone else, such as a load balancer's, are rated lower.
+
+**How to fix**
+
+1. If the site was retired, delete the record in the domain's DNS records on Vercel (Domains).
+2. If it should be live, recreate the resource under the same name before someone else does, or point the record at the current one.
+3. If the target belongs to an account Keelson doesn't scan, check it there.
+
+#### VDM-005: Vercel DNS delegates a subdomain to nameservers that don't serve it
+
+**Severity:** High · **Reads:** DNS records of the domains whose DNS Vercel serves (CNAME, ALIAS and NS only), Public DNS lookups of Vercel DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) · [Vercel docs](https://vercel.com/docs/domains/managing-dns-records)
+
+The subdomain's NS records name nameservers that don't answer for it, or don't exist. At DNS services where anyone can create a zone for any name (Route 53, Cloud DNS, Azure DNS and others), someone can create the subdomain's zone until it lands on those nameservers, and then answer for the subdomain and everything under it. It is rated highest when no connected account of the entity has that zone.
+
+**How to fix**
+
+1. If the subdomain is no longer used, delete its NS records in the domain's DNS records on Vercel (Domains).
+2. If it is, point them at the nameservers of the zone that serves it now (shown on the zone at its DNS service), or recreate the zone there.
 
 ### Vercel: Platform
 
@@ -1919,7 +1947,7 @@ Add a log drain to your log platform or an S3 bucket under Team Settings → Dra
 
 #### VMN-002: Drain writes logs to S3 as public objects
 
-**Severity:** Critical · **Attack path** · **Reads:** Drains · [Vercel docs](https://vercel.com/docs/drains)
+**Severity:** Critical · **Reads:** Drains · [Vercel docs](https://vercel.com/docs/drains)
 
 The drain sets a public ACL on every object it writes, so anyone with an object's URL can read request logs, which hold IP addresses, paths and sometimes tokens.
 
@@ -1985,7 +2013,7 @@ In the S3 console → Block Public Access settings for this account, turn on all
 
 #### AS3-002: S3 bucket is public
 
-**Severity:** Critical · **Attack path** · **Reads:** S3 Block Public Access for the account, S3 buckets, S3 bucket access settings · [AWS docs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)
+**Severity:** Critical · **Reads:** S3 Block Public Access for the account, S3 buckets, S3 bucket access settings · [AWS docs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-control-block-public-access.html)
 
 Anyone on the internet can read the bucket, and with some policies list or write to it. Public buckets are the most common source of leaked data on AWS.
 
@@ -2007,7 +2035,7 @@ Open the bucket in S3 → Permissions → Block public access and turn on all fo
 
 #### ANW-001: Security group opens SSH or RDP to the internet
 
-**Severity:** High · **Attack path** · **Reads:** Security groups, Network interfaces and Elastic IPs · [AWS docs](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html)
+**Severity:** High · **Way in on attack paths** · **Reads:** Security groups, Network interfaces and Elastic IPs · [AWS docs](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html)
 
 Remote administration ports are scanned and brute-forced around the clock. An exposed SSH or RDP port turns one weak password or unpatched service into a foothold.
 
@@ -2019,7 +2047,7 @@ Remote administration ports are scanned and brute-forced around the clock. An ex
 
 #### ANW-002: Security group opens a database port to the internet
 
-**Severity:** High · **Reads:** Security groups, Network interfaces and Elastic IPs · [AWS docs](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html)
+**Severity:** High · **Way in on attack paths** · **Reads:** Security groups, Network interfaces and Elastic IPs · [AWS docs](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html)
 
 A database reachable from the internet is protected by its password alone, and exposed to every bug in its network protocol.
 
@@ -2029,7 +2057,7 @@ Edit the group's inbound rules so the database port is allowed only from the sec
 
 #### ANW-003: Security group allows all traffic from the internet
 
-**Severity:** Critical · **Attack path** · **Reads:** Security groups, Network interfaces and Elastic IPs · [AWS docs](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Security groups, Network interfaces and Elastic IPs · [AWS docs](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html)
 
 Every port of everything that uses this group is reachable by anyone: admin interfaces, databases, debug ports and services nobody remembers are listening.
 
@@ -2039,7 +2067,7 @@ Edit the group's inbound rules: delete the rule that allows all traffic from 0.0
 
 #### AEC-003: EBS snapshot is public
 
-**Severity:** Critical · **Attack path** · **Reads:** EBS encryption, public snapshots and public images · [AWS docs](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-modifying-snapshot-permissions.html)
+**Severity:** Critical · **Reads:** EBS encryption, public snapshots and public images · [AWS docs](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-modifying-snapshot-permissions.html)
 
 Any AWS account can copy the snapshot and mount it: the whole disk, with whatever databases, keys and configuration were on it.
 
@@ -2079,7 +2107,7 @@ In EC2 → Settings → Data protection and security, turn on Block public acces
 
 #### AEC-013: Lambda function's policy lets anyone invoke it
 
-**Severity:** Critical · **Attack path** · **Reads:** Lambda functions and function URLs, Lambda function policies · [AWS docs](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html)
+**Severity:** Critical · **Reads:** Lambda functions and function URLs, Lambda function policies · [AWS docs](https://docs.aws.amazon.com/lambda/latest/dg/access-control-resource-based.html)
 
 Its resource policy allows any AWS account, or anyone, to call it without a condition. They can run it with whatever input they choose, as its role, and on your bill.
 
@@ -2099,7 +2127,7 @@ Notebook instances can't change this in place: create a new one in a VPC subnet 
 
 #### ACN-001: EKS API endpoint is open to the whole internet
 
-**Severity:** High · **Attack path** · **Reads:** EKS clusters · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html)
+**Severity:** High · **Reads:** EKS clusters · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html)
 
 Anyone can reach the cluster's Kubernetes API. One leaked kubeconfig, token or API vulnerability is then enough to control the workloads, without being on your network.
 
@@ -2109,7 +2137,7 @@ In EKS → the cluster → Networking → Manage endpoint access, turn on privat
 
 #### ACN-006: ECR repository is public
 
-**Severity:** Critical · **Attack path** · **Reads:** ECR repositories, their policies and image scanning · [AWS docs](https://docs.aws.amazon.com/AmazonECR/latest/userguide/repository-policies.html)
+**Severity:** Critical · **Reads:** ECR repositories, their policies and image scanning · [AWS docs](https://docs.aws.amazon.com/AmazonECR/latest/userguide/repository-policies.html)
 
 Its repository policy lets anyone pull images, and with them any code, configuration or secrets built into them. If it also allows pushing, anyone can replace the images your services run.
 
@@ -2119,7 +2147,7 @@ In ECR → the repository → Permissions, remove the statement for "*" or name 
 
 #### AEK-010: EKS Service puts a database or admin port on an internet-facing load balancer
 
-**Severity:** High · **Attack path** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/network-load-balancing.html)
+**Severity:** High · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/network-load-balancing.html)
 
 A LoadBalancer Service with no source ranges opens a database, SSH or RDP port to every address on the internet, through a load balancer Kubernetes made for it.
 
@@ -2127,9 +2155,33 @@ A LoadBalancer Service with no source ranges opens a database, SSH or RDP port t
 
 Make the load balancer internal (service.beta.kubernetes.io/aws-load-balancer-scheme: internal), or set spec.loadBalancerSourceRanges to the addresses that need it. Reach databases from inside the VPC instead.
 
+#### AEC-016: Instance has a vulnerability attackers are exploiting
+
+**Severity:** Critical · **Way in on attack paths** · **Reads:** EC2 instances, CISA's catalog of known exploited vulnerabilities · [AWS docs](https://docs.aws.amazon.com/inspector/latest/user/scanning-ec2.html)
+
+A package installed on the instance has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog). Attackers already have working exploits for it, and a server the internet reaches is where they try them first.
+
+**How to fix**
+
+1. Update the packages named here with the operating system's package manager (apt, dnf or yum), or patch the fleet with Systems Manager Patch Manager or your own tooling, and restart what uses them.
+2. Where the fix needs a newer image, replace the server from an updated one.
+3. Where there is no fix yet, limit who can reach the server until there is.
+
+#### AEC-017: Instance has critical or high vulnerabilities with a fix
+
+**Severity:** High · **Way in on attack paths** · **Reads:** EC2 instances · [AWS docs](https://docs.aws.amazon.com/inspector/latest/user/scanning-ec2.html)
+
+Packages installed on the instance have known critical or high vulnerabilities, and the operating system's vendor has published fixed versions. Until they are installed, each is a known way in.
+
+**How to fix**
+
+1. Update the packages named here with the operating system's package manager (apt, dnf or yum), or patch the fleet with Systems Manager Patch Manager or your own tooling, and restart what uses them.
+2. Where the fix needs a newer image, replace the server from an updated one.
+3. Where there is no fix yet, limit who can reach the server until there is.
+
 #### ADB-001: Database is publicly accessible
 
-**Severity:** High · **Attack path** · **Reads:** RDS databases, Security groups · [AWS docs](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html#USER_VPC.Hiding)
+**Severity:** High · **Reads:** RDS databases, Security groups · [AWS docs](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_VPC.WorkingWithRDSInstanceinaVPC.html#USER_VPC.Hiding)
 
 The database has a public address. Only its security group and its password keep the internet out, and one loosened rule exposes it.
 
@@ -2140,7 +2192,7 @@ The database has a public address. Only its security group and its password keep
 
 #### ADB-004: Database snapshot is public
 
-**Severity:** Critical · **Attack path** · **Reads:** RDS manual snapshots and who may restore them · [AWS docs](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ShareSnapshot.html)
+**Severity:** Critical · **Reads:** RDS manual snapshots and who may restore them · [AWS docs](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ShareSnapshot.html)
 
 Any AWS account can restore the snapshot and read the whole database as it was, with no password and nothing in your logs.
 
@@ -2150,7 +2202,7 @@ In RDS → Snapshots → Manual → the snapshot → Actions → Share snapshot,
 
 #### ADB-006: OpenSearch domain is open to anyone
 
-**Severity:** Critical · **Attack path** · **Reads:** OpenSearch domains · [AWS docs](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/ac.html)
+**Severity:** Critical · **Reads:** OpenSearch domains · [AWS docs](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/ac.html)
 
 The domain has a public endpoint and an access policy that lets anyone in, so anyone who finds it can search, change and delete its indexes.
 
@@ -2162,7 +2214,7 @@ The domain has a public endpoint and an access policy that lets anyone in, so an
 
 #### ADB-011: Redshift cluster is publicly accessible
 
-**Severity:** High · **Attack path** · **Reads:** Redshift clusters · [AWS docs](https://docs.aws.amazon.com/redshift/latest/mgmt/managing-clusters-vpc.html)
+**Severity:** High · **Reads:** Redshift clusters · [AWS docs](https://docs.aws.amazon.com/redshift/latest/mgmt/managing-clusters-vpc.html)
 
 The data warehouse has a public address. Only its security group and passwords stand between the internet and your data.
 
@@ -2212,7 +2264,7 @@ In SQS → the queue → Access policy, remove the statement for "*" or add a co
 
 #### AMQ-004: Amazon MQ broker is publicly accessible
 
-**Severity:** High · **Attack path** · **Reads:** Amazon MQ brokers · [AWS docs](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/amazon-mq-security.html)
+**Severity:** High · **Reads:** Amazon MQ brokers · [AWS docs](https://docs.aws.amazon.com/amazon-mq/latest/developer-guide/amazon-mq-security.html)
 
 The broker and its web console have public addresses, so only its users' passwords keep the internet from your messages.
 
@@ -2252,13 +2304,23 @@ In EC2 → Load Balancers → the load balancer → Attributes → Edit, set Des
 
 #### AED-010: CloudFront serves from an S3 bucket that doesn't exist
 
-**Severity:** High · **Attack path** · **Reads:** CloudFront distributions · [AWS docs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistS3AndCustomOrigins.html)
+**Severity:** High · **Reads:** CloudFront distributions · [AWS docs](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistS3AndCustomOrigins.html)
 
 The distribution's origin is a bucket nobody owns. Anyone can create a bucket with that name in their own account and serve their content on your distribution's hostnames.
 
 **How to fix**
 
 Create the bucket in this account now so the name is yours, then point the origin at the bucket that should serve the content, or remove the origin and its behaviours.
+
+#### AAG-001: API has routes anyone on the internet can call without signing in
+
+**Severity:** Medium · **Way in on attack paths** · **Reads:** API Gateway APIs, with their resource policies, routes, integrations and stages, API Gateway custom domain names and their API mappings · [AWS docs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-control-access-to-api.html)
+
+These routes need no authorizer, IAM signature, JWT or API key, and no resource policy limits who calls them, so anyone who finds the API's address can send requests to what is behind it. Some APIs are meant to be open (webhooks, public data); a route that changes something, or passes every path on to an application, is the one to check first.
+
+**How to fix**
+
+In API Gateway → the API → the route or method → Authorization, attach an authorizer (Lambda, Cognito or JWT) or require IAM. For a webhook, check the sender's signature in the function and limit callers with a resource policy (aws:SourceIp) if the sender publishes its addresses. Mark this finding accepted for an API that is meant to be public.
 
 ### AWS: Identity & access
 
@@ -2339,7 +2401,7 @@ In IAM → Account settings → Password policy, require at least 14 characters 
 
 #### AID-008: Administrator has a long-lived access key
 
-**Severity:** High · **Attack path** · **Reads:** IAM users, their access keys and MFA devices, IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#bp-users-federation-idp)
+**Severity:** High · **Reads:** IAM users, their access keys and MFA devices, IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/best-practices.html#bp-users-federation-idp)
 
 The key gives full control of the account to whoever holds it, without MFA and without an expiry. Keys leak from laptops, CI logs and repositories far more often than passwords do.
 
@@ -2351,7 +2413,7 @@ The key gives full control of the account to whoever holds it, without MFA and w
 
 #### AID-009: IAM role can be assumed by any AWS account
 
-**Severity:** Critical · **Attack path** · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html)
+**Severity:** Critical · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements_principal.html)
 
 The role's trust policy names every AWS principal, with no condition. Anyone with an AWS account can assume the role and use its permissions.
 
@@ -2384,7 +2446,7 @@ Another company's AWS account can assume this role with nothing but its own perm
 
 #### AID-013: IAM identity can give itself more access
 
-**Severity:** High · **Attack path** · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_manage-edit.html)
+**Severity:** High · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/access_policies_manage-edit.html)
 
 Its policies aren't administrator access, but they let it get there: change or attach a policy, create keys or passwords for other users, or hand a stronger role to an instance or function it starts. Whoever holds its credentials can take over the account.
 
@@ -2428,7 +2490,7 @@ Another AWS account can read or write the bucket with its own credentials. If it
 
 #### AEC-007: Internet-facing instance runs with administrator access
 
-**Severity:** High · **Attack path** · **Reads:** EC2 instances, Security groups, IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2.html)
+**Severity:** High · **Reads:** EC2 instances, Security groups, IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2.html)
 
 The instance has a public address and open ports, and the role attached to it can do anything in the account. One vulnerability in whatever listens there (a web app, an SSH daemon, an exposed admin tool) hands the attacker the role's credentials, and with them the account.
 
@@ -2440,7 +2502,7 @@ The instance has a public address and open ports, and the role attached to it ca
 
 #### AEK-001: EKS cluster lets anonymous or every signed-in user do more than discovery
 
-**Severity:** Critical · **Attack path** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored), Inside EKS clusters: roles and role bindings · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html)
+**Severity:** Critical · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored), Inside EKS clusters: roles and role bindings · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html)
 
 A role binding grants permissions to system:anonymous, system:unauthenticated or system:authenticated. Anyone who reaches the API endpoint, or every identity the cluster knows, gets them without being named.
 
@@ -2460,7 +2522,7 @@ Replace the ClusterRoleBinding with roles limited to what each subject needs, bo
 
 #### AEK-003: An EKS workload's service account can take over the cluster or read every secret
 
-**Severity:** Critical · **Attack path** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored), Inside EKS clusters: roles and role bindings · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html)
+**Severity:** Critical · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored), Inside EKS clusters: roles and role bindings · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/identity-and-access-management.html)
 
 Its pods carry a token for a service account that can create pods, exec into them, impersonate, bind roles or read Secrets across the cluster. Whoever compromises the application gets the cluster, not only the application.
 
@@ -2480,7 +2542,7 @@ Require IMDSv2 with a hop limit of 1 in the node group's launch template (HttpTo
 
 #### AEK-007: An AWS account outside the entity can administer an EKS cluster
 
-**Severity:** Critical · **Attack path** · **Reads:** Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/access-entries.html)
+**Severity:** Critical · **Reads:** Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/access-entries.html)
 
 An access entry with a cluster admin policy, or an aws-auth mapping to system:masters or a group bound to cluster-admin, names an IAM identity in an account none of the entity's accounts are. Whoever controls that account controls the cluster.
 
@@ -2490,7 +2552,7 @@ In EKS → the cluster → Access, delete the access entry (or remove the mappin
 
 #### AEK-009: An EKS workload can act as an IAM role with administrator access
 
-**Severity:** Critical · **Attack path** · **Reads:** Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity, IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html)
+**Severity:** Critical · **Reads:** Who EKS clusters let in: access entries, their access policies, and EKS Pod Identity, IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html)
 
 A service account is given, through EKS Pod Identity or IRSA, an IAM role with administrator access or a way to grant itself more. Whoever compromises a pod that runs as it controls the AWS account.
 
@@ -2498,9 +2560,39 @@ A service account is given, through EKS Pod Identity or IRSA, an IAM role with a
 
 Give the service account a role with only the actions and resources the application uses, and keep administrator roles out of the cluster.
 
+#### AAG-003: API's resource policy lets anyone invoke it
+
+**Severity:** High · **Reads:** API Gateway APIs, with their resource policies, routes, integrations and stages · [AWS docs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-resource-policies-examples.html)
+
+The resource policy allows execute-api:Invoke to every principal with nothing narrowing it. On a private API that means any VPC endpoint in any AWS account can reach it; on an API whose routes are signed with IAM, anyone with credentials in any AWS account can call them.
+
+**How to fix**
+
+In API Gateway → the API → Resource policy, limit the Allow with a condition: aws:SourceVpce for the VPC endpoints that should reach a private API, aws:PrincipalOrgID or named accounts for signed routes, or aws:SourceIp for addresses. Then redeploy the API, which a policy change needs.
+
+#### AID-017: IAM Access Analyzer reports access from outside
+
+**Severity:** Medium · **Reads:** IAM Access Analyzer's analyzers and their active findings · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings.html)
+
+IAM Access Analyzer proves from a resource's policies who outside its zone of trust (the account, or the organization) can use it. Each finding is a path in that someone outside may take, whatever the resource is for.
+
+**How to fix**
+
+Open the finding in IAM Access Analyzer. If the access is intended, archive it there (an archive rule keeps it from coming back) or mark it here as accepted; if not, remove the statement or the grant that allows it.
+
+#### AID-018: IAM Access Analyzer reports an unused IAM role
+
+**Severity:** Low · **Reads:** IAM Access Analyzer's analyzers and their active findings · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/access-analyzer-findings-view.html)
+
+A role nobody uses still holds its permissions, and whoever can assume it keeps them. Unused roles are where old trust relationships and broad policies are forgotten.
+
+**How to fix**
+
+Check who still needs the role. If nobody does, delete it; otherwise remove the permissions it doesn't use.
+
 #### AID-012: GitHub Actions in any repository can assume this IAM role
 
-**Severity:** Critical · **Attack path** · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html#idp_oidc_Create_GitHub)
+**Severity:** Critical · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html#idp_oidc_Create_GitHub)
 
 The role trusts GitHub's OIDC provider without limiting the token's subject to your repositories. A workflow in anyone's repository, on any GitHub account, can get a token GitHub signs and assume the role.
 
@@ -2522,7 +2614,7 @@ GitHub Actions in a GitHub organization that isn't one of the entity's can assum
 
 #### XP-011: Anyone who can push to the repository can assume this IAM role
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** IAM roles, groups and policies · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#example-subject-claims)
+**Severity:** High · **Spans providers** · **Reads:** IAM roles, groups and policies · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#example-subject-claims)
 
 The role trusts GitHub Actions from a repository in the entity, either from any branch or pull request, or from a default branch that takes changes without review. Anyone with write access, or a stolen token or deploy key that has it, can push a workflow and act as the role in AWS.
 
@@ -2531,9 +2623,21 @@ The role trusts GitHub Actions from a repository in the entity, either from any 
 1. Limit the trust policy's subject to the protected default branch (repo:org/repo:ref:refs/heads/main) or, better, to a GitHub environment with required reviewers (repo:org/repo:environment:production).
 2. Require a reviewed pull request on that branch in GitHub.
 
+#### XP-052: A workflow anyone can start can assume this IAM role
+
+**Severity:** Critical · **Spans providers** · **Reads:** IAM roles, groups and policies · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect)
+
+A job in one of the entity's GitHub workflows starts on an event someone without write access can cause (a pull request to pull_request_target, a comment, an issue), runs their code or puts their text in a script, and may ask GitHub for an OIDC token. This role's trust policy accepts that token, so whoever opens the pull request or writes the comment can act as the role in AWS without anyone reviewing the change.
+
+**How to fix**
+
+1. Fix the workflow, as its own finding (GAC-006 or GAC-007) says, so the job never runs an outsider's code or text.
+2. Give id-token: write only to jobs that run on the default branch after review, or in a GitHub environment with required reviewers.
+3. Limit the role's trust policy to that environment (repo:org/repo:environment:production).
+
 #### AID-016: GitLab CI in any project can assume this IAM role
 
-**Severity:** Critical · **Attack path** · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html)
+**Severity:** Critical · **Reads:** IAM roles, groups and policies · [AWS docs](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_create_for-idp_oidc.html)
 
 The role trusts GitLab's OIDC provider without limiting the token's subject to your projects. A pipeline in anyone's project on that GitLab can get a token GitLab signs and assume the role. On gitlab.com, that is anyone with an account.
 
@@ -2555,7 +2659,7 @@ GitLab CI in a group that isn't one of the entity's can assume this role. That g
 
 #### XP-030: Anyone who can push to the GitLab project can assume this IAM role
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** IAM roles, groups and policies · [GitLab docs](https://docs.gitlab.com/ci/cloud_services/aws/)
+**Severity:** High · **Spans providers** · **Reads:** IAM roles, groups and policies · [GitLab docs](https://docs.gitlab.com/ci/cloud_services/aws/)
 
 The role trusts GitLab CI from a project in the entity, either from any branch, or from a default branch developers can push to without a merge request. Anyone with that access, or a stolen token or deploy key that has it, can push a pipeline that assumes the role.
 
@@ -2569,7 +2673,7 @@ The role trusts GitLab CI from a project in the entity, either from any branch, 
 
 #### AEC-008: Credential in an instance's start-up script
 
-**Severity:** High · **Reads:** Instance start-up scripts (scanned for credentials, never stored), EC2 instances · [AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html)
+**Severity:** High · **Way in on attack paths** · **Reads:** Instance start-up scripts (scanned for credentials, never stored), EC2 instances · [AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html)
 
 User data isn't a secret store: anyone who can describe the instance can read it, every process on the instance can fetch it from the metadata service, and it is copied into launch templates and images. A credential written there is readable far beyond the people who should have it.
 
@@ -2581,7 +2685,7 @@ User data isn't a secret store: anyone who can describe the instance can read it
 
 #### AEC-010: Credential in a launch template's start-up script
 
-**Severity:** High · **Reads:** EC2 launch templates (start-up scripts scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html)
+**Severity:** High · **Way in on attack paths** · **Reads:** EC2 launch templates (start-up scripts scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/user-data.html)
 
 Anyone who can describe launch templates or reach an instance's metadata can read the start-up script, and the credential written into it. It also lands on every instance started from the template.
 
@@ -2593,7 +2697,7 @@ Anyone who can describe launch templates or reach an instance's metadata can rea
 
 #### AEC-014: Credential in a Lambda function's environment variables
 
-**Severity:** High · **Reads:** Lambda functions and function URLs · [AWS docs](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html#configuration-envvars-encryption)
+**Severity:** High · **Way in on attack paths** · **Reads:** Lambda functions and function URLs · [AWS docs](https://docs.aws.amazon.com/lambda/latest/dg/configuration-envvars.html#configuration-envvars-encryption)
 
 Anyone who can read the function's configuration, including read-only roles and tools like this one, sees the value in clear text. It's also copied into every version of the function.
 
@@ -2605,7 +2709,7 @@ Anyone who can read the function's configuration, including read-only roles and 
 
 #### ACN-005: Credential in an ECS task definition's environment variables
 
-**Severity:** High · **Reads:** ECS services and their task definitions (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html)
+**Severity:** High · **Way in on attack paths** · **Reads:** ECS services and their task definitions (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html)
 
 Task definitions are readable by anyone who can describe them, in every revision ever registered, so the credential is in clear text for every read-only role and tool.
 
@@ -2617,7 +2721,7 @@ Task definitions are readable by anyone who can describe them, in every revision
 
 #### AEK-005: Credential in an EKS workload's environment variables
 
-**Severity:** High · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/data-encryption-and-secrets-management.html)
+**Severity:** High · **Way in on attack paths** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/data-encryption-and-secrets-management.html)
 
 The value is written in the workload's spec, so anyone who can read Deployments or Pods, every backup of the cluster and the repository it was applied from hold the credential in clear text.
 
@@ -2629,7 +2733,7 @@ The value is written in the workload's spec, so anyone who can read Deployments 
 
 #### AIM-004: Credential stored inside an image
 
-**Severity:** High · **Reads:** ECR repositories, their policies and image scanning, ECR images: tags, digests, and when each was pushed and last pulled, Pulling ECR images, for Trivy to scan, Connecting to container registries from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [AWS docs](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/specifying-sensitive-data.html)
+**Severity:** High · **Way in on attack paths** · **Reads:** ECR repositories, their policies and image scanning, ECR images: tags, digests, and when each was pushed and last pulled, Pulling ECR images, for Trivy to scan, Connecting to container registries from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [AWS docs](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/specifying-sensitive-data.html)
 
 Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
 
@@ -2641,7 +2745,7 @@ Anyone who can pull the image can read the credential, from every copy of the im
 
 #### ASC-001: Secret's resource policy lets anyone read it
 
-**Severity:** Critical · **Attack path** · **Reads:** Secrets Manager secrets (names and dates, never values) and their resource policies · [AWS docs](https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_resource-policies.html)
+**Severity:** Critical · **Reads:** Secrets Manager secrets (names and dates, never values) and their resource policies · [AWS docs](https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_resource-policies.html)
 
 Its resource policy allows "*" without a condition, so any AWS account can read the secret's value.
 
@@ -2672,7 +2776,7 @@ Find out what it was for. Revoke the credential at its source, then delete the s
 
 #### ASC-004: KMS key policy lets anyone use the key
 
-**Severity:** High · **Attack path** · **Reads:** KMS keys, their rotation and key policies · [AWS docs](https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html)
+**Severity:** High · **Reads:** KMS keys, their rotation and key policies · [AWS docs](https://docs.aws.amazon.com/kms/latest/developerguide/key-policies.html)
 
 The key policy allows "*" without a condition, so other AWS accounts can decrypt data encrypted with it, or use it to encrypt yours.
 
@@ -2701,6 +2805,100 @@ A plain-text environment variable or a source URL with a password in it is reada
 1. Rotate the credential.
 2. Store it in Secrets Manager or Parameter Store and reference it with the SECRETS_MANAGER or PARAMETER_STORE variable type.
 3. Connect the source with a CodeConnections connection instead of a URL with a password.
+
+#### ASC-010: Credential in a CloudFormation stack
+
+**Severity:** High · **Reads:** CloudFormation stacks: parameters, outputs and templates (scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/security-best-practices.html#creds)
+
+A stack's parameters (unless NoEcho), outputs and template are readable by anyone who can view the stack, including read-only roles, and they stay in every change set and in the template's history.
+
+**How to fix**
+
+1. Rotate the credential: anyone who could read the configuration has seen it.
+2. Store it in Secrets Manager or Parameter Store and reference it with a dynamic reference ({{resolve:secretsmanager:…}}), or make the parameter NoEcho.
+3. Don't put credentials in outputs.
+4. Update the stack.
+
+#### ASC-011: Parameter Store parameter named like a secret isn't encrypted
+
+**Severity:** Medium · **Reads:** Systems Manager Parameter Store: parameters' names and types (never their values) · [AWS docs](https://docs.aws.amazon.com/systems-manager/latest/userguide/sysman-paramstore-securestring.html)
+
+A String parameter is stored and shown in clear text: anyone allowed to read parameters sees its value, without needing a KMS key. Its name says it holds a secret.
+
+**How to fix**
+
+Recreate it as a SecureString (Systems Manager → Parameter Store → the parameter: a parameter's type can't be changed in place), give the readers kms:Decrypt on its key, and rotate the value if it is a credential.
+
+#### ASC-012: Credential in an Elastic Beanstalk environment's properties
+
+**Severity:** High · **Reads:** Elastic Beanstalk environments' environment properties (scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/elasticbeanstalk/latest/dg/AWSHowTo.secrets.env-vars.html)
+
+Environment properties are shown in clear text to anyone who can view the environment's configuration, and are saved in its configuration templates.
+
+**How to fix**
+
+1. Rotate the credential: anyone who could read the configuration has seen it.
+2. Store it in Secrets Manager or Parameter Store and reference it as an environment secret (Configuration → Updates, monitoring, and logging → Environment properties, source Secrets Manager or SSM Parameter Store).
+
+#### ASC-013: Credential in an AWS Batch job definition
+
+**Severity:** High · **Reads:** AWS Batch job definitions' container environment (scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/batch/latest/userguide/specifying-sensitive-data.html)
+
+A job definition's environment variables are readable by anyone who can describe job definitions, and every revision keeps them until it is deregistered.
+
+**How to fix**
+
+1. Rotate the credential: anyone who could read the configuration has seen it.
+2. Move it to Secrets Manager or Parameter Store and pass it under secrets in the container properties.
+3. Register a new revision and deregister the ones that hold it.
+
+#### ASC-014: Credential in a Step Functions state machine's definition
+
+**Severity:** High · **Reads:** Step Functions state machines' definitions (scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/step-functions/latest/dg/connect-secrets-manager.html)
+
+The definition is readable by anyone who can describe the state machine, and each execution's history can repeat it.
+
+**How to fix**
+
+1. Rotate the credential: anyone who could read the configuration has seen it.
+2. Store it in Secrets Manager and read it in a task state at run time (the Secrets Manager SDK integration), or use an EventBridge connection for HTTP tasks.
+3. Update the definition.
+
+#### ASC-015: Credential in a Glue job's arguments
+
+**Severity:** High · **Reads:** Glue jobs' arguments (scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/glue/latest/dg/connection-properties.html)
+
+A job's default arguments are readable by anyone who can view the job, and show in its run history.
+
+**How to fix**
+
+1. Rotate the credential: anyone who could read the configuration has seen it.
+2. Store it in Secrets Manager and read it from the job's script, or use a Glue connection that references the secret.
+3. Remove the argument.
+
+#### ASC-016: Credential in an Amplify app's environment variables
+
+**Severity:** High · **Reads:** Amplify apps' and branches' environment variables (scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/amplify/latest/userguide/environment-secrets.html)
+
+Environment variables are shown in clear text to anyone who can view the app, and build commands can print them into build logs.
+
+**How to fix**
+
+1. Rotate the credential: anyone who could read the configuration has seen it.
+2. Store it as an Amplify secret (kept in Parameter Store as a SecureString) instead of an environment variable.
+3. Remove the variable from the app and its branches.
+
+#### ASC-017: Credential in an App Runner service's configuration
+
+**Severity:** High · **Reads:** App Runner services' environment variables and commands (scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/apprunner/latest/dg/env-variable.html)
+
+Plain environment variables and commands are shown in clear text to anyone who can view the service.
+
+**How to fix**
+
+1. Rotate the credential: anyone who could read the configuration has seen it.
+2. Store it in Secrets Manager or Parameter Store and reference it as an environment variable secret (RuntimeEnvironmentSecrets).
+3. Deploy the service again.
 
 ### AWS: TLS & HTTPS
 
@@ -2814,6 +3012,16 @@ An expired certificate still attached to a load balancer or distribution breaks 
 
 Move whatever uses it to a certificate from ACM, which renews itself, then delete it with aws iam delete-server-certificate.
 
+#### AAG-004: API custom domain accepts TLS 1.0 or 1.1
+
+**Severity:** Medium · **Reads:** API Gateway custom domain names and their API mappings · [AWS docs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-custom-domain-tls-version.html)
+
+TLS 1.0 and 1.1 have known weaknesses and every current browser and client library supports TLS 1.2, so keeping them only lets old or downgraded connections in. PCI DSS doesn't allow them.
+
+**How to fix**
+
+In API Gateway → Custom domain names → the domain → Edit, choose the TLS 1.2 security policy (or a newer one) and save.
+
 ### AWS: WAF & bots
 
 #### AED-003: CloudFront distribution has no web ACL
@@ -2846,9 +3054,43 @@ The web ACL is in place but has no rules, so it only applies its default action 
 
 In WAF & Shield → Web ACLs → the web ACL → Rules → Add rules, add AWS's managed core rule set and known bad inputs rule set, and a rate-based rule.
 
+#### AAG-002: API can be called around the protection in front of it
+
+**Severity:** High · **Reads:** API Gateway APIs, with their resource policies, routes, integrations and stages, API Gateway custom domain names and their API mappings, CloudFront distributions · [AWS docs](https://docs.aws.amazon.com/apigateway/latest/developerguide/rest-api-disable-default-endpoint.html)
+
+The API is meant to be reached through something that protects it: a custom domain that asks for a client certificate (mutual TLS), or a CloudFront distribution with a WAF web ACL. It also answers at its own execute-api endpoint, or at the regional name AWS gives its custom domain, where neither applies, so a caller who uses those addresses skips the certificate or the web ACL.
+
+**How to fix**
+
+1. Turn off the default endpoint: API Gateway → the API → Settings (or API details) → Default endpoint → Disabled, then redeploy.
+2. For a WAF in front, also attach the web ACL to the API's stage (REST APIs), or have the distribution add a secret header that a Lambda authorizer or the resource policy checks.
+3. Mutual TLS works only on the custom domain, so the default endpoint must stay off.
+
+#### AAG-005: Public REST API in front of an application has no web ACL
+
+**Severity:** Low · **Reads:** API Gateway APIs, with their resource policies, routes, integrations and stages, API Gateway custom domain names and their API mappings, CloudFront distributions · [AWS docs](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-control-access-aws-waf.html)
+
+The API passes any path anyone sends on to an application, with no sign-in and nothing filtering common attacks, bad bots or floods from single addresses, and no way to block an address quickly during an incident.
+
+**How to fix**
+
+In WAF & Shield → Web ACLs, create a regional web ACL with AWS's managed core rule set and a rate-based rule, and associate it with the API's stage. A CloudFront distribution with a web ACL in front, with the default endpoint turned off, also works.
+
+#### XP-055: API behind Cloudflare also answers callers who skip Cloudflare
+
+**Severity:** Medium · **Spans providers** · **Reads:** API Gateway APIs, with their resource policies, routes, integrations and stages, API Gateway custom domain names and their API mappings · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
+
+Visitors reach this API through Cloudflare's proxy, where your WAF, rate limits and bot rules run. API Gateway also answers at the API's own execute-api endpoint or at the name AWS gives its custom domain, and anyone who calls those addresses skips every Cloudflare protection.
+
+**How to fix**
+
+1. Turn off the API's default endpoint (API Gateway → the API → Settings → Default endpoint → Disabled) and redeploy.
+2. Require a client certificate on the custom domain (mutual TLS) and turn on Authenticated Origin Pulls in Cloudflare with that certificate, so only Cloudflare can connect.
+3. For a REST API, a resource policy that refuses addresses outside Cloudflare's ranges (aws:SourceIp, cloudflare.com/ips) also works.
+
 #### XP-006: Origin behind Cloudflare accepts traffic from the whole internet
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Load balancers and listeners, Security groups, Network interfaces and Elastic IPs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
+**Severity:** High · **Spans providers** · **Reads:** Load balancers and listeners, Security groups, Network interfaces and Elastic IPs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
 
 Visitors reach this origin through Cloudflare, where your WAF, rate limits and bot rules run. Its security group also lets anyone connect to it directly, and origin addresses are easy to find (certificate logs, old DNS records, internet scans). An attacker who connects directly skips every Cloudflare protection and can flood the origin itself.
 
@@ -2862,7 +3104,7 @@ Visitors reach this origin through Cloudflare, where your WAF, rate limits and b
 
 #### ADN-001: Route 53 record points at an AWS resource the entity doesn't have
 
-**Severity:** High · **Attack path** · **Reads:** Route 53 hosted zones and records, CloudFront distributions, S3 buckets, Load balancers and listeners · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
+**Severity:** High · **Reads:** Route 53 hosted zones and records, CloudFront distributions, S3 buckets, Load balancers and listeners · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
 
 The record names a CloudFront distribution, load balancer or S3 bucket that none of the entity's AWS accounts has. A missing bucket or CloudFront alias can be claimed by anyone, who then serves content under your hostname. A missing load balancer can't be claimed (its name is random), so that record is dead, or points into an AWS account Keelson doesn't see.
 
@@ -2874,7 +3116,7 @@ The record names a CloudFront distribution, load balancer or S3 bucket that none
 
 #### ADN-002: Route 53 record points at an AWS address the entity released
 
-**Severity:** High · **Attack path** · **Reads:** Route 53 hosted zones and records, Network interfaces and Elastic IPs · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
+**Severity:** High · **Reads:** Route 53 hosted zones and records, Network interfaces and Elastic IPs · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
 
 Keelson saw this address in one of the entity's AWS accounts on an earlier scan, and it is gone now: the instance was stopped or deleted, or the Elastic IP was released. AWS hands released addresses to other customers, and whoever gets this one receives your hostname's traffic and can obtain a certificate for it.
 
@@ -2899,7 +3141,7 @@ The address is in AWS's EC2 range, but none of the entity's AWS accounts holds i
 
 #### XP-005: Route 53 record points at Vercel, but no Vercel project in the entity serves it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Route 53 hosted zones and records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
+**Severity:** High · **Spans providers** · **Reads:** Route 53 hosted zones and records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
 
 The record sends visitors to Vercel, yet none of the entity's Vercel projects has this hostname. Whoever adds it to their own Vercel project first serves your traffic under your domain.
 
@@ -2911,7 +3153,7 @@ The record sends visitors to Vercel, yet none of the entity's Vercel projects ha
 
 #### XP-021: Route 53 record points at an Alibaba Cloud resource or address the entity doesn't have
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Route 53 hosted zones and records · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/oss/user-guide/map-custom-domain-names-5)
+**Severity:** High · **Spans providers** · **Reads:** Route 53 hosted zones and records · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/oss/user-guide/map-custom-domain-names-5)
 
 The record names an OSS bucket, load balancer or CDN domain that none of the entity's Alibaba Cloud accounts has, or an address Keelson saw leave them. Alibaba Cloud hands released addresses to other customers, and a deleted bucket's name can be registered again, so someone else may answer for your hostname.
 
@@ -2921,9 +3163,32 @@ The record names an OSS bucket, load balancer or CDN domain that none of the ent
 2. If it should be live, recreate the resource or point the record at the current one.
 3. If the resource belongs to an Alibaba Cloud account that isn't in Keelson, add that account to this entity.
 
+#### ADN-004: Route 53 record points at a name that doesn't exist
+
+**Severity:** High · **Reads:** Route 53 hosted zones and records, Public DNS lookups of Route 53's CNAME targets and delegated subdomains (cloudflare-dns.com) · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
+
+Public DNS answers that the record's target doesn't exist (NXDOMAIN). When the target is a cloud or hosting provider's name (an app, a bucket, a CDN or Front Door endpoint), whoever creates a resource with that name next serves content, phishing pages or cookies under your hostname. Names a provider can't hand to someone else, such as a load balancer's, are rated lower.
+
+**How to fix**
+
+1. If the site was retired, delete the record in the hosted zone in Route
+2. If it should be live, recreate the resource under the same name before someone else does, or point the record at the current one.
+3. If the target belongs to an account Keelson doesn't scan, check it there.
+
+#### ADN-005: Route 53 delegates a subdomain to nameservers that don't serve it
+
+**Severity:** High · **Reads:** Route 53 hosted zones and records, Public DNS lookups of Route 53's CNAME targets and delegated subdomains (cloudflare-dns.com) · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/CreatingNewSubdomain.html)
+
+The subdomain's NS records name nameservers that don't answer for it, or don't exist. At DNS services where anyone can create a zone for any name (Route 53, Cloud DNS, Azure DNS and others), someone can create the subdomain's zone until it lands on those nameservers, and then answer for the subdomain and everything under it. It is rated highest when no connected account of the entity has that zone.
+
+**How to fix**
+
+1. If the subdomain is no longer used, delete its NS records in the hosted zone in Route
+2. If it is, point them at the nameservers of the zone that serves it now (shown on the zone at its DNS service), or recreate the zone there.
+
 #### XP-034: Route 53 record points at GitLab Pages, but no Pages site in the entity uses it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Route 53 hosted zones and records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
+**Severity:** High · **Spans providers** · **Reads:** Route 53 hosted zones and records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
 
 The record sends visitors to GitLab Pages, yet none of the entity's GitLab groups has a Pages site with this hostname. GitLab asks for a verification record before it serves a custom domain; a record left from a deleted site, with its verification record still in DNS, lets whoever recreates the site's address serve content under your name.
 
@@ -2934,7 +3199,7 @@ The record sends visitors to GitLab Pages, yet none of the entity's GitLab group
 
 #### XP-038: Route 53 record points at a Google Cloud resource or address the entity doesn't have
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Route 53 hosted zones and records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
+**Severity:** High · **Spans providers** · **Reads:** Route 53 hosted zones and records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
 
 The record names a Cloud Storage bucket that none of the entity's Google Cloud projects has, or an address Keelson saw leave them. Google hands released addresses to other customers, and a deleted bucket with a plain name can be created again by anyone, so someone else may answer for your hostname.
 
@@ -2948,7 +3213,7 @@ The record names a Cloud Storage bucket that none of the entity's Google Cloud p
 
 #### AEC-001: Instance still allows IMDSv1
 
-**Severity:** Medium · **Reads:** EC2 instances · [AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html)
+**Severity:** Medium · **Way in on attack paths** · **Reads:** EC2 instances · [AWS docs](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configuring-instance-metadata-service.html)
 
 With IMDSv1, a single server-side request forgery bug in anything on the instance hands out the instance role's credentials. IMDSv2 requires a session token that such a bug can't obtain.
 
@@ -3030,7 +3295,7 @@ In ECR → Private registry → Feature & Settings → Scanning, add a rule that
 
 #### AEK-004: An EKS workload can take over the node it runs on
 
-**Severity:** High · **Attack path** · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/pod-security.html)
+**Severity:** High · **Reads:** Inside EKS clusters: workloads, Services, Ingresses and service accounts (environment variables scanned for credentials, never stored) · [AWS docs](https://docs.aws.amazon.com/eks/latest/best-practices/pod-security.html)
 
 A privileged container, one in the host's network, processes or IPC, one with capabilities such as SYS_ADMIN, or one that mounts the node's own files or container runtime can act as the node: read every other pod's tokens and files, and use the node's IAM role.
 
@@ -3115,7 +3380,7 @@ Encryption can't be turned on in place: create an encrypted file system, copy th
 
 #### AIM-001: Image in use has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Attack path** · **Reads:** ECR repositories, their policies and image scanning, ECR images: tags, digests, and when each was pushed and last pulled, Pulling ECR images, for Trivy to scan, Connecting to container registries from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [AWS docs](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** ECR repositories, their policies and image scanning, ECR images: tags, digests, and when each was pushed and last pulled, Pulling ECR images, for Trivy to scan, Connecting to container registries from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [AWS docs](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html)
 
 A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
 
@@ -3127,7 +3392,7 @@ A package in the image has a vulnerability on CISA's list of known exploited vul
 
 #### AIM-002: Image in use has critical or high vulnerabilities with a fix
 
-**Severity:** High · **Reads:** ECR repositories, their policies and image scanning, ECR images: tags, digests, and when each was pushed and last pulled, Pulling ECR images, for Trivy to scan, Connecting to container registries from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [AWS docs](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html)
+**Severity:** High · **Way in on attack paths** · **Reads:** ECR repositories, their policies and image scanning, ECR images: tags, digests, and when each was pushed and last pulled, Pulling ECR images, for Trivy to scan, Connecting to container registries from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [AWS docs](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning.html)
 
 The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
 
@@ -3188,6 +3453,16 @@ The load balancer is where the internet meets your application, and without acce
 **How to fix**
 
 In EC2 → Load Balancers → the load balancer → Attributes → Edit, turn on Access logs and choose an S3 bucket. Give the bucket a lifecycle rule so old logs expire.
+
+#### AMO-008: GuardDuty reports a threat
+
+**Severity:** High · **Reads:** GuardDuty detectors, GuardDuty's active findings · [AWS docs](https://docs.aws.amazon.com/guardduty/latest/ug/guardduty_findings.html)
+
+GuardDuty watches CloudTrail, DNS, VPC flow logs and, where it is on, runtime activity, and reports what looks like an attack: credentials used from an unusual place, an instance talking to a known command-and-control host, a bucket made public. Each of its findings is activity that may already be under way, not a setting.
+
+**How to fix**
+
+Open the finding in GuardDuty and follow its remediation for the finding type. When it is expected (a scanner you run, a test), archive it there or mark it here as accepted; when it isn't, treat it as an incident: rotate the credentials it names and isolate the resource.
 
 #### AMO-004: CloudTrail doesn't record every region
 
@@ -3277,7 +3552,7 @@ In the OSS console → Block Public Access (on the overview page), turn it on fo
 
 #### LOS-002: OSS bucket is public
 
-**Severity:** High · **Attack path** · **Reads:** OSS Block Public Access for the account, OSS buckets, OSS bucket ACLs and Block Public Access, OSS bucket policies (reduced to who they allow, never stored) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/oss/user-guide/oss-bucket-acl)
+**Severity:** High · **Reads:** OSS Block Public Access for the account, OSS buckets, OSS bucket ACLs and Block Public Access, OSS bucket policies (reduced to who they allow, never stored) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/oss/user-guide/oss-bucket-acl)
 
 Anyone on the internet can list and download the bucket's objects, with no record of who did. Public buckets are the most common source of leaked data in object storage, because whatever is uploaded later is public too. A bucket anyone can also write to can be filled with malware served from your name, overwritten or emptied, and runs up your bill.
 
@@ -3301,7 +3576,7 @@ The bucket is private today, but neither it nor the account blocks public access
 
 #### LNW-001: Security group opens SSH or RDP to the internet
 
-**Severity:** High · **Attack path** · **Reads:** Security groups and their rules, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/security-group-rules)
+**Severity:** High · **Way in on attack paths** · **Reads:** Security groups and their rules, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/security-group-rules)
 
 Remote administration ports are scanned and brute-forced around the clock. An exposed SSH or RDP port turns one weak password or unpatched service into a foothold.
 
@@ -3313,7 +3588,7 @@ Remote administration ports are scanned and brute-forced around the clock. An ex
 
 #### LNW-002: Security group opens a database port to the internet
 
-**Severity:** High · **Reads:** Security groups and their rules, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/security-group-rules)
+**Severity:** High · **Way in on attack paths** · **Reads:** Security groups and their rules, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/security-group-rules)
 
 A database reachable from the internet is protected by its password alone, and exposed to every bug in its network protocol.
 
@@ -3323,7 +3598,7 @@ Edit the group's inbound rules so the database port is allowed only from the sec
 
 #### LNW-003: Security group allows all traffic from the internet
 
-**Severity:** Critical · **Attack path** · **Reads:** Security groups and their rules, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/security-group-rules)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Security groups and their rules, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/security-group-rules)
 
 Every port of everything that uses this group is reachable by anyone: admin interfaces, databases, debug ports and services nobody remembers are listening.
 
@@ -3333,7 +3608,7 @@ Edit the group's inbound rules: delete the rule that allows all traffic from 0.0
 
 #### LNW-005: Internet-facing load balancer forwards an admin or database port to anyone
 
-**Severity:** High · **Attack path** · **Reads:** Load balancers (ALB, NLB, CLB) and listeners · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/slb/classic-load-balancer/user-guide/access-control)
+**Severity:** High · **Reads:** Load balancers (ALB, NLB, CLB) and listeners · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/slb/classic-load-balancer/user-guide/access-control)
 
 The load balancer passes connections from the whole internet to SSH, RDP or a database behind it. The servers' security groups don't stop it: they must let the load balancer's own addresses in, and the load balancer lets everyone through. This exposure doesn't show in the security groups' rules.
 
@@ -3354,7 +3629,7 @@ Migrate the instance to a VPC (ECS console → the instance → Migrate to VPC),
 
 #### LEC-009: Internet-facing Linux instance signs in with a password over SSH
 
-**Severity:** Medium · **Attack path** · **Reads:** ECS instances, Security groups and their rules, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/ssh-key-pairs)
+**Severity:** Medium · **Reads:** ECS instances, Security groups and their rules, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/ssh-key-pairs)
 
 The instance has no SSH key pair, so it was set up to sign in with a password, which Alibaba Cloud's public Linux images accept over SSH. Its security group lets the whole internet reach port 22, where passwords are guessed around the clock, and one weak or reused password is a shell on the server.
 
@@ -3376,7 +3651,7 @@ Whoever the image is shared with can start an instance from it and read everythi
 
 #### LDB-001: Database whitelist admits every address
 
-**Severity:** Critical · **Attack path** · **Reads:** ApsaraDB RDS instances, their whitelists, TLS and encryption · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/rds/apsaradb-rds-for-mysql/configure-an-ip-address-whitelist-for-an-apsaradb-rds-for-mysql-instance)
+**Severity:** Critical · **Reads:** ApsaraDB RDS instances, their whitelists, TLS and encryption · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/rds/apsaradb-rds-for-mysql/configure-an-ip-address-whitelist-for-an-apsaradb-rds-for-mysql-instance)
 
 ApsaraDB instances (RDS, Tair and MongoDB) accept connections only from the addresses in their whitelist. This one admits 0.0.0.0/0, so with a public endpoint anyone on the internet can try its passwords and its protocol's bugs; without one, every host that can reach the network can.
 
@@ -3553,7 +3828,7 @@ Remove the listed actions from the identity's policies, or limit their Resource 
 
 #### LID-012: GitHub Actions in any repository can assume this RAM role
 
-**Severity:** Critical · **Attack path** · **Reads:** RAM roles and their trust policies · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ram/user-guide/manage-an-oidc-idp)
+**Severity:** Critical · **Reads:** RAM roles and their trust policies · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ram/user-guide/manage-an-oidc-idp)
 
 The role trusts GitHub's OIDC provider without limiting the token's subject to your repositories. A workflow in anyone's repository, on any GitHub account, can get a token GitHub signs and assume the role.
 
@@ -3575,7 +3850,7 @@ GitHub Actions in a GitHub organization that isn't one of the entity's can assum
 
 #### XP-023: Anyone who can push to the repository can assume this RAM role
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** RAM roles and their trust policies · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#example-subject-claims)
+**Severity:** High · **Spans providers** · **Reads:** RAM roles and their trust policies · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#example-subject-claims)
 
 The role trusts GitHub Actions from a repository in the entity, either from any branch or pull request, or from a default branch that takes changes without review. Anyone with write access, or a stolen token or deploy key that has it, can push a workflow and act as the role in Alibaba Cloud.
 
@@ -3583,6 +3858,18 @@ The role trusts GitHub Actions from a repository in the entity, either from any 
 
 1. Limit the trust policy's oidc:sub to the protected default branch (repo:org/repo:ref:refs/heads/main) or, better, to a GitHub environment with required reviewers (repo:org/repo:environment:production).
 2. Require a reviewed pull request on that branch in GitHub.
+
+#### XP-053: A workflow anyone can start can assume this RAM role
+
+**Severity:** Critical · **Spans providers** · **Reads:** RAM roles and their trust policies · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect)
+
+A job in one of the entity's GitHub workflows starts on an event someone without write access can cause (a pull request to pull_request_target, a comment, an issue), runs their code or puts their text in a script, and may ask GitHub for an OIDC token. This role's trust policy accepts that token, so whoever opens the pull request or writes the comment can act as the role in Alibaba Cloud without anyone reviewing the change.
+
+**How to fix**
+
+1. Fix the workflow, as its own finding (GAC-006 or GAC-007) says, so the job never runs an outsider's code or text.
+2. Give id-token: write only to jobs that run on the default branch after review, or in a GitHub environment with required reviewers.
+3. Limit the role's oidc:sub to that environment (repo:org/repo:environment:production).
 
 #### LOS-004: Bucket policy lets an Alibaba Cloud account outside the entity in
 
@@ -3597,7 +3884,7 @@ The bucket's policy grants another Alibaba Cloud account access. If it isn't one
 
 #### LEC-007: Internet-facing instance runs with administrator access
 
-**Severity:** High · **Attack path** · **Reads:** ECS instances, Security groups and their rules, RAM roles and their trust policies, RAM policies and who they're attached to (documents reduced to what they allow, never stored) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/attach-an-instance-ram-role-to-an-ecs-instance)
+**Severity:** High · **Reads:** ECS instances, Security groups and their rules, RAM roles and their trust policies, RAM policies and who they're attached to (documents reduced to what they allow, never stored) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/attach-an-instance-ram-role-to-an-ecs-instance)
 
 The instance has a public address, its security group lets the internet in, and its RAM role is an administrator. A vulnerability in anything it serves can be turned into the role's credentials, and so into the whole account.
 
@@ -3609,7 +3896,7 @@ The instance has a public address, its security group lets the internet in, and 
 
 #### LDB-004: Tair or MongoDB lets clients in the VPC connect without a password
 
-**Severity:** High · **Attack path** · **Reads:** Tair (Redis) instances: endpoints, whitelists, password-free access and TLS, ApsaraDB for MongoDB instances: endpoints, whitelists, password-free access and TLS · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/redis/user-guide/enable-password-free-access)
+**Severity:** High · **Reads:** Tair (Redis) instances: endpoints, whitelists, password-free access and TLS, ApsaraDB for MongoDB instances: endpoints, whitelists, password-free access and TLS · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/redis/user-guide/enable-password-free-access)
 
 Password-free access is on: any client in the VPC whose address the whitelist admits can read and change every key or document without credentials. One compromised instance, container or function in the VPC is then the whole data store, with nothing in its logs to tell an attacker from the application.
 
@@ -3619,7 +3906,7 @@ In the instance's console → Instance Information (Tair) or Database Connection
 
 #### LID-016: GitLab CI in any project can assume this RAM role
 
-**Severity:** Critical · **Attack path** · **Reads:** RAM roles and their trust policies · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ram/user-guide/overview-of-oidc-based-sso)
+**Severity:** Critical · **Reads:** RAM roles and their trust policies · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ram/user-guide/overview-of-oidc-based-sso)
 
 The role trusts GitLab's OIDC provider without limiting the token's subject to your projects. A pipeline in anyone's project on that GitLab can get a token GitLab signs and assume the role. On gitlab.com, that is anyone with an account.
 
@@ -3641,7 +3928,7 @@ GitLab CI in a group that isn't one of the entity's can assume this role. That g
 
 #### XP-032: Anyone who can push to the GitLab project can assume this RAM role
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** RAM roles and their trust policies · [GitLab docs](https://docs.gitlab.com/ci/secrets/id_token_authentication/)
+**Severity:** High · **Spans providers** · **Reads:** RAM roles and their trust policies · [GitLab docs](https://docs.gitlab.com/ci/secrets/id_token_authentication/)
 
 The role trusts GitLab CI from a project in the entity, either from any branch, or from a default branch developers can push to without a merge request. Anyone with that access, or a stolen token or deploy key that has it, can push a pipeline that assumes the role.
 
@@ -3655,7 +3942,7 @@ The role trusts GitLab CI from a project in the entity, either from any branch, 
 
 #### LEC-004: Credential in an instance's start-up script
 
-**Severity:** High · **Reads:** Instance start-up scripts (scanned for credentials, never stored), ECS instances · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/customize-the-initialization-configuration-for-an-instance)
+**Severity:** High · **Way in on attack paths** · **Reads:** Instance start-up scripts (scanned for credentials, never stored), ECS instances · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/ecs/user-guide/customize-the-initialization-configuration-for-an-instance)
 
 User data is readable by anyone who can describe the instance, and from inside the instance through the metadata service. A token or key written into it is shared with everyone who has either.
 
@@ -3679,7 +3966,7 @@ The template's user data is readable by anyone who can describe launch templates
 
 #### LCN-002: Credential in a function's environment variables
 
-**Severity:** High · **Reads:** Function Compute functions and triggers (environment variables scanned for credentials, never stored) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/functioncompute/fc-3-0/user-guide/environment-variables)
+**Severity:** High · **Way in on attack paths** · **Reads:** Function Compute functions and triggers (environment variables scanned for credentials, never stored) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/functioncompute/fc-3-0/user-guide/environment-variables)
 
 Environment variables are readable by anyone who can view the function's configuration, and travel with every copy of it. A token or key there is shared with all of them.
 
@@ -3691,7 +3978,7 @@ Environment variables are readable by anyone who can view the function's configu
 
 #### LIM-004: Credential stored inside an image
 
-**Severity:** High · **Reads:** Container Registry Enterprise Edition instances, their repositories and image tags, Pulling images from Container Registry, for Trivy to scan, Connecting to Container Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/acr/user-guide/scan-container-images)
+**Severity:** High · **Way in on attack paths** · **Reads:** Container Registry Enterprise Edition instances, their repositories and image tags, Pulling images from Container Registry, for Trivy to scan, Connecting to Container Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/acr/user-guide/scan-container-images)
 
 Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
 
@@ -3767,7 +4054,7 @@ In the CDN console → Domain Names → the domain → HTTPS, add a certificate 
 
 #### XP-018: Alibaba Cloud origin behind Cloudflare accepts traffic from the whole internet
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Load balancers (ALB, NLB, CLB) and listeners, Security groups and their rules, Network interfaces and EIPs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
+**Severity:** High · **Spans providers** · **Reads:** Load balancers (ALB, NLB, CLB) and listeners, Security groups and their rules, Network interfaces and EIPs · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
 
 Visitors reach this origin through Cloudflare, where your WAF, rate limits and bot rules run. Its security group also lets anyone connect to it directly, and origin addresses are easy to find (certificate logs, old DNS records, internet scans). An attacker who connects directly skips every Cloudflare protection and can flood the origin itself.
 
@@ -3781,7 +4068,7 @@ Visitors reach this origin through Cloudflare, where your WAF, rate limits and b
 
 #### LDN-001: Alibaba Cloud DNS record points at an Alibaba Cloud resource the entity doesn't have
 
-**Severity:** Medium · **Attack path** · **Reads:** Alibaba Cloud DNS domains and records, OSS buckets, Load balancers (ALB, NLB, CLB) and listeners, CDN domains · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/dns/add-a-dns-record)
+**Severity:** Medium · **Reads:** Alibaba Cloud DNS domains and records, OSS buckets, Load balancers (ALB, NLB, CLB) and listeners, CDN domains · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/dns/add-a-dns-record)
 
 The record names an OSS bucket, load balancer or CDN domain that none of the entity's Alibaba Cloud accounts has. A deleted bucket's name can be registered by anyone; OSS won't serve your hostname from it without proof that they own the domain, but links to the bucket's own address would load their files. A missing load balancer or CDN domain can't be claimed that way, so that record is dead, or points into an account Keelson doesn't see.
 
@@ -3793,7 +4080,7 @@ The record names an OSS bucket, load balancer or CDN domain that none of the ent
 
 #### LDN-002: Alibaba Cloud DNS record points at an address the entity released
 
-**Severity:** High · **Attack path** · **Reads:** Alibaba Cloud DNS domains and records, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/dns/add-a-dns-record)
+**Severity:** High · **Reads:** Alibaba Cloud DNS domains and records, Network interfaces and EIPs · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/dns/add-a-dns-record)
 
 Keelson saw this address in one of the entity's Alibaba Cloud accounts on an earlier scan, and it is gone now: the instance was released or the EIP was given back. Alibaba Cloud hands released addresses to other customers, and whoever gets this one receives your hostname's traffic and can obtain a certificate for it.
 
@@ -3805,7 +4092,7 @@ Keelson saw this address in one of the entity's Alibaba Cloud accounts on an ear
 
 #### XP-019: Alibaba Cloud DNS record points at Vercel, but no Vercel project in the entity serves it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
+**Severity:** High · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
 
 The record sends visitors to Vercel, yet none of the entity's Vercel projects has this hostname. Whoever adds it to their own Vercel project first serves your traffic under your domain.
 
@@ -3817,7 +4104,7 @@ The record sends visitors to Vercel, yet none of the entity's Vercel projects ha
 
 #### XP-020: Alibaba Cloud DNS record points at an AWS resource or address the entity doesn't have
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
+**Severity:** High · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
 
 The record names a CloudFront distribution, load balancer or S3 bucket that none of the entity's AWS accounts has, or an address Keelson saw leave them. A missing bucket or CloudFront alias can be claimed by anyone, and a released address is handed to another AWS customer; either way someone else can serve your hostname.
 
@@ -3829,7 +4116,7 @@ The record names a CloudFront distribution, load balancer or S3 bucket that none
 
 #### XP-024: Alibaba Cloud DNS record points at GitHub Pages, but no repository in the entity publishes it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [GitHub docs](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages)
+**Severity:** High · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [GitHub docs](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages)
 
 The record sends visitors to GitHub Pages, yet none of the entity's GitHub organizations has a Pages site with this custom domain. Anyone can add the hostname to a Pages site of their own and serve content under your domain, unless the domain is verified in GitHub.
 
@@ -3840,9 +4127,32 @@ The record sends visitors to GitHub Pages, yet none of the entity's GitHub organ
 3. Verify the domain in your GitHub organization's settings so no one else can use it.
 4. If the site belongs to an organization that isn't in Keelson, add it to this entity.
 
+#### LDN-003: Alibaba Cloud DNS record points at a name that doesn't exist
+
+**Severity:** High · **Reads:** Alibaba Cloud DNS domains and records, Public DNS lookups of Alibaba Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/dns/add-a-dns-record)
+
+Public DNS answers that the record's target doesn't exist (NXDOMAIN). When the target is a cloud or hosting provider's name (an app, a bucket, a CDN or Front Door endpoint), whoever creates a resource with that name next serves content, phishing pages or cookies under your hostname. Names a provider can't hand to someone else, such as a load balancer's, are rated lower.
+
+**How to fix**
+
+1. If the site was retired, delete the record in the domain's records in Alibaba Cloud DNS.
+2. If it should be live, recreate the resource under the same name before someone else does, or point the record at the current one.
+3. If the target belongs to an account Keelson doesn't scan, check it there.
+
+#### LDN-004: Alibaba Cloud DNS delegates a subdomain to nameservers that don't serve it
+
+**Severity:** High · **Reads:** Alibaba Cloud DNS domains and records, Public DNS lookups of Alibaba Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/dns/add-a-dns-record)
+
+The subdomain's NS records name nameservers that don't answer for it, or don't exist. At DNS services where anyone can create a zone for any name (Route 53, Cloud DNS, Azure DNS and others), someone can create the subdomain's zone until it lands on those nameservers, and then answer for the subdomain and everything under it. It is rated highest when no connected account of the entity has that zone.
+
+**How to fix**
+
+1. If the subdomain is no longer used, delete its NS records in the domain's records in Alibaba Cloud DNS.
+2. If it is, point them at the nameservers of the zone that serves it now (shown on the zone at its DNS service), or recreate the zone there.
+
 #### XP-033: Alibaba Cloud DNS record points at GitLab Pages, but no Pages site in the entity uses it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
+**Severity:** High · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
 
 The record sends visitors to GitLab Pages, yet none of the entity's GitLab groups has a Pages site with this hostname. GitLab asks for a verification record before it serves a custom domain; a record left from a deleted site, with its verification record still in DNS, lets whoever recreates the site's address serve content under your name.
 
@@ -3853,7 +4163,7 @@ The record sends visitors to GitLab Pages, yet none of the entity's GitLab group
 
 #### XP-039: Alibaba Cloud DNS record points at a Google Cloud resource or address the entity doesn't have
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
+**Severity:** High · **Spans providers** · **Reads:** Alibaba Cloud DNS domains and records · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
 
 The record names a Cloud Storage bucket that none of the entity's Google Cloud projects has, or an address Keelson saw leave them. Google hands released addresses to other customers, and a deleted bucket with a plain name can be created again by anyone.
 
@@ -3910,7 +4220,7 @@ In the RDS console → the instance → Data Security → TDE, turn on TDE with 
 
 #### LIM-001: Image in use has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Attack path** · **Reads:** Container Registry Enterprise Edition instances, their repositories and image tags, Pulling images from Container Registry, for Trivy to scan, Connecting to Container Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/acr/user-guide/scan-container-images)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Container Registry Enterprise Edition instances, their repositories and image tags, Pulling images from Container Registry, for Trivy to scan, Connecting to Container Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/acr/user-guide/scan-container-images)
 
 A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
 
@@ -3922,7 +4232,7 @@ A package in the image has a vulnerability on CISA's list of known exploited vul
 
 #### LIM-002: Image in use has critical or high vulnerabilities with a fix
 
-**Severity:** High · **Reads:** Container Registry Enterprise Edition instances, their repositories and image tags, Pulling images from Container Registry, for Trivy to scan, Connecting to Container Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/acr/user-guide/scan-container-images)
+**Severity:** High · **Way in on attack paths** · **Reads:** Container Registry Enterprise Edition instances, their repositories and image tags, Pulling images from Container Registry, for Trivy to scan, Connecting to Container Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/acr/user-guide/scan-container-images)
 
 The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
 
@@ -3974,6 +4284,16 @@ Security Center's agent, included for free, detects brute-force logins, web shel
 
 In the Security Center console → Assets → Servers, install the agent on the instance (one click for ECS), or with Cloud Assistant across many instances.
 
+#### LMO-004: Security Center reports an alert
+
+**Severity:** High · **Reads:** Security Center's alerts nobody has handled · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/security-center/user-guide/view-and-handle-alerts)
+
+Security Center's agent and its cloud-side detection report what looks like an attack under way on a server: a web shell, a reverse shell, a malicious process, a login from an unusual place. An alert nobody handled is activity that may still be going on.
+
+**How to fix**
+
+Open the alert in Security Center → Detection and Response → Alerts and follow its handling steps. When it is expected, add it to the whitelist there or mark it here as accepted; when it isn't, treat it as an incident and isolate the instance.
+
 ### Alibaba Cloud: Change risk
 
 #### LKM-002: KMS key is scheduled for deletion
@@ -3992,7 +4312,7 @@ If anything still uses the key, cancel the deletion in the KMS console → Keys 
 
 #### GCS-001: Cloud Storage bucket anyone can read or write
 
-**Severity:** High · **Attack path** · **Reads:** Cloud Storage buckets and their settings, Cloud Storage buckets' IAM policies · [Google Cloud docs](https://cloud.google.com/storage/docs/public-access-prevention)
+**Severity:** High · **Reads:** Cloud Storage buckets and their settings, Cloud Storage buckets' IAM policies · [Google Cloud docs](https://cloud.google.com/storage/docs/public-access-prevention)
 
 The bucket's IAM policy or ACL gives a role to allUsers or allAuthenticatedUsers (anyone signed in to any Google account). Anyone can list or download its objects; where the role writes, anyone can also replace them, which turns a site's scripts or a pipeline's artifacts into theirs.
 
@@ -4033,7 +4353,7 @@ In Compute Engine → Images → the image → Permissions, remove allAuthentica
 
 #### GCN-001: SSH is open to the internet
 
-**Severity:** Critical · **Attack path** · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/using-firewalls)
+**Severity:** Critical · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/using-firewalls)
 
 A firewall rule lets anyone connect to port 22 on instances it applies to. SSH servers are scanned for constantly, and a weak password, a leaked key or the next OpenSSH vulnerability is enough to get in.
 
@@ -4045,7 +4365,7 @@ A firewall rule lets anyone connect to port 22 on instances it applies to. SSH s
 
 #### GCN-002: RDP is open to the internet
 
-**Severity:** Critical · **Attack path** · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/using-firewalls)
+**Severity:** Critical · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/using-firewalls)
 
 A firewall rule lets anyone connect to Remote Desktop (3389). RDP is brute-forced and exploited at scale, and is one of the commonest ways ransomware gets in.
 
@@ -4055,7 +4375,7 @@ Replace 0.0.0.0/0 with the ranges that need it, or with 35.235.240.0/20 to conne
 
 #### GCN-003: Database or administration port is open to the internet
 
-**Severity:** High · **Attack path** · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/firewalls)
+**Severity:** High · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/firewalls)
 
 A firewall rule lets anyone reach a database (MySQL, PostgreSQL, Redis, MongoDB…) or an administration service (Telnet, SMB, VNC, Docker, the kubelet) on instances it applies to. These are scanned for constantly and are rarely meant to face the internet.
 
@@ -4065,7 +4385,7 @@ Limit the rule's source ranges to the networks that need the port, or remove it 
 
 #### GCN-004: Every port is open to the internet
 
-**Severity:** High · **Attack path** · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/firewalls)
+**Severity:** High · **Reads:** VPC networks, subnetworks and firewall rules, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/firewall/docs/firewalls)
 
 A firewall rule lets anyone reach every port on instances it applies to: whatever listens on them, including services meant only for localhost or the network, is exposed.
 
@@ -4085,7 +4405,7 @@ Move workloads to a network of your own with rules you chose, then delete the de
 
 #### GCD-001: Cloud SQL instance accepts connections from anywhere
 
-**Severity:** Critical · **Attack path** · **Reads:** Cloud SQL instances, authorized networks, TLS and flags · [Google Cloud docs](https://cloud.google.com/sql/docs/mysql/authorize-networks)
+**Severity:** Critical · **Reads:** Cloud SQL instances, authorized networks, TLS and flags · [Google Cloud docs](https://cloud.google.com/sql/docs/mysql/authorize-networks)
 
 The instance has a public address and an authorized network of 0.0.0.0/0, so anyone on the internet can reach the database's login. Databases are scanned for constantly; a weak or reused password, or a default user, is all it takes.
 
@@ -4117,7 +4437,7 @@ Remove allUsers and allAuthenticatedUsers from the topic's permissions, and gran
 
 #### GCG-001: GKE control plane is reachable from the whole internet
 
-**Severity:** High · **Attack path** · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/authorized-networks)
+**Severity:** High · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/docs/how-to/authorized-networks)
 
 The cluster's API server has a public endpoint with no authorized networks, or with 0.0.0.0/0 among them. Anyone can reach its login, and a leaked kubeconfig or a Kubernetes vulnerability works from anywhere.
 
@@ -4179,7 +4499,7 @@ Remove allUsers and allAuthenticatedUsers from the repository's permissions in A
 
 #### GCI-001: Project grants a role to everyone on the internet
 
-**Severity:** Critical · **Attack path** · **Reads:** The project's IAM policy, IAM policies of the project's folders and organization, which the project inherits (grant Keelson's role at the organization to read them) · [Google Cloud docs](https://cloud.google.com/iam/docs/principals-overview#all-users)
+**Severity:** Critical · **Reads:** The project's IAM policy, IAM policies of the project's folders and organization, which the project inherits (grant Keelson's role at the organization to read them) · [Google Cloud docs](https://cloud.google.com/iam/docs/principals-overview#all-users)
 
 An IAM binding on the project, or on a folder or the organization above it, names allUsers or allAuthenticatedUsers. allAuthenticatedUsers is anyone signed in to any Google account, not just your company's: either way, anyone can use the role on every resource in the project.
 
@@ -4253,7 +4573,7 @@ Remove the role from the project's IAM policy and grant it on the one service ac
 
 #### GCI-008: Someone can act as a service account with administrator access
 
-**Severity:** High · **Attack path** · **Reads:** Service accounts, their keys and who may act as them, The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/service-account-permissions)
+**Severity:** High · **Reads:** Service accounts, their keys and who may act as them, The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/service-account-permissions)
 
 The service account's own IAM policy lets another principal act as it (Token Creator, Service Account User, Key Admin or Workload Identity User), and the service account can take over the project. Whoever holds that grant, or gets into whatever runs as them, gets the project.
 
@@ -4370,7 +4690,7 @@ Edit the provider in IAM & Admin → Workload Identity Federation and add an att
 
 #### GCI-020: CI in any repository can act as this service account or use the project's roles
 
-**Severity:** Critical · **Attack path** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines#conditions)
+**Severity:** Critical · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines#conditions)
 
 A grant names the whole workload identity pool, or an attribute that doesn't say whose repository a job runs in, and the provider doesn't limit tokens to your organization. A workflow in anyone's repository can get a token from GitHub or GitLab and use the grant.
 
@@ -4393,7 +4713,7 @@ GitHub Actions in a GitHub organization that isn't one of the entity's can act a
 
 #### XP-046: Anyone who can push to the repository can act in Google Cloud
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#example-subject-claims)
+**Severity:** High · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/about-security-hardening-with-openid-connect#example-subject-claims)
 
 The grant trusts GitHub Actions from a repository in the entity, from any branch or pull request, or from a default branch that takes changes without review. Anyone with write access, or a stolen token or deploy key that has it, can push a workflow and act as the service account.
 
@@ -4401,6 +4721,18 @@ The grant trusts GitHub Actions from a repository in the entity, from any branch
 
 1. Grant the subject of the protected default branch (principal://…/subject/repo:org/repo:ref:refs/heads/main) or of a GitHub environment with required reviewers, not the whole repository.
 2. Require a reviewed pull request on that branch in GitHub.
+
+#### XP-054: A workflow anyone can start can act in Google Cloud
+
+**Severity:** Critical · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-google-cloud-platform)
+
+A job in one of the entity's GitHub workflows starts on an event someone without write access can cause (a pull request to pull_request_target, a comment, an issue), runs their code or puts their text in a script, and may ask GitHub for an OIDC token. This grant accepts that token, so whoever opens the pull request or writes the comment can act as the service account, or use the project's roles, without anyone reviewing the change.
+
+**How to fix**
+
+1. Fix the workflow, as its own finding (GAC-006 or GAC-007) says, so the job never runs an outsider's code or text.
+2. Give id-token: write only to jobs that run on the default branch after review, or in a GitHub environment with required reviewers.
+3. Grant only that environment's subject (principal://…/subject/repo:org/repo:environment:production).
 
 #### XP-047: Google Cloud trusts GitLab projects outside the entity
 
@@ -4416,7 +4748,7 @@ GitLab CI in a group that isn't one of the entity's can act as this service acco
 
 #### XP-048: Anyone who can push to the GitLab project can act in Google Cloud
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitLab docs](https://docs.gitlab.com/ci/secrets/id_token_authentication/)
+**Severity:** High · **Spans providers** · **Reads:** Workload identity pools and their providers, Service accounts, their keys and who may act as them, The project's IAM policy · [GitLab docs](https://docs.gitlab.com/ci/secrets/id_token_authentication/)
 
 The grant trusts GitLab CI from a project in the entity, from any branch, or from a default branch that takes changes without a merge request. Anyone who can push can run a pipeline that acts as the service account.
 
@@ -4457,7 +4789,7 @@ Create a service account for the workload with only the roles it needs, and set 
 
 #### GCC-004: Internet-facing instance runs as a service account that can take over the project
 
-**Severity:** High · **Attack path** · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/best-practices-service-accounts#restrict-admin-privileges)
+**Severity:** High · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), The project's IAM policy · [Google Cloud docs](https://cloud.google.com/iam/docs/best-practices-service-accounts#restrict-admin-privileges)
 
 The instance has a public address and its service account holds Owner, Editor or a role that grants roles, with access to every API. A bug in anything listening on it hands an attacker the account's token from the metadata server, and with it the project.
 
@@ -4558,7 +4890,7 @@ Create a service account with only roles/container.defaultNodeServiceAccount, an
 
 #### GCW-003: Public service or function runs as an account that can take over the project
 
-**Severity:** High · **Attack path** · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored), Cloud Run services (environment variables scanned for credentials, never stored), The project's IAM policy · [Google Cloud docs](https://cloud.google.com/run/docs/securing/service-identity)
+**Severity:** High · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored), Cloud Run services (environment variables scanned for credentials, never stored), The project's IAM policy · [Google Cloud docs](https://cloud.google.com/run/docs/securing/service-identity)
 
 Anyone on the internet can call it, and its service account holds Owner, Editor or a role that grants roles. A bug in its code, or in a library it uses, hands an attacker that account's token, and with it the project.
 
@@ -4578,7 +4910,7 @@ Create a service account for it with only the roles it needs, set it under Secur
 
 #### XP-049: Google Cloud administrator signs in without 2-Step Verification
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** The project's IAM policy · [Google Workspace docs](https://support.google.com/a/answer/9176657)
+**Severity:** High · **Spans providers** · **Reads:** The project's IAM policy · [Google Workspace docs](https://support.google.com/a/answer/9176657)
 
 This person holds Owner, Editor or another administrator role on the project, and their Workspace account isn't enrolled in 2-Step Verification. One phished or reused password signs in to the console as them.
 
@@ -4612,7 +4944,7 @@ Remove their roles in IAM & Admin → IAM, and grant them again if they come bac
 
 #### GCC-001: Credential stored in Compute Engine metadata
 
-**Severity:** Critical · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), Instance templates (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/metadata/querying-metadata#guest_attributes)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), Instance templates (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/metadata/querying-metadata#guest_attributes)
 
 The instance's metadata, its start-up script, an instance template or the project's metadata holds what looks like a credential. Anyone who can view the instance in the console or API, and every process on it (through the metadata server), can read it.
 
@@ -4644,7 +4976,7 @@ Set an automatic rotation period of a year or less on the key (Security → Key 
 
 #### GCK-003: Secret Manager secret anyone can read
 
-**Severity:** Critical · **Attack path** · **Reads:** Secret Manager secrets and their IAM policies (names and dates, never values) · [Google Cloud docs](https://cloud.google.com/secret-manager/docs/access-control)
+**Severity:** Critical · **Reads:** Secret Manager secrets and their IAM policies (names and dates, never values) · [Google Cloud docs](https://cloud.google.com/secret-manager/docs/access-control)
 
 The secret's IAM policy gives a role to allUsers or allAuthenticatedUsers. Anyone signed in to a Google account, or anyone at all, can read its value.
 
@@ -4665,7 +4997,7 @@ Set a rotation period and a Pub/Sub topic on the secret, and have a function or 
 
 #### GCW-001: Credential stored in a Cloud Run or function environment variable
 
-**Severity:** Critical · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored), Cloud Run services (environment variables scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/run/docs/configuring/services/secrets)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Cloud Run functions (environment variables scanned for credentials, never stored), Cloud Run services (environment variables scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/run/docs/configuring/services/secrets)
 
 Environment variables are shown to anyone who can view the service or function in the console or API, copied into every revision, and printed by many frameworks when something fails.
 
@@ -4677,7 +5009,7 @@ Environment variables are shown to anyone who can view the service or function i
 
 #### GCM-004: Credential stored inside an image
 
-**Severity:** High · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Google Cloud docs](https://cloud.google.com/build/docs/securing-builds/use-secrets)
+**Severity:** High · **Way in on attack paths** · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Google Cloud docs](https://cloud.google.com/build/docs/securing-builds/use-secrets)
 
 Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
 
@@ -4743,7 +5075,7 @@ Create a Cloud Armor security policy (start with the preconfigured OWASP rules i
 
 #### XP-037: Google Cloud origin behind Cloudflare accepts traffic from the whole internet
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), VPC networks, subnetworks and firewall rules · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
+**Severity:** High · **Spans providers** · **Reads:** Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored), VPC networks, subnetworks and firewall rules · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
 
 Visitors reach this instance through Cloudflare, where your WAF, rate limits and bot rules run. Its firewall rules also let anyone connect to it directly, and origin addresses are easy to find (certificate logs, old DNS records, internet scans). An attacker who connects directly skips every Cloudflare protection.
 
@@ -4789,7 +5121,7 @@ The record names a bucket that none of the entity's Google Cloud projects has. A
 
 #### GCZ-004: Cloud DNS record points at an address the entity released
 
-**Severity:** High · **Attack path** · **Reads:** Cloud DNS zones and records, External and internal addresses, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
+**Severity:** High · **Reads:** Cloud DNS zones and records, External and internal addresses, Compute Engine instances and project metadata (start-up scripts scanned for credentials, never stored) · [Google Cloud docs](https://cloud.google.com/compute/docs/ip-addresses/reserve-static-external-ip-address)
 
 Keelson saw this address in one of the entity's Google Cloud projects on an earlier scan, and it is gone now: the instance was deleted or the address released. Google hands released addresses to other customers, and whoever gets this one receives your hostname's traffic and can obtain a certificate for it.
 
@@ -4801,7 +5133,7 @@ Keelson saw this address in one of the entity's Google Cloud projects on an earl
 
 #### XP-040: Cloud DNS record points at Vercel, but no Vercel project in the entity serves it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Cloud DNS zones and records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
+**Severity:** High · **Spans providers** · **Reads:** Cloud DNS zones and records · [Vercel docs](https://vercel.com/docs/domains/working-with-domains/add-a-domain)
 
 The record sends visitors to Vercel, yet none of the entity's Vercel projects has this hostname. Whoever adds it to their own Vercel project first serves your traffic under your domain.
 
@@ -4813,7 +5145,7 @@ The record sends visitors to Vercel, yet none of the entity's Vercel projects ha
 
 #### XP-041: Cloud DNS record points at an AWS resource or address the entity doesn't have
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Cloud DNS zones and records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
+**Severity:** High · **Spans providers** · **Reads:** Cloud DNS zones and records · [AWS docs](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/protection-from-dangling-dns.html)
 
 The record names a CloudFront distribution, load balancer or S3 bucket that none of the entity's AWS accounts has, or an address Keelson saw leave them. A missing bucket or CloudFront alias can be claimed by anyone, and a released address is handed to another AWS customer.
 
@@ -4837,7 +5169,7 @@ The record names an OSS bucket, load balancer or CDN domain that none of the ent
 
 #### XP-043: Cloud DNS record points at GitHub Pages, but no repository in the entity publishes it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Cloud DNS zones and records · [GitHub docs](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages)
+**Severity:** High · **Spans providers** · **Reads:** Cloud DNS zones and records · [GitHub docs](https://docs.github.com/en/pages/configuring-a-custom-domain-for-your-github-pages-site/verifying-your-custom-domain-for-github-pages)
 
 The record sends visitors to GitHub Pages, yet none of the entity's GitHub organizations has a Pages site with this custom domain. Anyone can add the hostname to a Pages site of their own and serve content under your domain, unless the domain is verified in GitHub.
 
@@ -4850,7 +5182,7 @@ The record sends visitors to GitHub Pages, yet none of the entity's GitHub organ
 
 #### XP-044: Cloud DNS record points at GitLab Pages, but no Pages site in the entity uses it
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Cloud DNS zones and records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
+**Severity:** High · **Spans providers** · **Reads:** Cloud DNS zones and records · [GitLab docs](https://docs.gitlab.com/user/project/pages/custom_domains_ssl_tls_certification/)
 
 The record sends visitors to GitLab Pages on gitlab.com, yet none of the entity's GitLab groups has a Pages site with this domain. Anyone can add an unverified domain to a Pages site of their own and serve content under it.
 
@@ -4859,6 +5191,29 @@ The record sends visitors to GitLab Pages on gitlab.com, yet none of the entity'
 1. If the site was retired, delete the record in Cloud DNS.
 2. If it should be live, add and verify the domain on the right project's Pages settings.
 3. If the site belongs to a group that isn't in Keelson, add it to this entity.
+
+#### GCZ-005: Cloud DNS record points at a name that doesn't exist
+
+**Severity:** High · **Reads:** Cloud DNS zones and records, Public DNS lookups of Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) · [Google Cloud docs](https://cloud.google.com/dns/docs/records)
+
+Public DNS answers that the record's target doesn't exist (NXDOMAIN). When the target is a cloud or hosting provider's name (an app, a bucket, a CDN or Front Door endpoint), whoever creates a resource with that name next serves content, phishing pages or cookies under your hostname. Names a provider can't hand to someone else, such as a load balancer's, are rated lower.
+
+**How to fix**
+
+1. If the site was retired, delete the record in the zone in Cloud DNS.
+2. If it should be live, recreate the resource under the same name before someone else does, or point the record at the current one.
+3. If the target belongs to an account Keelson doesn't scan, check it there.
+
+#### GCZ-006: Cloud DNS delegates a subdomain to nameservers that don't serve it
+
+**Severity:** High · **Reads:** Cloud DNS zones and records, Public DNS lookups of Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) · [Google Cloud docs](https://cloud.google.com/dns/docs/records)
+
+The subdomain's NS records name nameservers that don't answer for it, or don't exist. At DNS services where anyone can create a zone for any name (Route 53, Cloud DNS, Azure DNS and others), someone can create the subdomain's zone until it lands on those nameservers, and then answer for the subdomain and everything under it. It is rated highest when no connected account of the entity has that zone.
+
+**How to fix**
+
+1. If the subdomain is no longer used, delete its NS records in the zone in Cloud DNS.
+2. If it is, point them at the nameservers of the zone that serves it now (shown on the zone at its DNS service), or recreate the zone there.
 
 ### Google Cloud: Platform
 
@@ -4946,7 +5301,7 @@ Move the function to a supported runtime version, test it, and deploy it again.
 
 #### GCM-001: Image in use has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Attack path** · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [Google Cloud docs](https://cloud.google.com/artifact-analysis/docs/container-scanning-overview)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [Google Cloud docs](https://cloud.google.com/artifact-analysis/docs/container-scanning-overview)
 
 A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
 
@@ -4958,7 +5313,7 @@ A package in the image has a vulnerability on CISA's list of known exploited vul
 
 #### GCM-002: Image in use has critical or high vulnerabilities with a fix
 
-**Severity:** High · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Google Cloud docs](https://cloud.google.com/artifact-analysis/docs/container-scanning-overview)
+**Severity:** High · **Way in on attack paths** · **Reads:** Artifact Registry repositories and their Docker images, Pulling images from Artifact Registry, for Trivy to scan, Connecting to Artifact Registry from where Keelson runs, to pull images, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [Google Cloud docs](https://cloud.google.com/artifact-analysis/docs/container-scanning-overview)
 
 The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
 
@@ -4989,6 +5344,16 @@ Google tells essential contacts about security incidents, leaked keys it found o
 **How to fix**
 
 In IAM & Admin → Essential Contacts (on the organization, so every project inherits it), add a team mailbox for the Security category.
+
+#### GCT-001: Security Command Center reports a threat
+
+**Severity:** High · **Reads:** Security Command Center's active findings about the project (none where it isn't activated) · [Google Cloud docs](https://cloud.google.com/security-command-center/docs/concepts-security-command-center-overview)
+
+Security Command Center's threat detectors watch the project's logs and workloads and report what looks like an attack under way: an anomalous grant, a service account key used from an unusual place, cryptocurrency mining, a known malicious domain. Each is activity, not a setting.
+
+**How to fix**
+
+Open the finding in Security Command Center and follow its next steps. When it is expected, mute it there or mark it here as accepted; when it isn't, treat it as an incident: disable the credentials it names and isolate the resource.
 
 #### GCN-007: VPC flow logs are off where instances run
 
@@ -5028,7 +5393,7 @@ In Google Chat → Chat apps, uncheck Allow users to add incoming webhooks, or a
 
 #### GWA-001: 2-Step Verification isn't enforced
 
-**Severity:** High · **Attack path** · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9176657)
+**Severity:** High · **Reads:** Security, Gmail, Drive, Calendar, Chat, Groups and Marketplace settings (Cloud Identity Policy API) · [Google Workspace docs](https://support.google.com/a/answer/9176657)
 
 People may sign in with a password alone. Phishing, password reuse and leaked password lists then lead straight into mail, files and everything signed in with Google, including Google Cloud.
 
@@ -5128,7 +5493,7 @@ In Security → Access and data control → API controls, uncheck Trust internal
 
 #### GWU-001: Super administrator without 2-Step Verification
 
-**Severity:** Critical · **Attack path** · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9011373)
+**Severity:** Critical · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9011373)
 
 This account can do everything in Workspace: read anyone's mail, reset any password, add administrators, and sign in to Google Cloud as an organization owner. It is protected by a password alone.
 
@@ -5138,7 +5503,7 @@ Have them enroll a security key or passkey now (myaccount.google.com → Securit
 
 #### GWU-002: Administrator without 2-Step Verification
 
-**Severity:** High · **Attack path** · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9011373)
+**Severity:** High · **Reads:** Users: administrators, 2-Step Verification, last sign-in and suspension · [Google Workspace docs](https://support.google.com/a/answer/9011373)
 
 This account holds an admin role (managing users, groups, devices or a service's settings) and is protected by a password alone. One phished password is an administrator.
 
@@ -5490,7 +5855,7 @@ In Security → Alert center → Rules (or Rules in the Admin console), turn on 
 
 #### GID-001: Organization doesn't require two-factor authentication
 
-**Severity:** High · **Attack path** · **Reads:** Organization settings · [GitHub docs](https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-two-factor-authentication-for-your-organization/requiring-two-factor-authentication-in-your-organization)
+**Severity:** High · **Reads:** Organization settings · [GitHub docs](https://docs.github.com/en/organizations/keeping-your-organization-secure/managing-two-factor-authentication-for-your-organization/requiring-two-factor-authentication-in-your-organization)
 
 Members can sign in with a password alone. A phished or reused password then gives someone your code, your Actions secrets and whatever those workflows deploy to.
 
@@ -5613,7 +5978,7 @@ Under the organization's Settings → Actions → General → Policies, choose A
 
 #### GAC-004: Pull requests from forks of private repositories get secrets or a write token
 
-**Severity:** High · **Attack path** · **Reads:** Workflow policy for fork pull requests · [GitHub docs](https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization#enabling-workflows-for-private-repository-forks)
+**Severity:** High · **Reads:** Workflow policy for fork pull requests · [GitHub docs](https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization#enabling-workflows-for-private-repository-forks)
 
 A workflow started by a pull request from a fork runs the fork's version of the workflow. Anyone who can fork a private repository can then read every secret the workflow can reach, or use its token to change the repository, before anyone reviews the change.
 
@@ -5623,7 +5988,7 @@ Under the organization's Settings → Actions → General, in the section for fo
 
 #### GAC-005: Public repository can run jobs on self-hosted runners
 
-**Severity:** High · **Attack path** · **Reads:** Self-hosted runners and runner groups, Public repositories' own self-hosted runners · [GitHub docs](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners#self-hosted-runner-security)
+**Severity:** High · **Reads:** Self-hosted runners and runner groups, Public repositories' own self-hosted runners · [GitHub docs](https://docs.github.com/en/actions/hosting-your-own-runners/managing-self-hosted-runners/about-self-hosted-runners#self-hosted-runner-security)
 
 A pull request to a public repository can change its workflows to run anything on your own machines, which sit inside your network with whatever credentials they hold. A runner that isn't ephemeral also keeps what the job left behind for the next job, including a backdoor.
 
@@ -5632,6 +5997,28 @@ A pull request to a public repository can change its workflows to run anything o
 1. Move the runners into a runner group that public repositories can't use: under the organization's Settings → Actions → Runner groups, untick Allow public repositories.
 2. Remove runners added to the public repository itself, under its Settings → Actions → Runners.
 3. If a public repository needs them, use ephemeral runners, limit the group to named workflows, and under Settings → Actions → General choose Require approval for all external contributors.
+
+#### GAC-006: Workflow runs a pull request's code with the repository's secrets
+
+**Severity:** Critical · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) · [GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#pull_request_target)
+
+The workflow starts on an event someone without write access can cause (pull_request_target, a comment, an issue, or a run that a pull request started), so it runs with the repository's secrets and a token that may write. It then checks out or downloads the pull request's code and runs something in it: a build, tests, an install, or one of its scripts. Whoever opens the pull request decides what that code does, and it runs with everything the job holds. GitHub runs workflows from forks on the pull_request event without secrets for this reason.
+
+**How to fix**
+
+1. Run untrusted code on the pull_request event, which gives a fork's code no secrets and a read-only token, and do the privileged part in a separate workflow that only reads the first one's results as data.
+2. If a job must take in the pull request's code, never run it: check it out into a folder of its own and only read files from there.
+3. Otherwise let the job run only for people with write access, with an `if:` on the author's association, or after a maintainer adds a label, and give it only the permissions and secrets it needs.
+
+#### GAC-007: Workflow puts text anyone can write into a script
+
+**Severity:** Critical · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) · [GitHub docs](https://docs.github.com/en/actions/concepts/security/script-injections)
+
+A ${{ }} expression in a run script, or in a github-script step's script, is replaced with its value before the script runs. The value here is text an outsider writes, such as an issue's title, a comment, or a pull request's branch name, so a title like `"; curl … | sh #` becomes a command that runs with the job's secrets and token.
+
+**How to fix**
+
+Pass the value through an environment variable and use it as one in the script: set env: TITLE: ${{ github.event.issue.title }} on the step, then write "$TITLE" (or process.env.TITLE in github-script), never ${{ … }} inside the script itself.
 
 ### GitHub: Secrets
 
@@ -5657,7 +6044,7 @@ In the repository's Settings → Code security, enable Push protection under Sec
 
 #### GSC-003: Leaked secret found in a repository and not resolved
 
-**Severity:** Critical · **Attack path** · **Reads:** Secret scanning alerts · [GitHub docs](https://docs.github.com/en/code-security/secret-scanning/managing-alerts-from-secret-scanning/resolving-alerts-from-secret-scanning)
+**Severity:** Critical · **Reads:** Secret scanning alerts · [GitHub docs](https://docs.github.com/en/code-security/secret-scanning/managing-alerts-from-secret-scanning/resolving-alerts-from-secret-scanning)
 
 GitHub found a credential in the code or its history. Anyone who can read the repository, or who cloned it before, can use it until it's revoked.
 
@@ -5668,7 +6055,7 @@ GitHub found a credential in the code or its history. Anyone who can read the re
 
 #### GIM-004: Credential stored inside an image
 
-**Severity:** High · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+**Severity:** High · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
 
@@ -5766,7 +6153,7 @@ Open the repository's Security → Dependabot alerts, update the packages, or di
 
 #### GDP-001: Dependency has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Attack path** · **Reads:** Manifest and lock files, for each repository's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype) · [GitHub docs](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/about-supply-chain-security)
+**Severity:** Critical · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype) · [GitHub docs](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/about-supply-chain-security)
 
 A package this repository uses has a vulnerability in CISA's catalog of known exploited vulnerabilities: attackers are using it now, with tools that are already public. Anything built from this code that runs the package is exposed.
 
@@ -5778,7 +6165,7 @@ A package this repository uses has a vulnerability in CISA's catalog of known ex
 
 #### GDP-002: Dependency has a critical or high vulnerability
 
-**Severity:** High · **Reads:** Manifest and lock files, for each repository's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype) · [GitHub docs](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/about-supply-chain-security)
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype) · [GitHub docs](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/about-supply-chain-security)
 
 A package this repository uses has a published vulnerability rated critical or high, or one that FIRST's EPSS rates likely to be exploited soon. How to exploit it is public, so whatever is built from this code inherits it until the package is upgraded.
 
@@ -5790,7 +6177,7 @@ A package this repository uses has a published vulnerability rated critical or h
 
 #### GDP-003: Dependency is a known malicious package
 
-**Severity:** Critical · **Attack path** · **Reads:** Manifest and lock files, for each repository's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype) · [GitHub docs](https://docs.github.com/en/code-security/security-advisories/working-with-global-security-advisories-from-the-github-advisory-database/about-the-github-advisory-database)
+**Severity:** Critical · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype) · [GitHub docs](https://docs.github.com/en/code-security/security-advisories/working-with-global-security-advisories-from-the-github-advisory-database/about-the-github-advisory-database)
 
 The package is listed as malware: published to steal credentials, open a backdoor or run code when it's installed. Installing it is enough, so every developer machine and CI runner that installed this version may be compromised.
 
@@ -5802,7 +6189,7 @@ The package is listed as malware: published to steal credentials, open a backdoo
 
 #### GDP-004: Workflows run third-party actions by a tag that can be moved
 
-**Severity:** Low · **Reads:** Manifest and lock files, for each repository's SBOM (never the code) · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions)
+**Severity:** Low · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) · [GitHub docs](https://docs.github.com/en/actions/security-for-github-actions/security-guides/security-hardening-for-github-actions#using-third-party-actions)
 
 A tag such as v4 can be pointed at different code at any time, by the action's owner or by whoever takes over their account. Workflows run that code with the repository's token and secrets, as happened with tj-actions/changed-files in 2025. A commit SHA can't be moved.
 
@@ -5812,7 +6199,7 @@ Pin each third-party action to the full commit SHA of the release you use, with 
 
 #### GDP-005: Project installs dependencies without a lock file
 
-**Severity:** Low · **Reads:** Manifest and lock files, for each repository's SBOM (never the code) · [GitHub docs](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/dependency-graph-supported-package-ecosystems)
+**Severity:** Low · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) · [GitHub docs](https://docs.github.com/en/code-security/supply-chain-security/understanding-your-software-supply-chain/dependency-graph-supported-package-ecosystems)
 
 Without a lock file, or with version ranges in a requirements file, every install takes whatever version is newest at that moment. A malicious or broken release reaches your builds without anyone changing the code, and Keelson can't check those versions for vulnerabilities.
 
@@ -5822,7 +6209,7 @@ Commit the lock file your package manager writes (package-lock.json, yarn.lock, 
 
 #### GLI-001: Dependency under a strong copyleft license
 
-**Severity:** Low · **Reads:** Manifest and lock files, for each repository's SBOM (never the code), Software bill of materials (Anchore Syft), Dependency licenses (Anchore Grant) · [GitHub docs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository)
+**Severity:** Low · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Software bill of materials (Anchore Syft), Dependency licenses (Anchore Grant) · [GitHub docs](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/licensing-a-repository)
 
 The package's license (such as GPL or AGPL) requires software that includes it to be released under the same terms when it's distributed, or for AGPL and SSPL when it's offered over a network. A repository that isn't under a compatible license may have to release its own code, or remove the package.
 
@@ -5832,7 +6219,7 @@ Check with whoever looks after licensing whether this use is allowed: it depends
 
 #### GIM-001: Image in use has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Attack path** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
 
@@ -5844,7 +6231,7 @@ A package in the image has a vulnerability on CISA's list of known exploited vul
 
 #### GIM-002: Image in use has critical or high vulnerabilities with a fix
 
-**Severity:** High · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+**Severity:** High · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
 
@@ -6023,7 +6410,7 @@ In the webhook's settings (Settings → Webhooks), turn on Enable SSL verificati
 
 #### GLD-001: Dependency has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Attack path** · **Reads:** Manifest and lock files and CI configuration, for each project's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype) · [GitLab docs](https://docs.gitlab.com/user/application_security/dependency_scanning/)
+**Severity:** Critical · **Reads:** Manifest and lock files and CI configuration, for each project's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype) · [GitLab docs](https://docs.gitlab.com/user/application_security/dependency_scanning/)
 
 A package this repository uses has a vulnerability in CISA's catalog of known exploited vulnerabilities: attackers are using it now, with tools that are already public. Anything built from this code that runs the package is exposed.
 
@@ -6047,7 +6434,7 @@ A package this repository uses has a published vulnerability rated critical or h
 
 #### GLD-003: Dependency is a known malicious package
 
-**Severity:** Critical · **Attack path** · **Reads:** Manifest and lock files and CI configuration, for each project's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype)
+**Severity:** Critical · **Reads:** Manifest and lock files and CI configuration, for each project's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype)
 
 The package is listed as malware: published to steal credentials, open a backdoor or run code when it's installed. Installing it is enough, so every developer machine and CI runner that installed this version may be compromised.
 
@@ -6091,7 +6478,7 @@ Check with whoever looks after licensing whether this use is allowed: it depends
 
 #### GLM-001: Image in use has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Attack path** · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
+**Severity:** Critical · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
 
 A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
 
@@ -6252,6 +6639,30 @@ A deploy key belongs to no person, never expires and isn't covered by two-factor
 2. If the key only fetches code, delete it and add it again without Enable Write Access.
 3. Remove keys nobody can name an owner for.
 
+### Gitea: Deployments
+
+#### TEA-001: Workflow runs a pull request's code with the repository's secrets
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+The workflow starts on an event someone without write access can cause (pull_request_target, a comment, an issue, or a run that a pull request started), so it runs with the repository's secrets and a token that may write. It then checks out or downloads the pull request's code and runs something in it: a build, tests, an install, or one of its scripts. Whoever opens the pull request decides what that code does, and it runs with everything the job holds. Gitea Actions runs workflows from forks on the pull_request event without secrets for this reason.
+
+**How to fix**
+
+1. Run untrusted code on the pull_request event, which gives a fork's code no secrets and a read-only token, and do the privileged part in a separate workflow that only reads the first one's results as data.
+2. If a job must take in the pull request's code, never run it: check it out into a folder of its own and only read files from there.
+3. Otherwise let the job run only for people with write access, with an `if:` on the author's association, or after a maintainer adds a label, and give it only the permissions and secrets it needs.
+
+#### TEA-002: Workflow puts text anyone can write into a script
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+A ${{ }} expression in a run script, or in a github-script step's script, is replaced with its value before the script runs. The value here is text an outsider writes, such as an issue's title, a comment, or a pull request's branch name, so a title like `"; curl … | sh #` becomes a command that runs with the job's secrets and token.
+
+**How to fix**
+
+Pass the value through an environment variable and use it as one in the script: set env: TITLE: ${{ github.event.issue.title }} on the step, then write "$TITLE" (or process.env.TITLE in github-script), never ${{ … }} inside the script itself.
+
 ### Gitea: Secrets
 
 #### TEH-001: Webhook delivers over plain HTTP
@@ -6270,7 +6681,7 @@ Each delivery carries commit messages, branch names, people's names and email ad
 
 #### TED-001: Dependency has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Attack path** · **Reads:** Manifest and lock files, for each repository's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype)
+**Severity:** Critical · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype)
 
 A package this repository uses has a vulnerability in CISA's catalog of known exploited vulnerabilities: attackers are using it now, with tools that are already public. Anything built from this code that runs the package is exposed.
 
@@ -6282,7 +6693,7 @@ A package this repository uses has a vulnerability in CISA's catalog of known ex
 
 #### TED-002: Dependency has a critical or high vulnerability
 
-**Severity:** High · **Reads:** Manifest and lock files, for each repository's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype)
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype)
 
 A package this repository uses has a published vulnerability rated critical or high, or one that FIRST's EPSS rates likely to be exploited soon. How to exploit it is public, so whatever is built from this code inherits it until the package is upgraded.
 
@@ -6294,7 +6705,7 @@ A package this repository uses has a published vulnerability rated critical or h
 
 #### TED-003: Dependency is a known malicious package
 
-**Severity:** Critical · **Attack path** · **Reads:** Manifest and lock files, for each repository's SBOM (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype)
+**Severity:** Critical · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Software bill of materials (Anchore Syft), Known vulnerabilities in dependencies (Anchore Grype)
 
 The package is listed as malware: published to steal credentials, open a backdoor or run code when it's installed. Installing it is enough, so every developer machine and CI runner that installed this version may be compromised.
 
@@ -6306,7 +6717,7 @@ The package is listed as malware: published to steal credentials, open a backdoo
 
 #### TED-004: Workflows run third-party actions by a tag that can be moved
 
-**Severity:** Low · **Reads:** Manifest and lock files, for each repository's SBOM (never the code) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+**Severity:** Low · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
 
 A tag such as v4 can be pointed at different code at any time, by the action's owner or by whoever takes over their account. Workflows run that code with the repository's token and secrets, as happened with tj-actions/changed-files in 2025. A commit SHA can't be moved.
 
@@ -6316,7 +6727,7 @@ Pin each third-party action to the full commit SHA of the release you use, with 
 
 #### TED-005: Project installs dependencies without a lock file
 
-**Severity:** Low · **Reads:** Manifest and lock files, for each repository's SBOM (never the code)
+**Severity:** Low · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code)
 
 Without a lock file, or with version ranges in a requirements file, every install takes whatever version is newest at that moment. A malicious or broken release reaches your builds without anyone changing the code, and Keelson can't check those versions for vulnerabilities.
 
@@ -6326,7 +6737,7 @@ Commit the lock file your package manager writes (package-lock.json, yarn.lock, 
 
 #### TED-006: Dependency under a strong copyleft license
 
-**Severity:** Low · **Reads:** Manifest and lock files, for each repository's SBOM (never the code), Software bill of materials (Anchore Syft), Dependency licenses (Anchore Grant)
+**Severity:** Low · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Software bill of materials (Anchore Syft), Dependency licenses (Anchore Grant)
 
 The package's license (such as GPL or AGPL) requires software that includes it to be released under the same terms when it's distributed, or for AGPL and SSPL when it's offered over a network. A repository that isn't under a compatible license may have to release its own code, or remove the package.
 
@@ -6384,7 +6795,7 @@ In the rule for the default branch (Settings → Branches), turn on Block merge 
 
 #### NSV-001: Database or cache open to the internet
 
-**Severity:** High · **Attack path** · **Reads:** What Shodan has seen on the entity's addresses · [Internet docs](https://help.shodan.io/the-basics/what-is-shodan)
+**Severity:** High · **Way in on attack paths** · **Reads:** What Shodan has seen on the entity's addresses · [Internet docs](https://help.shodan.io/the-basics/what-is-shodan)
 
 Shodan reached a database, cache or message broker on this address from the internet. Anyone can try passwords against it, use any vulnerability in it, or, for stores that need no password by default (Redis, MongoDB, Elasticsearch, Memcached, etcd, CouchDB), read and change the data directly.
 
@@ -6396,7 +6807,7 @@ Shodan reached a database, cache or message broker on this address from the inte
 
 #### NSV-002: Remote administration open to the internet
 
-**Severity:** High · **Attack path** · **Reads:** What Shodan has seen on the entity's addresses · [Internet docs](https://help.shodan.io/the-basics/what-is-shodan)
+**Severity:** High · **Way in on attack paths** · **Reads:** What Shodan has seen on the entity's addresses · [Internet docs](https://help.shodan.io/the-basics/what-is-shodan)
 
 Shodan reached a way to log in to or control this machine (SSH, Remote Desktop, VNC, SMB, a Docker or Kubernetes API) from the internet. These are tried with stolen and guessed passwords around the clock, and an unauthenticated Docker API or Kubelet is a way to run code at once.
 
@@ -6408,7 +6819,7 @@ Shodan reached a way to log in to or control this machine (SSH, Remote Desktop, 
 
 #### NSV-003: Software with known vulnerabilities on an address the entity uses
 
-**Severity:** Medium · **Reads:** What Shodan has seen on the entity's addresses · [Internet docs](https://help.shodan.io/the-basics/what-is-shodan)
+**Severity:** Medium · **Way in on attack paths** · **Reads:** What Shodan has seen on the entity's addresses · [Internet docs](https://help.shodan.io/the-basics/what-is-shodan)
 
 Shodan matched the software it saw on this address to published vulnerabilities (CVEs). Shodan judges by the version the software announces, so a patched build can be listed by mistake, but attackers search Shodan the same way to find targets.
 
@@ -6420,7 +6831,7 @@ Shodan matched the software it saw on this address to published vulnerabilities 
 
 #### XP-012: Origin of a proxied hostname can be found on Shodan
 
-**Severity:** Medium · **Attack path** · **Spans providers** · **Reads:** What Shodan has seen on the entity's addresses, Domains, DNS records and addresses of the entity's other accounts · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
+**Severity:** Medium · **Spans providers** · **Reads:** What Shodan has seen on the entity's addresses, Domains, DNS records and addresses of the entity's other accounts · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
 
 The hostname is proxied through Cloudflare to hide its origin, but Shodan lists the origin's address with the entity's hostnames, usually from the certificate the origin answers with. Anyone can search Shodan for the hostname, find the origin and send traffic straight to it, past the WAF, rate limits and Access.
 
@@ -6433,7 +6844,7 @@ The hostname is proxied through Cloudflare to hide its origin, but Shodan lists 
 
 #### XP-013: Load balancer's target can be reached without the load balancer
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Load balancers, their rules and targets, and security groups in the entity's AWS accounts · [AWS docs](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-update-security-groups.html)
+**Severity:** High · **Spans providers** · **Reads:** Load balancers, their rules and targets, and security groups in the entity's AWS accounts · [AWS docs](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-update-security-groups.html)
 
 The entity's hostname goes through a load balancer, but a target behind it has its own public address and security groups that let anyone reach the port it serves on. Anyone who finds that address (Shodan, certificate logs, an old DNS record) skips the load balancer and everything on it: the WAF, rate limits, TLS settings, and any sign-in the rule requires. Critical when the rule signs visitors in first: the application is reachable without signing in.
 
@@ -6455,7 +6866,7 @@ If the application is retired, delete the rule and its target group. If it is st
 
 #### XP-025: Alibaba Cloud load balancer's backend server can be reached without the load balancer
 
-**Severity:** High · **Attack path** · **Spans providers** · **Reads:** Load balancers, their rules and targets, and security groups in the entity's AWS accounts · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/slb/application-load-balancer/user-guide/add-an-alb-instance-to-a-security-group)
+**Severity:** High · **Spans providers** · **Reads:** Load balancers, their rules and targets, and security groups in the entity's AWS accounts · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/slb/application-load-balancer/user-guide/add-an-alb-instance-to-a-security-group)
 
 The entity's hostname goes through an Alibaba Cloud load balancer, but a backend server behind it has its own public address and security groups that let anyone reach the port it serves on. Anyone who finds that address (Shodan, certificate logs, an old DNS record) skips the load balancer and everything on it: WAF, access control lists and TLS settings.
 

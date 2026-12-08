@@ -20,7 +20,7 @@ export const FINDER_CATEGORY_TEXT: Record<FinderCategory, string> = {
   Storage: "Buckets and file systems",
   Databases: "Managed databases and caches",
   Networking: "Load balancers, networks, rules and public addresses",
-  Edge: "CDNs, distributions and what answers visitors",
+  Edge: "CDNs, distributions, APIs and what answers visitors",
   DNS: "Zones and the names in them",
   Code: "Repositories",
   Identity: "Users, roles and groups",

@@ -303,7 +303,8 @@ function AwsTokenHelp({ c }: { c?: Connect }) {
   const images = (
     <>
       To have ECR images scanned, also allow {mono("ecr:GetAuthorizationToken")}, {mono("ecr:BatchGetImage")} and {mono("ecr:GetDownloadUrlForLayer")}: they
-      only read, and let Trivy pull an image to look inside it.
+      only read, and let Trivy pull an image to look inside it. To have Amplify apps' environment variables checked for credentials, also allow{" "}
+      {mono("amplify:ListApps")} and {mono("amplify:ListBranches")}, which SecurityAudit leaves out.
     </>
   );
   const steps: Record<string, React.ReactNode[]> = {
@@ -490,7 +491,8 @@ function AwsRoleSetup({ c }: { c?: Connect }) {
       <p className="m-0 text-sm text-kumo-default">
         Create the role <span className="font-mono">{t.roleName}</span> in each account to scan. It trusts{" "}
         <span className="font-mono break-all">{t.identity}</span>, only with {c?.targetName ? `${c.targetName}'s` : "the entity's"} external ID, so no other
-        entity on this Keelson can use it. Each session Keelson takes is limited to SecurityAudit and the ECR pull actions, whatever else the role allows.
+        entity on this Keelson can use it. Each session Keelson takes is limited to SecurityAudit, the ECR pull actions and the Amplify reads, whatever else the
+        role allows.
       </p>
       <div className="flex flex-col gap-1">
         <span className="text-sm font-medium text-kumo-default">External ID</span>

@@ -39,6 +39,7 @@ export const gcp: Provider = {
           ownedDomains: hostedDomains(inv),
           addressHistory: history,
           images: inv.containerImages?.snapshot,
+          securityCenter: evaluation.securityCenter,
         },
         coverage: [...client.coverage.values()].map((c) =>
           c.ok ? c : { ...c, skippedChecks: GCP_CHECKS.filter((ch) => ch.requires?.includes(c.key)).map((ch) => ch.id) },

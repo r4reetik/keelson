@@ -557,7 +557,7 @@ describe("findings say whose addresses a rule lets in", () => {
       assert.ok(filterFindings(aws, { admits: "netskope" }).some((f) => f.fingerprint === ssh.fingerprint));
       assert.ok(!filterFindings(aws, { admits: "Partner bank" }).some((f) => f.fingerprint === ssh.fingerprint));
       const csv = await (await t.call(`/api/export/findings.csv?scope=a:${MOCK_AWS_ACCOUNT}`)).text();
-      assert.ok(csv.split("\r\n")[0].endsWith(",admits"));
+      assert.ok(csv.split("\r\n")[0].split(",").includes("admits"));
       assert.ok(csv.includes("Head office; Zero trust egress; Internet"));
 
       // The single finding's page labels it the same way.

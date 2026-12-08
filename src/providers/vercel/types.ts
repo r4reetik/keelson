@@ -4,6 +4,7 @@
 // webhook secret.
 
 import type { VercelSourceKey } from "./sources.ts";
+import type { DanglingLookups } from "../../core/dangling-dns.ts";
 
 /** Who a protection setting covers, in Vercel's words. */
 export type DeploymentType = "all" | "all_except_custom_domains" | "preview" | "prod_deployment_urls_and_all_previews" | "production";
@@ -128,6 +129,18 @@ export interface VercelDomain {
   renew: boolean | null;
   expiresAt: number | null;
   nameservers: string[];
+  /**
+   * The domain's CNAME, ALIAS and NS records, named in full, when Vercel serves its DNS (nothing else is kept); null
+   * when they couldn't be read; absent when Vercel doesn't serve the domain's DNS, or from scans made before they were read.
+   */
+  dns?: VercelDnsRecord[] | null;
+}
+
+export interface VercelDnsRecord {
+  /** The full name, lowercase, without the trailing dot. */
+  name: string;
+  type: string;
+  value: string;
 }
 
 export interface VercelCert {
@@ -171,6 +184,8 @@ export interface VercelInventory {
   tokens: VercelToken[] | null;
   projects: VercelProject[];
   domains: VercelDomain[] | null;
+  /** What public DNS says about Vercel DNS's CNAME targets and delegated subdomains (src/core/dangling-dns.ts); absent when not asked. */
+  dangling?: DanglingLookups | null;
   certs: VercelCert[] | null;
   drains: VercelDrain[] | null;
   webhooks: VercelWebhook[] | null;

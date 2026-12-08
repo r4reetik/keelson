@@ -16,6 +16,7 @@
 
 import { AlibabaError, type AlibabaClient, type Json } from "./client.ts";
 import { ruleText } from "./checks/define.ts";
+import { groupThrough } from "./paths.ts";
 import type { AlibabaInventory } from "./types.ts";
 import { pickImages, scanImages, type Foreign, type RegistryImage } from "../../core/images.ts";
 import type { RegistryLogin } from "../../core/trivy.ts";
@@ -52,6 +53,8 @@ export interface AlibabaContainerGroup {
   running: boolean;
   publicIp: string | null;
   securityGroup: string | null;
+  /** The vSwitch it runs in, whose network ACL filters what reaches it. Absent in older scans. */
+  vSwitchId?: string | null;
   containers: { name: string; image: string }[];
 }
 
@@ -179,17 +182,20 @@ export async function readContainerGroups(client: AlibabaClient, regions: string
         if (!token) break;
       }
       // Only names and images leave this function: each container's environment variables come with their values.
-      return groups.map((g) => ({
-        id: String(g.ContainerGroupId ?? ""),
-        name: String(g.ContainerGroupName ?? g.ContainerGroupId ?? ""),
-        region,
-        running: String(g.Status) === "Running",
-        publicIp: typeof g.InternetIp === "string" && g.InternetIp ? g.InternetIp : null,
-        securityGroup: typeof g.SecurityGroupId === "string" && g.SecurityGroupId ? g.SecurityGroupId : null,
-        containers: list(g.Containers)
-          .map((c) => ({ name: String(c?.Name ?? ""), image: String(c?.Image ?? "") }))
-          .filter((c) => c.image),
-      }));
+      return groups.map(
+        (g): AlibabaContainerGroup => ({
+          id: String(g.ContainerGroupId ?? ""),
+          name: String(g.ContainerGroupName ?? g.ContainerGroupId ?? ""),
+          region,
+          running: String(g.Status) === "Running",
+          publicIp: typeof g.InternetIp === "string" && g.InternetIp ? g.InternetIp : null,
+          securityGroup: typeof g.SecurityGroupId === "string" && g.SecurityGroupId ? g.SecurityGroupId : null,
+          vSwitchId: typeof g.VSwitchId === "string" && g.VSwitchId ? g.VSwitchId : null,
+          containers: list(g.Containers)
+            .map((c) => ({ name: String(c?.Name ?? ""), image: String(c?.Image ?? "") }))
+            .filter((c) => c.image),
+        }),
+      );
     });
     if (got) out.push(...got);
     else complete = false;
@@ -208,7 +214,9 @@ export function workloadLinks(inv: AlibabaInventory): WorkloadLink[] | null {
   for (const g of inv.containerGroups) {
     if (!g.running || !g.containers.length) continue;
     const region = inv.regions.find((r) => r.name === g.region);
-    const group = region?.securityGroups?.find((s) => s.id === g.securityGroup);
+    const found = region?.securityGroups?.find((s) => s.id === g.securityGroup);
+    // Its group as its vSwitch's network ACL and Cloud Firewall leave it: a rule they keep the internet from isn't a way in.
+    const group = region && found ? groupThrough(inv, region, g, found).group : found;
     const via = g.publicIp && group?.open.length ? [`a public address, with ${ruleText(group.open[0])} in ${group.name || group.id}`] : [];
     const internet = via.length ? true : g.publicIp && !group ? null : false;
     // Pods of one deployment differ only in their generated suffix.

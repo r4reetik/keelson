@@ -13,7 +13,6 @@ export default defineChecks(
       severity: "medium",
       docs: "https://vercel.com/docs/deployment-protection#understanding-deployment-protection-by-environment",
       requires: ["projects", "projectDomains"],
-      attackPath: true,
       title: "Cloudflare's protection can be skipped through the *.vercel.app URL",
       why: "The custom domain is proxied through Cloudflare, so Cloudflare's WAF, rate limits and bot rules guard it. The same site also answers on public *.vercel.app deployment URLs, which go straight to Vercel without any of that.",
       fix: "In the Vercel project's Settings → Deployment Protection, choose Standard Protection so only the custom domain is public. Then traffic can only reach the site through Cloudflare.",

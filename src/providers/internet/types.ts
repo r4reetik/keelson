@@ -4,6 +4,7 @@
 // discover.ts, judged by checks/, and stored for the Attack surface page by views.ts.
 
 import type { AwsExposureLink, AwsLoadBalancerLink, DnsHostRecord } from "../../shared/api.ts";
+import type { HostVulnLink } from "../../shared/hosts.ts";
 import type { ProviderId } from "../../shared/providers.ts";
 import type { Related } from "../../core/types.ts";
 import type { InternetSourceKey } from "./sources.ts";
@@ -74,12 +75,16 @@ export interface ShodanService {
 export interface ShodanVuln {
   id: string;
   cvss: number | null;
+  /** The ports whose banner Shodan listed it on (the full API only): which service it is about. */
+  ports?: number[];
 }
 
 export interface ShodanView {
   ports: number[];
   /** Product and version per port. InternetDB doesn't give them, only the full API does. */
   services: ShodanService[];
+  /** The software InternetDB names on the address by CPE ("openbsd:openssh"), when it has no products per port. */
+  products?: string[];
   vulns: ShodanVuln[];
   /** Hostnames Shodan ties to the address, limited to names under the entity's domains. */
   hostnames: string[];
@@ -114,4 +119,10 @@ export interface InternetInventory {
   exposure: AwsExposureLink[];
   /** How Amass ran, when it did: how many names it found that nothing else had. */
   amass: { names: number; added: number; minutes: number } | null;
+  /**
+   * What the entity's clouds know from inside the servers on its public addresses (Amazon Inspector, or a package
+   * inventory matched with Grype), to confirm or set aside the vulnerabilities Shodan guessed. An address without an
+   * entry is unknown from inside.
+   */
+  inside: HostVulnLink[];
 }
