@@ -102,6 +102,10 @@ export interface MapEdge {
   proxied?: boolean;
   /** The target has a public address anyone can reach on the port it serves on: the load balancer can be skipped. */
   bypass?: boolean;
+  /** The load balancer's target groups it forwards through ("web-tg"). */
+  groups?: string[];
+  /** The conditions of the load balancer's rules that send requests this way ("api.example.com /v1/*"); absent for its default. */
+  rules?: string[];
 }
 
 export interface MapView {

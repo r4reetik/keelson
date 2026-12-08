@@ -30,6 +30,8 @@ export * from "./lib/media.ts";
 export * from "../../src/shared/search.ts";
 export * from "../../src/shared/map.ts";
 export * from "../../src/shared/map-layout.ts";
+export * from "../../src/shared/reach.ts";
+export * from "../../src/shared/finder.ts";
 
 import type { SeverityCounts } from "../../src/shared/severity.ts";
 export type Counts = SeverityCounts;

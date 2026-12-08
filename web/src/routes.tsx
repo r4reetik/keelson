@@ -22,6 +22,7 @@ import {
   GlobeIcon,
   GraphIcon,
   ListChecksIcon,
+  MagnifyingGlassIcon,
   StackIcon,
   ShieldWarningIcon,
   UsersIcon,
@@ -29,12 +30,13 @@ import {
 } from "@phosphor-icons/react";
 
 /**
- * The sidebar's sections, in order. Posture is what's wrong and what's being done about it, for every platform.
- * Inventory is what each platform has (one page per platform). Insights are what a platform reports besides
- * its configuration. Manage is Keelson itself: what it scans, with which checks, when, and who can sign in.
+ * The sidebar's sections, in order, by the question each answers. Posture: what's wrong and what's being done about
+ * it. Exposure: what the outside reaches, and how. Inventory: what there is, starting from one place across every
+ * platform (the Resource finder), then each platform's own page. Supply chain: what the code and images are made of.
+ * Insights: what a platform reports besides its configuration. Manage: Keelson itself.
  */
-export type NavGroup = "Posture" | "Inventory" | "Insights" | "Manage";
-export const NAV_GROUPS: NavGroup[] = ["Posture", "Inventory", "Insights", "Manage"];
+export type NavGroup = "Posture" | "Exposure" | "Inventory" | "Supply chain" | "Insights" | "Manage";
+export const NAV_GROUPS: NavGroup[] = ["Posture", "Exposure", "Inventory", "Supply chain", "Insights", "Manage"];
 
 export interface RouteDef {
   /** A path, or a pattern with `:param` segments. */
@@ -73,13 +75,6 @@ export const ROUTES: RouteDef[] = [
     parent: "/findings",
     page: page(() => import("./pages/Finding.tsx"), "FindingPage"),
   },
-  {
-    path: "/map",
-    label: "Map",
-    group: "Posture",
-    icon: GraphIcon,
-    page: page(() => import("./pages/Map.tsx"), "MapPage"),
-  },
   { path: "/triaged", label: "Triaged", group: "Posture", icon: ClipboardTextIcon, page: page(() => import("./pages/Triaged.tsx"), "TriagedPage") },
   {
     path: "/compliance",
@@ -87,6 +82,28 @@ export const ROUTES: RouteDef[] = [
     group: "Posture",
     icon: SealCheckIcon,
     page: page(() => import("./pages/Compliance.tsx"), "CompliancePage"),
+  },
+  {
+    path: "/map",
+    label: "Map",
+    group: "Exposure",
+    icon: GraphIcon,
+    page: page(() => import("./pages/Map.tsx"), "MapPage"),
+  },
+  {
+    path: "/surface",
+    label: "Attack surface",
+    group: "Exposure",
+    icon: BroadcastIcon,
+    // Shown for every platform, unlike inventory pages: before Sonar watches an entity, the page is how it's found.
+    page: page(() => import("./pages/Surface.tsx"), "SurfacePage"),
+  },
+  {
+    path: "/find",
+    label: "Resource finder",
+    group: "Inventory",
+    icon: MagnifyingGlassIcon,
+    page: page(() => import("./pages/Finder.tsx"), "FinderPage"),
   },
   {
     path: "/zones",
@@ -131,7 +148,7 @@ export const ROUTES: RouteDef[] = [
   {
     path: "/dependencies",
     label: "Dependencies",
-    group: "Inventory",
+    group: "Supply chain",
     icon: PackageIcon,
     providers: ["github", "gitlab", "gitea"],
     page: page(() => import("./pages/Dependencies.tsx"), "DependenciesPage"),
@@ -139,7 +156,7 @@ export const ROUTES: RouteDef[] = [
   {
     path: "/images",
     label: "Images",
-    group: "Inventory",
+    group: "Supply chain",
     icon: CubeFocusIcon,
     providers: ["aws", "alibaba", "gcp", "github", "gitlab"],
     page: page(() => import("./pages/Images.tsx"), "ImagesPage"),
@@ -147,7 +164,7 @@ export const ROUTES: RouteDef[] = [
   {
     path: "/images/view",
     label: "Image",
-    group: "Inventory",
+    group: "Supply chain",
     icon: CubeFocusIcon,
     hidden: true,
     parent: "/images",
@@ -163,14 +180,6 @@ export const ROUTES: RouteDef[] = [
     parent: "/repositories",
     providers: ["github", "gitlab", "gitea"],
     page: page(() => import("./pages/Repository.tsx"), "RepositoryPage"),
-  },
-  {
-    path: "/surface",
-    label: "Attack surface",
-    group: "Inventory",
-    icon: BroadcastIcon,
-    // Shown for every platform, unlike other inventory pages: before Sonar watches an entity, the page is how it's found.
-    page: page(() => import("./pages/Surface.tsx"), "SurfacePage"),
   },
   {
     path: "/activity",

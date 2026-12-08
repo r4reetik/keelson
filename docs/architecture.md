@@ -427,6 +427,23 @@ beside each column, and a short arrow from that line into each thing it reaches,
 page (`web/src/pages/Map.tsx`) draws that layout, pans and zooms it by a CSS transform, and lights a path by
 setting attributes on the elements already drawn, so pointing at a box redraws nothing.
 
+## Paths: how a thing is reached
+
+Every page that shows a thing (an image, a finding, a resource, a zone's names, a project, a repository, an address
+on the Attack surface page) can say how it is reached, and they all ask `GET /api/reach`. The answer is a walk over
+the entity's map, not a model of its own (`src/shared/reach.ts`): back from the thing over the lines a load balancer
+forwards along, to every step whose own rules let someone in or that a name in public DNS leads to. Each path is
+who can send the request (by the known addresses), the names that resolve to its first step, and each step after it
+with the listener and port, the rule's conditions and the target group that send requests on. An ECS service keeps
+its target groups' names, so a load balancer's line into the service says which group it is. The other way, what a
+thing leads to, is a tree. The Map's side panel works the same out from the map it already holds.
+
+The Resource finder (`GET /api/finder`) lists everything the accounts in view hold, on every platform, from the same
+snapshots: resource rows, zones, hostnames, projects, repositories, workloads and images, one row each, counted by
+kind and paged on the server. An address, a range or a hostname typed into it is looked up in each entity apart:
+what holds it, which load balancer forwards to it, which names point at it, which rules let it in, whose it is by
+the known addresses, and whether an account released it.
+
 ## Search across the app
 
 The palette in the top bar (Ctrl+K, ⌘K or "/") asks `GET /api/search?q=…&part=quick|deep` for the scope on screen,

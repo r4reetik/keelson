@@ -689,6 +689,8 @@ function ecsWorkloads(inv: AwsInventory, account: string): WorkloadLink[] {
         internet: via.length ? true : unknown ? null : false,
         via,
         loadBalancers: front.map((lb) => lb.dnsName),
+        // By name: a target group's ARN carries the account's ID.
+        targetGroups: s.targetGroups.map((arn) => r.targetGroups?.find((g) => g.arn === arn)?.name ?? arn.split("/")[1] ?? "").filter(Boolean),
       };
     }),
   );

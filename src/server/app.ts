@@ -28,6 +28,8 @@ import { complianceRoutes } from "./routes/compliance.ts";
 import { imageBuildRoutes, imageRoutes } from "./routes/images.ts";
 import { searchRoutes } from "./routes/search.ts";
 import { mapRoutes } from "./routes/map.ts";
+import { reachRoutes } from "./routes/reach.ts";
+import { finderRoutes } from "./routes/finder.ts";
 import { passwordRefusal, ssoRoutes } from "./routes/sso.ts";
 import { SingleSignOn } from "./sso.ts";
 
@@ -61,6 +63,7 @@ export function createApp(ctx: AppContext) {
   networkRoutes(authed, ctx);
   addressRoutes(authed, ctx);
   findingRoutes(configured, ctx);
+  reachRoutes(configured, ctx);
   dependencyRoutes(configured, ctx);
   imageBuildRoutes(configured, ctx);
   dashboardRoutes(scoped, ctx);
@@ -70,6 +73,7 @@ export function createApp(ctx: AppContext) {
   imageRoutes(scoped, ctx);
   searchRoutes(scoped, ctx);
   mapRoutes(scoped, ctx);
+  finderRoutes(scoped, ctx);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
   app.get("*", (c) => serveWeb(c, ctx.webDir));

@@ -318,6 +318,8 @@ export interface WorkloadLink {
   via: string[];
   /** DNS names of the load balancers in front of it, so hostnames can be followed to it. */
   loadBalancers: string[];
+  /** The names of the target groups it registers in, so a load balancer's rules are followed to it; absent where the platform has none, and in older scans. */
+  targetGroups?: string[];
 }
 
 /** An image a GitHub repository's workflows build and push. */

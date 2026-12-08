@@ -13,6 +13,7 @@ import { MoreNames } from "../components/full-list.tsx";
 import { CopyMenu, DownloadCsvButton, SelectPage, SelectRow, SelectionBar, downloadCsv, useSelection } from "../components/selection.tsx";
 import { SearchBox } from "../components/search.tsx";
 import { usePaged } from "../components/paging.tsx";
+import { ReachButton, reachQuery } from "../components/reach.tsx";
 
 const TITLE = "Repositories";
 const DESCRIPTION =
@@ -266,6 +267,16 @@ export function RepositoriesPage() {
                         {r.archived && <Badge variant="neutral">Archived</Badge>}
                       </span>
                       {multi && <div className="max-w-80 truncate text-sm text-kumo-subtle">{r.account}</div>}
+                      {r.accountId && (
+                        <ReachButton
+                          label="Where it runs"
+                          ask={{
+                            title: fullName(r),
+                            description: "What is built from it (images, workloads, projects), where those run, and who can reach them.",
+                            query: reachQuery(r.accountId, `repo=${encodeURIComponent(r.name)}`),
+                          }}
+                        />
+                      )}
                     </Table.Cell>
                     <Table.Cell className="whitespace-nowrap">
                       <span className="font-mono text-xs text-kumo-subtle">{r.defaultBranch}</span>{" "}

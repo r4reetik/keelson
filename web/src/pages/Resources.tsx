@@ -30,6 +30,7 @@ import { CopyMenu, DownloadCsvButton, downloadCsv } from "../components/selectio
 import { AdmitsLabels } from "../components/admits.tsx";
 import { SearchBox } from "../components/search.tsx";
 import { usePaged } from "../components/paging.tsx";
+import { ReachButton, reachQuery } from "../components/reach.tsx";
 
 /** IPv4 addresses in an exposure line ("Public address 203.0.113.7"). */
 const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
@@ -288,6 +289,16 @@ const ResourceLine = memo(function ResourceLine({
           {r.id !== r.name ? ` · ${r.id}` : ""}
           {multi && r.account ? ` · ${r.account}` : ""}
         </div>
+        {r.accountId && r.group !== "Identity" && (
+          <ReachButton
+            label="How it is reached"
+            ask={{
+              title: r.name,
+              description: `${r.kind}${r.region === "Global" ? "" : ` in ${label ?? r.region}`}: every way a request gets to it, and what it leads to.`,
+              query: reachQuery(r.accountId, `region=${encodeURIComponent(r.region)}&kind=${encodeURIComponent(r.kind)}&id=${encodeURIComponent(r.id)}`),
+            }}
+          />
+        )}
       </Table.Cell>
       <Table.Cell className="whitespace-nowrap text-kumo-subtle">{r.region === "Global" ? "Global" : (label ?? r.region)}</Table.Cell>
       <Table.Cell className="min-w-44 max-w-72">

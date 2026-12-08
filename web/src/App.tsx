@@ -71,6 +71,7 @@ import { NAV_GROUPS, ROUTES, ReportPage, matchRoute, routeShown } from "./routes
 import { AppLink, Loading, NoRows, Page, ProviderIcon } from "./components/ui.tsx";
 import { Wordmark } from "./components/brand.tsx";
 import { FullListProvider } from "./components/full-list.tsx";
+import { ReachProvider } from "./components/reach.tsx";
 import { GlobalSearch, SearchButton } from "./components/global-search.tsx";
 import { GetStarted, NoAccountsYet } from "./pages/Setup.tsx";
 import { ChangePasswordDialog, ChangePasswordPage, LoginPage, SignupPage } from "./pages/Login.tsx";
@@ -81,7 +82,9 @@ export function App() {
       <TooltipProvider delay={300}>
         <LinkProvider component={AppLink}>
           <FullListProvider>
-            <Root />
+            <ReachProvider>
+              <Root />
+            </ReachProvider>
           </FullListProvider>
         </LinkProvider>
       </TooltipProvider>

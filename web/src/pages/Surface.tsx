@@ -40,6 +40,7 @@ import { AdmitsLabels, LabelBadge } from "../components/admits.tsx";
 import { CopyMenu, DownloadCsvButton, SelectPage, SelectRow, SelectionBar, downloadCsv, useSelection, type CopyItem } from "../components/selection.tsx";
 import { SearchBox } from "../components/search.tsx";
 import { usePaged } from "../components/paging.tsx";
+import { ReachButton, reachQuery } from "../components/reach.tsx";
 
 const TITLE = "Attack surface";
 const DESCRIPTION =
@@ -536,6 +537,11 @@ function SurfaceLists({ surface: s, coverage }: { surface: SurfaceView; coverage
                         {h.name}
                       </Link>
                       {account(h.account)}
+                      {h.accountId && (
+                        <div>
+                          <ReachButton label="Where it leads" ask={{ title: h.name, query: reachQuery(h.accountId, `host=${encodeURIComponent(h.name)}`) }} />
+                        </div>
+                      )}
                     </Table.Cell>
                     <Table.Cell className="whitespace-nowrap">
                       {h.servedBy === "Outside connected accounts" || h.servedBy.includes("isn't connected") ? (
@@ -673,6 +679,18 @@ function SurfaceLists({ surface: s, coverage }: { surface: SurfaceView; coverage
                         ))}
                       </span>
                       {account(a.account)}
+                      {a.accountId && a.heldBy && (
+                        <div>
+                          <ReachButton
+                            label="How it is reached"
+                            ask={{
+                              title: a.ip,
+                              description: "What holds this address, every way a request gets to it, and what it forwards to.",
+                              query: reachQuery(a.accountId, `address=${encodeURIComponent(a.ip)}`),
+                            }}
+                          />
+                        </div>
+                      )}
                     </Table.Cell>
                     <Table.Cell className="whitespace-nowrap">
                       {a.heldBy ?? <span className="text-kumo-subtle">Not a connected account</span>}

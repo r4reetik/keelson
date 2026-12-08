@@ -34,6 +34,9 @@ import { useScopedApi } from "../shell.tsx";
 import {
   ago,
   BUILT_IN,
+  reachGraph,
+  reachOf,
+  type ReachGraph,
   layoutMap,
   MAP_SIZE,
   num,
@@ -60,6 +63,7 @@ import {
 } from "../lib.ts";
 import { ListCard, NoRows, Page, PageState, ProviderIcon, SeverityBadge } from "../components/ui.tsx";
 import { SearchBox } from "../components/search.tsx";
+import { useReach, VerdictBadge } from "../components/reach.tsx";
 
 const TITLE = "Map";
 const DESCRIPTION = "One entity's infrastructure as a picture: what leads where, who each thing lets in, and what is wrong with it.";
@@ -757,12 +761,17 @@ function Details({
   node,
   layout,
   rails,
+  graph,
+  entity,
   close,
   go,
 }: {
   node: MapNode;
   layout: MapLayout;
   rails: RailSource[];
+  /** The whole map's lines, for the thing's paths. */
+  graph: ReachGraph;
+  entity: { id: number; name: string };
   close: () => void;
   /** Picks another box: a thing, or a folded group, which opens. */
   go: (cell: MapCell) => void;
@@ -774,6 +783,8 @@ function Details({
   const out = layout.wires.filter((w) => w.from === mine?.id);
   const total = totalScored(node.findings);
   const vulns = vulnsText(node);
+  const openReach = useReach();
+  const reached = useMemo(() => reachOf(graph, node.id), [graph, node.id]);
   const hop = (w: MapWire, other: string) => {
     const c = at.get(other);
     return (
@@ -818,6 +829,39 @@ function Details({
               </p>
             )}
             {node.exposure && <p className="m-0 mt-1.5 text-xs text-kumo-subtle">{node.exposure}</p>}
+          </div>
+        )}
+        {reached && reached.verdict !== "none" && (
+          <div>
+            <Heading>How it is reached</Heading>
+            <div className="flex flex-col items-start gap-1.5">
+              <VerdictBadge verdict={reached.verdict} />
+              <p className="m-0 text-kumo-default">{reached.summary}</p>
+              {(reached.paths.length > 0 || reached.leadsTo.length > 0) && (
+                <Link
+                  variant="plain"
+                  render={
+                    <button
+                      type="button"
+                      className="text-left"
+                      onClick={() =>
+                        openReach({
+                          title: node.name,
+                          description: `${node.kind}${node.column === "names" ? "" : ` · ${node.sectionLabel}`}: every way a request gets to it, from who can send one, and what it leads to.`,
+                          data: { entityId: entity.id, entity: entity.name, things: [reached], more: 0, note: null },
+                        })
+                      }
+                    />
+                  }
+                >
+                  {reached.paths.length
+                    ? `Every path, step by step (${num(reached.paths.length)})`
+                    : node.column === "names"
+                      ? "Where it leads, step by step"
+                      : "What it forwards to, step by step"}
+                </Link>
+              )}
+            </div>
           </div>
         )}
         {into.length > 0 && (
@@ -941,6 +985,12 @@ function MapBody({ data, view, busy }: { data: MapResponse; view: MapView; busy:
 
   // The lines' colours are decided from the whole map, so a filter never repaints one.
   const rails = useMemo(() => railsOf(view.sources), [view.sources]);
+  // Paths follow every line of the map, whatever the filters show.
+  const graph = useMemo(() => reachGraph(view), [view]);
+  const entity = useMemo(
+    () => ({ id: data.entityId ?? 0, name: data.entities.find((e) => e.id === data.entityId)?.name ?? "" }),
+    [data.entityId, data.entities],
+  );
   const source = from && view.sources.some((s) => s.label === from) ? from : null;
   const shown = useMemo(() => shownIds(view, { q, from: source, issues, outside }), [view, q, source, issues, outside]);
   const narrowed = searchWords(q).length > 0 || !!source || issues;
@@ -1108,7 +1158,7 @@ function MapBody({ data, view, busy }: { data: MapResponse; view: MapView; busy:
             </div>
           )}
           {hovered && hover && <HoverCard cell={hovered} rails={rails} at={hover} />}
-          {node && <Details node={node} layout={layout} rails={rails} close={() => setPicked(null)} go={go} />}
+          {node && <Details node={node} layout={layout} rails={rails} graph={graph} entity={entity} close={() => setPicked(null)} go={go} />}
         </div>
       </ListCard>
       {view.notes.length > 0 && (

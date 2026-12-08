@@ -21,6 +21,7 @@ import { Flag, ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText 
 import { CopyMenu } from "../components/selection.tsx";
 import { SearchBox } from "../components/search.tsx";
 import { usePaged } from "../components/paging.tsx";
+import { ReachButton, reachQuery } from "../components/reach.tsx";
 import { OLD_TLS, WEAK_SECURITY_LEVELS } from "../../../src/core/cf-constants.ts";
 type Zone = ZoneRow;
 
@@ -161,6 +162,16 @@ export function ZonesPage() {
                         {multi && `${z.account} · `}
                         {z.planName} · {num(z.records)} records, {num(z.proxied)} proxied
                       </div>
+                      {z.accountId && (
+                        <ReachButton
+                          label="Where its names lead"
+                          ask={{
+                            title: z.name,
+                            description: "Each name in the zone: what it points at, what runs behind it, and who can reach that.",
+                            query: reachQuery(z.accountId, `zone=${encodeURIComponent(z.name)}`),
+                          }}
+                        />
+                      )}
                     </Table.Cell>
                     <Table.Cell className="text-right tabular-nums">{compact(z.traffic?.requests)}</Table.Cell>
                     <Table.Cell className="text-right tabular-nums">{compact(z.traffic?.threats)}</Table.Cell>

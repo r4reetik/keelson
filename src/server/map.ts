@@ -36,6 +36,7 @@ import type { MapColumn, MapEdge, MapFinding, MapNode, MapReach, MapSource, MapV
 import { BUILT_IN, sortLabels, type AddressBook } from "../shared/known-addresses.ts";
 import { countBySeverity, emptyCounts, SEVERITY_WEIGHT } from "../shared/severity.ts";
 import { alibabaEndpointOf, awsEndpointOf, gcpEndpointOf } from "../core/links.ts";
+import { isInternal } from "../core/cloudflare-ranges.ts";
 import type { EntityScan } from "./locate.ts";
 
 /** How a thing's open findings are found among its entity's. */
@@ -68,6 +69,10 @@ export interface MapStructure {
   drafts: Draft[];
   edges: MapEdge[];
   notes: string[];
+  /** The thing that holds each address (public, or a load balancer's private target), for looking one up. */
+  addresses: Map<string, string>;
+  /** The things that run each scanned image, by its ID in the Images view. */
+  images: Map<string, string[]>;
 }
 
 export interface MapInput {
@@ -158,15 +163,26 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
     drafts.set(d.node.id, d);
     return d;
   };
-  const link = (from: string, to: string, kind: MapEdge["kind"], label: string | null, flags: { proxied?: boolean; bypass?: boolean } = {}) => {
+  const link = (
+    from: string,
+    to: string,
+    kind: MapEdge["kind"],
+    label: string | null,
+    flags: { proxied?: boolean; bypass?: boolean; group?: string; rule?: string } = {},
+  ) => {
     if (from === to) return;
     const key = `${from}>${to}>${kind}`;
     const e = edges.get(key) ?? { from, to, kind, label: null, labels: new Set<string>() };
     if (label) e.labels.add(label);
     if (flags.proxied) e.proxied = true;
     if (flags.bypass) e.bypass = true;
+    if (flags.group) e.groups = unique([...(e.groups ?? []), flags.group]);
+    if (flags.rule) e.rules = unique([...(e.rules ?? []), flags.rule]);
     edges.set(key, e);
   };
+  /** Private addresses a load balancer forwards to, by what holds them. */
+  const privateTargets = new Map<string, string>();
+  const imagesRun = new Map<string, string[]>();
 
   // What DNS records and load balancer targets are resolved to.
   const byAddress = new Map<string, string>();
@@ -499,6 +515,8 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
       ),
     );
   const fronted = new Map<string, number>();
+  /** The workload that registers in a load balancer's target group, by the load balancer's thing and the group's name. */
+  const groupOwner = new Map<string, string>();
   for (const w of running) {
     const s = names.get(w.accountId);
     if (!s) continue;
@@ -557,9 +575,12 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
       if (!lb) continue;
       link(lb, d.node.id, "route", null);
       fronted.set(lb, (fronted.get(lb) ?? 0) + 1);
+      // The target groups it registers in: the load balancer's routes to those groups are routes to it.
+      for (const g of w.targetGroups ?? []) groupOwner.set(`${lb}|${g}`, d.node.id);
     }
     for (const c of w.containers) {
       if (!c.imageId) continue;
+      imagesRun.set(c.imageId, unique([...(imagesRun.get(c.imageId) ?? []), d.node.id]));
       for (const b of buildersOf?.(c.imageId) ?? []) {
         const repo = repoNode(b.repo);
         if (repo) link(d.node.id, repo, "built", b.how === "name" ? "Built from (by its name)" : "Built from");
@@ -567,12 +588,25 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
     }
   }
 
-  // 7. What each load balancer forwards to.
+  // 7. What each load balancer forwards to, through which of its rules and target groups.
   for (const { draft, lb, scan: s } of balancers) {
     const layer7 = lb.type === "application" || lb.type === "classic";
     for (const l of lb.listeners)
       for (const r of l.routes ?? [])
         for (const t of r.targets ?? []) {
+          const rule = ruleOf(r);
+          const label = `${l.port ?? "?"} ${l.protocol}${t.port != null ? ` to port ${t.port}` : ""}`;
+          const owner = t.group ? groupOwner.get(`${draft.node.id}|${t.group}`) : undefined;
+          if (owner) {
+            // The group a workload registers in: the line into the workload says which group and rule.
+            link(draft.node.id, owner, "route", label, { group: t.group, rule });
+            // A task's own address is the workload, not a thing of its own. An instance in the group (ECS on EC2)
+            // is still the instance the task runs on, and keeps its own line.
+            if (t.kind === "ip") {
+              if (!t.publicIp) privateTargets.set(t.id, owner);
+              continue;
+            }
+          }
           let to: string | undefined;
           if (t.kind === "alb") to = lbByName.get(`${s.accountId}|${lb.region}|${t.id}`);
           else if (t.kind === "lambda")
@@ -643,8 +677,9 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
           }
           if (!to) continue;
           if (t.kind === "instance") byInstance.set(`${s.accountId}|${t.id}`, to);
+          if (t.kind === "ip" && !t.publicIp) privateTargets.set(t.id, to);
           const bypass = lb.internetFacing && layer7 && !!t.publicIp && t.openOnPort === true;
-          link(draft.node.id, to, "route", `${l.port ?? "?"} ${l.protocol}${t.port != null ? ` to port ${t.port}` : ""}`, { bypass });
+          link(draft.node.id, to, "route", label, { bypass, group: t.group || undefined, rule });
           // What the scan saw open on the target's own address, when no exposure list said so.
           if (bypass) {
             const target = drafts.get(to)!;
@@ -787,11 +822,23 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
       `${unique(partial.map((s) => PROVIDER_INFO[s.provider].label)).join(" and ")}: the map shows what has a public address, load balancers and what they forward to, container workloads, and the CDN distributions and buckets DNS can name. Servers and databases nothing outside reaches aren't listed one by one yet.`,
     );
 
+  // An address the clouds hold is its thing's; a private one only a load balancer names, the target it was found as.
+  const addresses = new Map(privateTargets);
+  for (const [ip, id] of byAddress) addresses.set(ip, id);
   return {
     drafts: [...drafts.values()],
-    edges: [...edges.values()].map(({ labels, ...e }) => ({ ...e, label: labels.size ? [...labels].slice(0, 4).join(", ") : null })),
+    edges: [...edges.values()].map(({ labels, ...e }) => ({ ...e, label: labels.size ? [...labels].slice(0, 4).join("; ") : null })),
     notes,
+    addresses,
+    images: imagesRun,
   };
+}
+
+/** A load balancer rule's conditions in words, when it has any: "api.example.com /v1/*", with whether visitors sign in first. */
+function ruleOf(r: { rule: string; hosts: string[]; paths: string[]; conditions: string[]; authenticates: boolean }): string | undefined {
+  const when = [r.hosts.join(" or "), r.paths.join(" or "), r.conditions.join(", ")].filter(Boolean).join(" ");
+  if (!when && !r.authenticates) return undefined;
+  return `${when || "any request"}${r.authenticates ? " (signs visitors in first)" : ""}`;
 }
 
 /**
@@ -801,6 +848,32 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
  */
 function names(resource: string, id: string, name: string): boolean {
   return resource === id || resource === name || resource.includes(`(${id})`) || resource.startsWith(`${name} `) || resource.endsWith(` ${name}`);
+}
+
+/** The things a finding is about, by the same rules `mapView` counts each thing's open findings with. */
+export function thingsOf(structure: MapStructure, f: Pick<Finding, "accountId" | "zone" | "resource">): string[] {
+  const place = f.zone ?? GLOBAL;
+  const named = f.resource.split(/\s/)[0].toLowerCase();
+  const ids = structure.drafts
+    .filter(({ match: m }) => {
+      if (!m) return false;
+      if (m.by === "host") return m.host === named;
+      if (m.accountId !== f.accountId) return false;
+      if (m.by === "zone") return m.zone === place;
+      if (m.zone != null && m.zone !== place) return false;
+      return m.byId ? namedById(f.resource, m.id) : names(f.resource, m.id, m.name);
+    })
+    .map((d) => d.node.id);
+  // An address the finding names is about what holds it, in whichever account: Sonar's, Cloudflare's and Security
+  // Center's findings name an origin or a server by its address alone. A private address only in the finding's own
+  // account, since two networks of one entity can use the same one.
+  for (const word of f.resource.split(/[\s(),;]+/)) {
+    const held = structure.addresses.get(word);
+    if (!held || ids.includes(held)) continue;
+    if (isInternal(word) && structure.drafts.find((d) => d.node.id === held)?.node.accountId !== f.accountId) continue;
+    ids.push(held);
+  }
+  return ids;
 }
 
 const sourceKind = (label: string): MapSource["kind"] =>

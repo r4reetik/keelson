@@ -6,7 +6,8 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mapStructure, mapView } from "../src/server/map.ts";
+import { mapStructure, mapView, thingsOf } from "../src/server/map.ts";
+import { pathText, reachGraph, reachOf } from "../src/shared/reach.ts";
 import type { EntityScan } from "../src/server/locate.ts";
 import { AddressBook, BUILT_IN, type KnownAddressRow } from "../src/shared/known-addresses.ts";
 import {
@@ -95,6 +96,17 @@ const aws: EntityScan = {
                     { kind: "instance", id: "i-0aaa", name: "web-1", group: "web", port: 8080, health: "healthy", publicIp: WEB_IP, openOnPort: true },
                     { kind: "instance", id: "i-0bbb", name: "web-2", group: "web", port: 8080, health: "healthy", publicIp: null, openOnPort: null },
                   ],
+                },
+                // Listed after the default, which other tests read first. An API path goes to the ECS service's target group: its tasks are the workload, not things of their own.
+                {
+                  rule: "1",
+                  hosts: ["api.example.com"],
+                  paths: ["/v1/*"],
+                  conditions: [],
+                  action: "forward",
+                  authenticates: false,
+                  detail: null,
+                  targets: [{ kind: "ip", id: "10.0.1.5", name: null, group: "checkout", port: 3000, health: "healthy", publicIp: null, openOnPort: null }],
                 },
               ],
             },
@@ -198,6 +210,7 @@ const workloads = [
     internet: true,
     via: ["load balancer web-alb"],
     loadBalancers: [LB],
+    targetGroups: ["checkout"],
     hosts: [],
     containers: [
       {
@@ -282,7 +295,7 @@ describe("what a scan decides", () => {
     const web1 = by(v, "web-1");
     assert.equal(web1.kind, "EC2 instance");
     assert.equal(web1.detail, "i-0aaa", "the address list and the target group name one instance, drawn once");
-    assert.deepEqual(edge(v, lb, web1), { from: lb.id, to: web1.id, kind: "route", label: "443 HTTPS to port 8080", bypass: true });
+    assert.deepEqual(edge(v, lb, web1), { from: lb.id, to: web1.id, kind: "route", label: "443 HTTPS to port 8080", bypass: true, groups: ["web"] });
     const web2 = by(v, "web-2");
     assert.equal(edge(v, lb, web2)?.bypass, undefined);
     assert.deepEqual(web2.reach, [], "only the load balancer reaches it");
@@ -829,6 +842,139 @@ describe("how the map is laid out", () => {
     assert.deepEqual([...office.cells].sort(), [id("api-1"), id("web-1")].sort());
     assert.deepEqual([...office.rails], [railIndex(rails, "Office")]);
     assert.equal(office.wires.size, 0);
+  });
+});
+
+describe("how a thing is reached, and where it leads", () => {
+  const graphOf = (v: MapView) => reachGraph(v);
+
+  test("a workload is reached through the name, the load balancer, its rule and its target group, and is built from its repository", () => {
+    const v = view();
+    const g = graphOf(v);
+    const checkout = by(v, "checkout");
+    const lb = by(v, "web-alb");
+    // The tasks behind the target group are the service, not things of their own.
+    assert.ok(!v.nodes.some((n) => n.name === "10.0.1.5"), "a task's private address isn't drawn");
+    const e = edge(v, lb, checkout)!;
+    assert.deepEqual(e.groups, ["checkout"]);
+    assert.deepEqual(e.rules, ["api.example.com /v1/*"]);
+    assert.equal(e.label, "443 HTTPS to port 3000");
+
+    const r = reachOf(g, checkout.id)!;
+    assert.equal(r.verdict, "internet");
+    assert.equal(r.paths.length, 1);
+    const [p] = r.paths;
+    assert.ok(p.open);
+    assert.deepEqual(
+      p.hops.map((h) => h.name),
+      ["web-alb", "checkout"],
+    );
+    assert.deepEqual(
+      p.names.map((n) => [n.name, n.proxied]),
+      [
+        ["app.example.com", true],
+        ["www.example.com", true],
+      ],
+      "the names that resolve to the load balancer: app, proxied by Cloudflare, and www, which points at app",
+    );
+    assert.match(p.names[1].via ?? "", /app\.example\.com/, "www says it goes through app");
+    assert.deepEqual(p.from, [{ source: BUILT_IN.internet, how: ["443 HTTPS"] }]);
+    assert.deepEqual(p.hops[1].groups, ["checkout"]);
+    assert.deepEqual(p.hops[1].rules, ["api.example.com /v1/*"]);
+    assert.equal(p.hops[1].via, "443 HTTPS to port 3000");
+    assert.equal(pathText(p), "app.example.com (and 1 more name) → web-alb, through Cloudflare's proxy");
+    assert.match(r.summary, /^Anyone on the internet can reach it: app\.example\.com \(and 1 more name\) → web-alb/);
+    assert.deepEqual(
+      r.builtFrom.map((h) => [h.kind, h.name]),
+      [["Repository", "web"]],
+    );
+
+    // What the image runs in, and where a task's address leads, for the pages that start from them.
+    const s = structure();
+    assert.deepEqual(s.images.get("img1"), [checkout.id]);
+    assert.equal(s.addresses.get("10.0.1.5"), checkout.id);
+    assert.equal(s.addresses.get(WEB_IP), by(v, "web-1").id);
+  });
+
+  test("a finding that names an address is about what holds it, in any account; a private one only in its own", () => {
+    const s = mapStructure({ scans, workloads, buildersOf: () => [] });
+    const web1 = by(mapView(s, OFFICE_KNOWN, FINDINGS), "web-1");
+    const pub = [...s.addresses].find(([ip, id]) => id === web1.id && !ip.startsWith("10."))?.[0];
+    assert.ok(pub, "web-1 has a public address");
+    assert.deepEqual(thingsOf(s, { accountId: "ext_1", zone: "example.com", resource: pub }), [web1.id]);
+    assert.deepEqual(thingsOf(s, { accountId: "ext_1", zone: null, resource: `${pub} (tcp 22)` }), [web1.id]);
+    const checkout = by(mapView(s, OFFICE_KNOWN, FINDINGS), "checkout");
+    assert.equal(s.addresses.get("10.0.1.5"), checkout.id);
+    assert.deepEqual(thingsOf(s, { accountId: "ext_1", zone: null, resource: "10.0.1.5" }), []);
+    assert.deepEqual(thingsOf(s, { accountId: checkout.accountId!, zone: "nowhere", resource: "10.0.1.5" }), [checkout.id]);
+  });
+
+  test("an instance in a target group a service registers in (ECS on EC2) keeps its own line, and the service's says which group", () => {
+    const shared = [{ ...workloads[0], targetGroups: ["checkout", "web"] }] as unknown as WorkloadRow[];
+    const v = mapView(mapStructure({ scans, workloads: shared, buildersOf: () => [] }), OFFICE_KNOWN, FINDINGS);
+    const lb = by(v, "web-alb");
+    const toWeb1 = edge(v, lb, by(v, "web-1"))!;
+    assert.deepEqual(toWeb1.groups, ["web"]);
+    assert.equal(toWeb1.bypass, true);
+    assert.ok(edge(v, lb, by(v, "web-2")), "every instance in the group");
+    assert.deepEqual(edge(v, lb, by(v, "checkout"))!.groups?.sort(), ["checkout", "web"]);
+  });
+
+  test("a server behind a load balancer that anyone can also reach on its own address has both ways, the direct one marked", () => {
+    const v = view();
+    const r = reachOf(graphOf(v), by(v, "web-1").id)!;
+    assert.equal(r.verdict, "internet");
+    const through = r.paths.find((p) => p.hops.length === 2)!;
+    const direct = r.paths.find((p) => p.hops.length === 1)!;
+    assert.ok(through && direct);
+    assert.equal(through.hops[1].bypass, true, "the load balancer can be skipped");
+    assert.deepEqual(through.hops[1].groups, ["web"]);
+    assert.deepEqual(through.hops[1].rules, [], "the default rule has no conditions");
+    assert.deepEqual(
+      direct.names.map((n) => n.name),
+      ["direct.example.com"],
+    );
+    assert.deepEqual(direct.from.map((f) => f.source).sort(), ["Office", BUILT_IN.internet, BUILT_IN.unknown].sort());
+    assert.match(r.summary, /2 ways/);
+    assert.deepEqual(r.thing.open, ["tcp 22"]);
+  });
+
+  test("a name leads to what serves it, as a tree; what only some addresses reach, or nothing outside, says so", () => {
+    const v = view();
+    const g = graphOf(v);
+    const app = reachOf(g, by(v, "app.example.com").id)!;
+    assert.equal(app.verdict, "internet");
+    assert.deepEqual(app.paths, [], "a name is where a request starts");
+    assert.equal(app.leadsTo[0].hop.name, "web-alb");
+    assert.equal(app.leadsTo[0].hop.proxied, true);
+    assert.deepEqual(app.leadsTo[0].next.map((b) => b.hop.name).sort(), ["checkout", "web-1", "web-2"]);
+    assert.equal(app.summary, "Anyone on the internet can follow it to web-alb.");
+    // Through another name, followed to the end, saying which.
+    const www = reachOf(g, by(v, "www.example.com").id)!;
+    assert.equal(www.leadsTo[0].hop.name, "web-alb");
+    assert.match(www.leadsTo[0].hop.via ?? "", /app\.example\.com/);
+
+    const api = reachOf(g, by(v, "api-1").id)!;
+    assert.equal(api.verdict, "restricted");
+    assert.equal(api.summary, "Only some addresses can reach it: Office.");
+    const orders = reachOf(g, by(v, "orders").id)!;
+    assert.equal(orders.verdict, "restricted");
+    assert.match(orders.summary, /addresses nobody named/);
+    const batch = reachOf(g, by(v, "batch-1").id)!;
+    assert.equal(batch.verdict, "internal");
+    assert.deepEqual(batch.paths, []);
+    assert.equal(reachOf(g, by(v, "mail.example.com").id)!.verdict, "none", "a name that leads outside the connected accounts");
+    assert.equal(reachOf(g, by(v, "web", "Repository").id)!.verdict, "none");
+    assert.equal(reachOf(g, "nothing"), null);
+  });
+
+  test("a finding is placed on the map by what it names: its thing's ID in its account and place, a hostname by its name", () => {
+    const s = structure();
+    const v = view();
+    assert.deepEqual(thingsOf(s, { accountId: AWS, zone: "eu-west-1", resource: "web-1 (i-0aaa)" }), [by(v, "web-1").id]);
+    assert.deepEqual(thingsOf(s, { accountId: "cf1", zone: "example.com", resource: "app.example.com CNAME" }), [by(v, "app.example.com").id]);
+    assert.deepEqual(thingsOf(s, { accountId: ALI, zone: "cn-hangzhou", resource: "web-1 (i-0aaa)" }), [], "the same name in another account is another thing");
+    assert.deepEqual(thingsOf(s, { accountId: AWS, zone: "Global", resource: "root account" }), []);
   });
 });
 

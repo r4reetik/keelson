@@ -24,6 +24,7 @@ import { AccountName, ConfidenceBadge, FormGrid, PlatformMark, ReopenedBadge, Se
 import { useShell } from "../shell.tsx";
 import { DEPENDENCY_EVIDENCE_KEYS, DependencyEvidenceView } from "./dependencies.tsx";
 import { LocatedSection } from "./located.tsx";
+import { ReachSection } from "./reach.tsx";
 import { AdmitsSection } from "./admits.tsx";
 import { copyText } from "./selection.tsx";
 
@@ -109,6 +110,8 @@ export function FindingBody({ f }: { f: Finding }) {
       <AdmitsSection admits={f.admits} />
       {/* What the finding names, found (or not) in the entity's other accounts. */}
       <LocatedSection fingerprint={f.fingerprint} />
+      {/* What the finding is about on the entity's map: every way a request gets to it. */}
+      <ReachSection query={`finding=${f.fingerprint}`} title="How it is reached" hideEmpty />
       {/* A dependency's upgrade and where it's used are what to act on, so they come before the explanation. */}
       <DependencyEvidenceView f={f} />
       {f.why && <Section label="Why it matters">{f.why}</Section>}

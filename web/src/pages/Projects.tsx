@@ -20,6 +20,7 @@ import { Flag, ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText 
 import { CopyMenu } from "../components/selection.tsx";
 import { SearchBox } from "../components/search.tsx";
 import { usePaged } from "../components/paging.tsx";
+import { ReachButton, reachQuery } from "../components/reach.tsx";
 
 const TITLE = "Projects";
 const DESCRIPTION = "Every Vercel project: who can open its deployments, whether the firewall runs, and how its secrets are stored.";
@@ -154,6 +155,9 @@ export function ProjectsPage() {
                         {multi && `${p.account} · `}
                         {[p.framework, p.domains.filter((d) => !d.endsWith(".vercel.app")).join(", ") || "No custom domain"].filter(Boolean).join(" · ")}
                       </div>
+                      {p.accountId && (
+                        <ReachButton label="How it is reached" ask={{ title: p.name, query: reachQuery(p.accountId, `project=${encodeURIComponent(p.id)}`) }} />
+                      )}
                     </Table.Cell>
                     {cols.map(([t, fn]) => (
                       <Table.Cell key={t} className="whitespace-nowrap">

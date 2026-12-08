@@ -43,6 +43,7 @@ import {
   carryScope,
   haystack,
   holdsWords,
+  lookupKind,
   matchRanges,
   matchRank,
   MAX_SEARCH,
@@ -309,12 +310,35 @@ function Palette({ close }: { close: () => void }) {
       rank: items.length ? matchRank(items[0].title, words) : 0,
       items: words.length ? items.slice(0, LOCAL_SHOWN) : items,
     });
+    // An address, a range or a hostname: the Resource finder says whether it is anywhere in the infrastructure, and how.
+    const value = typed.trim();
+    const looked = !empty ? lookupKind(value) : null;
+    const lookup: Group[] = looked
+      ? [
+          {
+            id: "lookup",
+            label: "Look it up",
+            // Above everything: what was typed is a value to look up, not a word to match.
+            rank: Number.MAX_SAFE_INTEGER,
+            items: [
+              {
+                id: `lookup:${value}`,
+                title: `Find ${value} in your infrastructure`,
+                detail: "Resource finder · what holds it, what points at it, what lets it in",
+                icon: <MagnifyingGlassIcon className={ICON} />,
+                go: to(`/find?q=${encodeURIComponent(value)}`),
+              },
+            ],
+          },
+        ]
+      : [];
     return [
+      ...lookup,
       made("pages", words.length ? "Pages" : "Go to", pages),
       made("places", "Accounts and entities", places),
       made("actions", "Actions", actions),
     ].filter((g) => g.items.length);
-  }, [words, session, view, can, empty, setScope, startScan, close]);
+  }, [words, typed, session, view, can, empty, setScope, startScan, close]);
 
   const found = useMemo<Group[]>(() => {
     const go = (href: string) => (newTab: boolean) => {

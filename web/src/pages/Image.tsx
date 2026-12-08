@@ -34,6 +34,7 @@ import { Card, KeyValue, ListCard, NoRows, Page, PageState, ProviderIcon, Row, S
 import { ExploitedBadges, VulnSeverity } from "../components/dependencies.tsx";
 import { BuiltBy, imageHref, imageTag, Reach, UseBadge, VulnCountsView, workloadPlace } from "../components/images.tsx";
 import { CopyMenu } from "../components/selection.tsx";
+import { ReachSection } from "../components/reach.tsx";
 
 const ALL = "all";
 /** Rows a table shows before "Show more": an image can hold a thousand packages, and drawing them all makes the page slow. */
@@ -241,6 +242,15 @@ export function ImagePage() {
           )}
         </Card>
       </div>
+
+      {image.workloads.length > 0 && (
+        <Card
+          title="How it is reached"
+          description="Every way a request gets to the workloads that run it: who can send one, the names in public DNS, the load balancers, their rules and target groups."
+        >
+          <ReachSection query={`account=${encodeURIComponent(image.accountId)}&image=${encodeURIComponent(image.id)}`} />
+        </Card>
+      )}
 
       {s && scan && (
         <>
