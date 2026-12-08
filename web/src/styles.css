@@ -44,9 +44,11 @@ td[class*="sticky"] + td {
  * people gave in a fixed order of hues. Each line sits beside the next, and the
  * order is the one where every neighbouring pair stays apart for colour-blind
  * readers in both themes (checked pair by pair), so don't reorder or swap them.
- * A line is always named by its chip too, never by colour alone.
+ * A line is always named by its chip too, never by colour alone. Route diagrams
+ * (web/src/components/routes.tsx) draw their sources in the same colours.
  */
-.keelson-map {
+.keelson-map,
+.keelson-routes {
   --map-internet: #e7000b;
   --map-cloudflare: #257de0;
   --map-tag-0: #00b894;
@@ -56,7 +58,8 @@ td[class*="sticky"] + td {
   --map-other: #737373;
   --map-unknown: #db6809;
 }
-[data-mode="dark"] .keelson-map {
+[data-mode="dark"] .keelson-map,
+[data-mode="dark"] .keelson-routes {
   --map-internet: #fb2c36;
   --map-cloudflare: #338ced;
   --map-tag-0: #00a888;

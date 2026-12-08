@@ -4,14 +4,17 @@
 // public DNS, and goes through load balancers, their rules and target groups, to
 // what runs: "app.example.com, proxied by Cloudflare → web-alb, 443 HTTPS to
 // target group web → ECS service checkout → the image it runs". Each thing gets
-// every path to it, from its first step, and everything it leads to as a tree.
+// every path to it, from its first step, and everything it leads to as a tree,
+// and every route through it one by one (routesOf): each source, each name and
+// the step's own address, each target group, on to what it forwards to, as the
+// boxes and lines of a diagram (laid out by src/shared/route-layout.ts).
 //
 // It reads a map that is already made and sends nothing anywhere, so it is
 // portable: the server answers an image's, a finding's, a zone's or a resource's
 // paths with it (src/server/routes/reach.ts), and the Map page lists a picked
 // thing's paths from the map it already holds.
 
-import type { MapColumn, MapEdge, MapNode, MapReach, MapView, MapVulns } from "./map.ts";
+import type { MapColumn, MapEdge, MapLeg, MapNode, MapReach, MapView, MapVulns } from "./map.ts";
 import { BUILT_IN } from "./known-addresses.ts";
 import type { ProviderId } from "./providers.ts";
 import type { SeverityCounts } from "./severity.ts";
@@ -97,7 +100,66 @@ export interface ThingReach {
   leadsTo: ReachBranch[];
   /** The repositories what it runs is built from. */
   builtFrom: ReachHop[];
+  /** Every route through it, one by one, as a diagram. */
+  routes: RouteMap;
   /** Paths and steps past the limits, left out. */
+  more: number;
+}
+
+/**
+ * A box of the route diagram. source: who sends the request (the internet, Cloudflare, a tag of the known addresses,
+ * addresses nobody named). name: a name in public DNS. more: the names past the ones drawn, in one box. step: a thing
+ * on the map. group: a load balancer's target group.
+ */
+export interface RouteNode {
+  id: string;
+  role: "source" | "name" | "more" | "step" | "group";
+  /** The thing the diagram is about. */
+  focus: boolean;
+  name: string;
+  /** What it is, in a few words: "Application load balancer · mock-aws · eu-west-1", "Target group". */
+  sub: string | null;
+  provider: ProviderId | null;
+  /** A source's label, which picks its colour: BUILT_IN's, or a tag. */
+  source: string | null;
+  link: string | null;
+  page: string | null;
+  findings: SeverityCounts | null;
+  findingsHref: string | null;
+  vulns: MapVulns | null;
+  /** A target group's listeners and rules ("443 HTTPS when api.example.com /v1/*"); the names a "more" box stands for. */
+  lines: string[];
+}
+
+/** A line of the route diagram. */
+export interface RouteEdge {
+  from: string;
+  to: string;
+  /** A few words on the line: "tcp 443", "CNAME record", "443 HTTPS". */
+  label: string | null;
+  /** Everything the line says, for its hint. */
+  title: string | null;
+  /** proxied: through Cloudflare's proxy. skips: a way past Cloudflare or a load balancer. idle: it leads there, but nobody outside can connect. */
+  style: "plain" | "proxied" | "skips" | "idle";
+  /** The source a line starts at, which gives it its colour. */
+  source: string | null;
+}
+
+/** One route: the boxes a request goes through, from who sends it to the last step. */
+export interface ReachRoute {
+  nodes: string[];
+  /** Anyone on the internet can take it. */
+  open: boolean;
+  /** What it skips: "Skips Cloudflare: web-alb lets anyone connect to it directly". */
+  warning: string | null;
+}
+
+export interface RouteMap {
+  nodes: RouteNode[];
+  edges: RouteEdge[];
+  /** Open to anyone first, the ones that skip something first among them, then the shortest. */
+  routes: ReachRoute[];
+  /** Routes past the ones listed. */
   more: number;
 }
 
@@ -127,6 +189,16 @@ const MAX_OTHER_NAMES = 500;
 const MAX_BRANCHES = 80;
 /** Ports or ranges a step names under each source; the rest are counted. */
 const MOST_HOW = 6;
+/** Routes listed for one thing; the diagram draws every box and line of the ones enumerated. */
+const MAX_ROUTES = 200;
+/** Routes enumerated before the rest are only counted: a wildcard load balancer can have thousands. */
+const MAX_ENUMERATED = 2000;
+/** Ways onward from a thing: the ends of what it forwards to. */
+const MAX_FORWARD = 60;
+/** Ways one chain forks into through target groups. */
+const MAX_FORKS = 16;
+/** Lines a target group's box lists. */
+const MAX_GROUP_LINES = 6;
 
 export function reachGraph(view: Pick<MapView, "nodes" | "edges">): ReachGraph {
   const into = new Map<string, MapEdge[]>();
@@ -193,28 +265,62 @@ function pathOf(g: ReachGraph, chain: string[], edges: MapEdge[], names: MapEdge
   };
 }
 
+/** Steps from a first step to a thing (or from a thing to where it ends), with the lines between them. */
+interface Chain {
+  ids: string[];
+  edges: MapEdge[];
+}
+
+/** The names in public DNS that lead to a step. */
+const namesInto = (g: ReachGraph, id: string): MapEdge[] => (g.into.get(id) ?? []).filter((e) => e.kind === "dns" && g.nodes.get(e.from)?.column === "names");
+
 /**
- * Every way to a thing, from its first step. A step is a first step when its own rules let someone in or a name in
+ * Every chain to a thing, from its first step. A step is a first step when its own rules let someone in or a name in
  * public DNS leads to it; the walk goes on back through what forwards to it, so a server behind a load balancer has
  * both the way through the load balancer and, if it lets anyone in itself, the direct one.
  */
-export function pathsInto(g: ReachGraph, id: string): { paths: ReachPath[]; more: number } {
-  const paths: ReachPath[] = [];
+function chainsInto(g: ReachGraph, id: string, limit: number): { chains: Chain[]; more: number } {
+  const chains: Chain[] = [];
   let more = 0;
-  const visit = (chain: string[], edges: MapEdge[]) => {
-    const head = g.nodes.get(chain[0]);
+  const visit = (ids: string[], edges: MapEdge[]) => {
+    const head = g.nodes.get(ids[0]);
     if (!head) return;
-    const into = g.into.get(head.id) ?? [];
-    const names = into.filter((e) => e.kind === "dns" && g.nodes.get(e.from)?.column === "names");
-    if (head.reach.length || names.length) {
-      if (paths.length < MAX_PATHS) paths.push(pathOf(g, chain, edges, names));
+    if (head.reach.length || namesInto(g, head.id).length) {
+      if (chains.length < limit) chains.push({ ids, edges });
       else more++;
     }
-    if (chain.length > MAX_DEPTH) return;
+    if (ids.length > MAX_DEPTH) return;
     // Names are listed with the step they lead to, not walked: they are where a request starts, not a step on the way.
-    for (const e of into) if (e.kind === "route" && !chain.includes(e.from)) visit([e.from, ...chain], [e, ...edges]);
+    for (const e of g.into.get(head.id) ?? []) if (e.kind === "route" && !ids.includes(e.from)) visit([e.from, ...ids], [e, ...edges]);
   };
   visit([id], []);
+  return { chains, more };
+}
+
+/** Every chain onward from a thing, to where it ends: a name to its load balancer, on through what it forwards to. */
+function chainsFrom(g: ReachGraph, id: string): { chains: Chain[]; more: number } {
+  const chains: Chain[] = [];
+  let more = 0;
+  const walk = (ids: string[], edges: MapEdge[]) => {
+    const last = ids[ids.length - 1];
+    const out = (g.out.get(last) ?? []).filter(
+      (e) => (e.kind === "route" || (e.kind === "dns" && ids.length === 1)) && g.nodes.has(e.to) && !ids.includes(e.to),
+    );
+    if (!out.length || ids.length > MAX_DEPTH) {
+      if (chains.length < MAX_FORWARD) chains.push({ ids, edges });
+      else more++;
+      return;
+    }
+    for (const e of out) walk([...ids, e.to], [...edges, e]);
+  };
+  walk([id], []);
+  return { chains, more };
+}
+
+/** Every way to a thing, from its first step, with the names that lead there. */
+export function pathsInto(g: ReachGraph, id: string): { paths: ReachPath[]; more: number } {
+  const { chains, more } = chainsInto(g, id, MAX_PATHS);
+  const paths = chains.map((c) => pathOf(g, c.ids, c.edges, namesInto(g, c.ids[0])));
   paths.sort(
     (a, b) =>
       Number(b.open) - Number(a.open) ||
@@ -252,6 +358,265 @@ export function leadsFrom(g: ReachGraph, id: string): { leadsTo: ReachBranch[]; 
   return { leadsTo: grow(id, 0), more };
 }
 
+/* ------------------------------------------------------------------ routes */
+
+const STYLE_RANK: Record<RouteEdge["style"], number> = { idle: 0, plain: 1, proxied: 2, skips: 3 };
+const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
+/** "443 HTTPS to port 8080": the listener, and the port it forwards to. */
+const listenerOf = (label: string | null) => label?.split(" to port ")[0] ?? null;
+const portOf = (label: string | null) => (label?.includes(" to port ") ? `port ${label.split(" to port ")[1]}` : null);
+const sourceWords = (label: string): { name: string; sub: string } =>
+  label === BUILT_IN.internet
+    ? { name: "The internet", sub: "Anyone" }
+    : label === BUILT_IN.unknown
+      ? { name: "Other addresses", sub: "Public addresses nobody named" }
+      : label === BUILT_IN.cloudflare
+        ? { name: "Cloudflare", sub: "Cloudflare's address ranges" }
+        : { name: label, sub: "Known addresses" };
+
+/**
+ * Every route through a thing, one by one, as the boxes and lines of a diagram: who sends the request, the name in
+ * public DNS it starts at (or the first step's own address), each step, each target group a load balancer forwards
+ * through, the thing, and on to what the thing forwards to. A name is followed onward only. Nothing here is a model
+ * of its own: the boxes are the map's things and the lines are the map's lines.
+ */
+export function routesOf(g: ReachGraph, id: string): RouteMap {
+  const focus = g.nodes.get(id);
+  const nodes = new Map<string, RouteNode>();
+  const edges = new Map<string, RouteEdge>();
+  const routes: ReachRoute[] = [];
+  const seen = new Set<string>();
+  let more = 0;
+  if (!focus || focus.column === "code" || focus.outside) return { nodes: [], edges: [], routes: [], more: 0 };
+
+  const box = (n: MapNode): string => {
+    if (!nodes.has(n.id))
+      nodes.set(n.id, {
+        id: n.id,
+        role: n.column === "names" ? "name" : "step",
+        focus: n.id === id,
+        name: n.name,
+        sub: (n.column === "names" ? ["Hostname"] : [n.kind, n.detail, n.sectionLabel]).filter(Boolean).join(" · ") || null,
+        provider: n.provider,
+        source: null,
+        link: n.link,
+        page: n.page,
+        findings: n.findings,
+        findingsHref: n.findingsHref,
+        vulns: n.vulns ?? null,
+        lines: [],
+      });
+    return n.id;
+  };
+  const sourceBox = (label: string): string => {
+    const key = `src:${label}`;
+    if (!nodes.has(key))
+      nodes.set(key, {
+        id: key,
+        role: "source",
+        focus: false,
+        ...sourceWords(label),
+        provider: label === BUILT_IN.cloudflare ? "cloudflare" : null,
+        source: label,
+        link: null,
+        page: null,
+        findings: null,
+        findingsHref: null,
+        vulns: null,
+        lines: [],
+      });
+    return key;
+  };
+  const line = (from: string, to: string, l: Partial<Omit<RouteEdge, "from" | "to">>) => {
+    const key = `${from}>${to}`;
+    const had = edges.get(key);
+    const style = l.style ?? "plain";
+    if (!had) {
+      edges.set(key, { from, to, label: l.label ?? null, title: l.title ?? l.label ?? null, style, source: l.source ?? null });
+      return;
+    }
+    if (STYLE_RANK[style] > STYLE_RANK[had.style]) had.style = style;
+    const join = (a: string | null, b: string | null | undefined) =>
+      a && b && a !== b ? uniq([...a.split("; "), ...b.split("; ")]).join("; ") : (a ?? b ?? null);
+    had.label = join(had.label, l.label);
+    had.title = join(had.title, l.title ?? l.label);
+  };
+
+  /** A chain's boxes, with a load balancer's target groups between it and the next step: one sequence per group. */
+  const forks = (c: Chain): string[][] => {
+    let ways: string[][] = [[box(g.nodes.get(c.ids[0])!)]];
+    c.edges.forEach((e, i) => {
+      const from = c.ids[i];
+      const to = box(g.nodes.get(c.ids[i + 1])!);
+      const byGroup = new Map<string | null, MapLeg[]>();
+      for (const l of e.legs ?? []) byGroup.set(l.group, [...(byGroup.get(l.group) ?? []), l]);
+      if (!byGroup.size) byGroup.set(null, [{ label: e.label, rule: e.rules?.[0] ?? null, group: null }]);
+      const steps: string[][] = [];
+      for (const [group, legs] of byGroup) {
+        const listeners = uniq(legs.map((l) => listenerOf(l.label)).filter((x): x is string => !!x));
+        const ports = uniq(legs.map((l) => portOf(l.label)).filter((x): x is string => !!x));
+        const said = legs.map((l) => `${listenerOf(l.label) ?? "Forwards"}${l.rule ? ` when ${l.rule}` : ", by default"}`);
+        if (group) {
+          const gid = `tg:${from}|${group}`;
+          const had = nodes.get(gid);
+          if (had) had.lines = uniq([...had.lines, ...said]).slice(0, MAX_GROUP_LINES);
+          else
+            nodes.set(gid, {
+              id: gid,
+              role: "group",
+              focus: false,
+              name: group,
+              sub: "Target group",
+              provider: nodes.get(from)?.provider ?? null,
+              source: null,
+              link: null,
+              page: null,
+              findings: null,
+              findingsHref: null,
+              vulns: null,
+              lines: uniq(said).slice(0, MAX_GROUP_LINES),
+            });
+          line(from, gid, { label: listeners.join(", ") || null, title: uniq(said).join("; ") });
+          line(gid, to, { label: ports.join(", ") || null });
+          steps.push([gid, to]);
+        } else {
+          line(from, to, { label: listeners.join(", ") || null, title: legs[0].label ? uniq(said).join("; ") : null });
+          steps.push([to]);
+        }
+      }
+      const next: string[][] = [];
+      for (const w of ways) for (const st of steps) if (next.length < MAX_FORKS) next.push([...w, ...st]);
+      ways = next;
+    });
+    return ways;
+  };
+
+  const add = (r: ReachRoute) => {
+    const key = r.nodes.join(">");
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (routes.length < MAX_ENUMERATED) routes.push(r);
+    else more++;
+  };
+
+  /** Who can send a request to a first step, by each name that leads to it and by its own address. */
+  const enter = (head: MapNode, ways: string[][], only: MapEdge | null) => {
+    const reach = head.reach;
+    const names = only ? [only] : namesInto(g, head.id);
+    const proxied = names.filter((e) => e.proxied).sort((a, b) => a.from.localeCompare(b.from));
+    const plain = names.filter((e) => !e.proxied).sort((a, b) => a.from.localeCompare(b.from));
+    const throughCloudflare = lets(reach, BUILT_IN.internet) || lets(reach, BUILT_IN.cloudflare);
+    const byName = reach.filter((r) => r.source !== BUILT_IN.cloudflare);
+    const how = (r: MapReach) => (r.how.length ? r.how.slice(0, 3).join(", ") + (r.how.length > 3 ? ` +${r.how.length - 3}` : "") : null);
+
+    /** The names drawn, up to the limit; the rest in one box. */
+    const drawn = (list: MapEdge[], isProxied: boolean, used: boolean): string[] => {
+      const style: RouteEdge["style"] = used ? (isProxied ? "proxied" : "plain") : "idle";
+      const ids = list.slice(0, MAX_NAMES).map((e) => {
+        const n = g.nodes.get(e.from)!;
+        box(n);
+        // The record's type is in the hint: on the line it only crowds the labels that say who gets in.
+        line(n.id, head.id, { title: `${e.label ?? "Leads to it"}${isProxied ? ", proxied by Cloudflare" : ""}`, style });
+        return n.id;
+      });
+      if (list.length > MAX_NAMES) {
+        const rest = list.slice(MAX_NAMES).map((e) => g.nodes.get(e.from)!.name);
+        const mid = `more:${head.id}:${isProxied ? "proxied" : "plain"}`;
+        nodes.set(mid, {
+          id: mid,
+          role: "more",
+          focus: false,
+          name: `${rest.length} more ${rest.length === 1 ? "name" : "names"}`,
+          sub: isProxied ? "Hostnames, proxied by Cloudflare" : "Hostnames",
+          provider: null,
+          source: null,
+          link: null,
+          page: null,
+          findings: null,
+          findingsHref: null,
+          vulns: null,
+          lines: rest.slice(0, MAX_OTHER_NAMES),
+        });
+        line(mid, head.id, { style });
+        ids.push(mid);
+      }
+      return ids;
+    };
+
+    for (const n of drawn(proxied, true, throughCloudflare)) {
+      if (!throughCloudflare) continue;
+      // Cloudflare's proxy takes anyone's request for a proxied name, and connects from its own ranges.
+      const src = sourceBox(BUILT_IN.internet);
+      line(src, n, { source: BUILT_IN.internet, title: "Anyone, through Cloudflare's proxy" });
+      for (const w of ways) add({ nodes: [src, n, ...w], open: true, warning: null });
+    }
+    for (const n of drawn(plain, false, byName.length > 0))
+      for (const r of byName) {
+        const src = sourceBox(r.source);
+        line(src, n, { label: how(r), source: r.source });
+        for (const w of ways) add({ nodes: [src, n, ...w], open: r.source === BUILT_IN.internet, warning: null });
+      }
+    if (only) return;
+    // By its own address: an internet-facing load balancer's own DNS name, a server's public address.
+    const past = (g.into.get(head.id) ?? []).find((e) => e.kind === "route" && e.bypass);
+    for (const r of reach) {
+      if (r.source === BUILT_IN.cloudflare && proxied.length) continue;
+      const anyone = r.source === BUILT_IN.internet;
+      const warning =
+        anyone && proxied.length
+          ? `Skips Cloudflare: ${head.name} lets anyone connect to it directly, not only through the names Cloudflare proxies`
+          : anyone && past
+            ? `Skips ${g.nodes.get(past.from)?.name ?? "the load balancer"}: ${head.name} answers anyone on its own address`
+            : null;
+      const src = sourceBox(r.source);
+      line(src, head.id, {
+        label: how(r),
+        title: `${sourceWords(r.source).name}, directly${r.how.length ? ` on ${r.how.join(", ")}` : ""}`,
+        style: warning ? "skips" : "plain",
+        source: r.source,
+      });
+      for (const w of ways) add({ nodes: [src, ...w], open: anyone, warning });
+    }
+  };
+
+  if (focus.column === "names") {
+    box(focus);
+    for (const f of chainsFrom(g, id).chains) {
+      if (f.ids.length < 2) continue;
+      const head = g.nodes.get(f.ids[1])!;
+      enter(head, forks({ ids: f.ids.slice(1), edges: f.edges.slice(1) }), f.edges[0]);
+    }
+  } else {
+    const onward = chainsFrom(g, id);
+    const back = chainsInto(g, id, MAX_PATHS);
+    more += onward.more + back.more;
+    for (const c of back.chains) {
+      const head = g.nodes.get(c.ids[0])!;
+      const ways = onward.chains.flatMap((f) => forks({ ids: [...c.ids, ...f.ids.slice(1)], edges: [...c.edges, ...f.edges] }));
+      enter(head, ways, null);
+    }
+    // Nothing outside reaches it: where it leads is still drawn, with no route to list.
+    if (!back.chains.length) for (const f of onward.chains) forks(f);
+    box(focus);
+  }
+
+  const weight = (r: ReachRoute) => (r.open ? 0 : 2) + (r.warning ? 0 : 1);
+  routes.sort((a, b) => weight(a) - weight(b) || a.nodes.length - b.nodes.length);
+  more += Math.max(0, routes.length - MAX_ROUTES);
+  return { nodes: [...nodes.values()], edges: [...edges.values()], routes: routes.slice(0, MAX_ROUTES), more };
+}
+
+/** A route in words, from its boxes: "The internet → app.example.com → web-alb → target group web → web". */
+export function routeText(m: Pick<RouteMap, "nodes">, r: ReachRoute): string {
+  const byId = new Map(m.nodes.map((n) => [n.id, n]));
+  return r.nodes
+    .map((id) => {
+      const n = byId.get(id);
+      return !n ? id : n.role === "group" ? `target group ${n.name}` : n.name;
+    })
+    .join(" → ");
+}
+
 /** A step's "how" that is a port or a protocol ("443 HTTPS", "tcp 22"), not a sentence. */
 const PORTS = /^(tcp|udp|icmp|all|any|\d)/i;
 
@@ -282,7 +647,15 @@ function verdictOf(thing: MapNode, paths: ReachPath[], leads: ReachBranch[]): Re
   return paths.some((p) => p.from.length) ? "restricted" : "internal";
 }
 
-function summaryOf(thing: MapNode, verdict: ReachVerdict, paths: ReachPath[], leads: ReachBranch[]): string {
+/** "a", "a and b", "a, b and 3 more". */
+const listed = (xs: string[], most = 3) =>
+  xs.length <= 1
+    ? (xs[0] ?? "")
+    : xs.length <= most
+      ? `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`
+      : `${xs.slice(0, most).join(", ")} and ${xs.length - most} more`;
+
+function summaryOf(thing: MapNode, verdict: ReachVerdict, paths: ReachPath[], leads: ReachBranch[], routes: RouteMap): string {
   if (thing.column === "code") return "A repository: requests don't reach it, but what is built from it runs where they do.";
   if (thing.outside) return "It leads to nothing in the connected accounts: another company's service, or a record left behind.";
   if (thing.column === "names") {
@@ -294,9 +667,19 @@ function summaryOf(thing: MapNode, verdict: ReachVerdict, paths: ReachPath[], le
     return `It leads to ${to}, which nothing outside can connect to.`;
   }
   if (verdict === "internet") {
-    const ways = paths.filter((p) => p.open);
-    const listed = ways.slice(0, 2).map(pathText).join("; ");
-    return `Anyone on the internet can reach it${ways.length > 1 ? `, ${ways.length} ways` : ""}: ${listed}${ways.length > 2 ? "; and more" : ""}.`;
+    // Where the open routes start: a name in public DNS, or a step's own address.
+    const open = routes.routes.filter((r) => r.open);
+    const byId = new Map(routes.nodes.map((n) => [n.id, n]));
+    const entries = uniq(open.map((r) => r.nodes[1]));
+    const names = entries.filter((x) => byId.get(x)?.role !== "step").map((x) => byId.get(x)!.name);
+    const direct = entries.filter((x) => byId.get(x)?.role === "step").map((x) => byId.get(x)!.name);
+    const ways = [names.length ? `through ${listed(names)}` : "", direct.length ? `directly at ${listed(direct)}` : ""].filter(Boolean);
+    if (!ways.length) {
+      const first = paths.find((p) => p.open);
+      return `Anyone on the internet can reach it${first ? `: ${pathText(first)}` : ""}.`;
+    }
+    const count = open.length + (routes.more && open.length === routes.routes.length ? routes.more : 0);
+    return `Anyone on the internet can reach it${count > 1 ? ` by ${count} routes` : ""}, ${ways.join(", and ")}.`;
   }
   if (verdict === "restricted") {
     const who = [...new Set(paths.flatMap((p) => p.from.map((r) => r.source)))].map(sourceText);
@@ -313,13 +696,15 @@ export function reachOf(g: ReachGraph, id: string): ThingReach | null {
   const { paths, more: pathsLeft } = n.column === "names" ? { paths: [], more: 0 } : pathsInto(g, id);
   const { leadsTo, more: stepsLeft } = leadsFrom(g, id);
   const verdict = verdictOf(n, paths, leadsTo);
+  const routes = routesOf(g, id);
   return {
     thing: { ...hopOf(n, null), facts: n.facts, outside: !!n.outside },
     verdict,
-    summary: summaryOf(n, verdict, paths, leadsTo),
+    summary: summaryOf(n, verdict, paths, leadsTo, routes),
     paths,
     leadsTo,
     builtFrom: (g.out.get(id) ?? []).filter((e) => e.kind === "built" && g.nodes.has(e.to)).map((e) => hopOf(g.nodes.get(e.to)!, e)),
+    routes,
     more: pathsLeft + stepsLeft,
   };
 }

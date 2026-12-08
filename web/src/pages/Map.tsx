@@ -837,7 +837,7 @@ function Details({
             <div className="flex flex-col items-start gap-1.5">
               <VerdictBadge verdict={reached.verdict} />
               <p className="m-0 text-kumo-default">{reached.summary}</p>
-              {(reached.paths.length > 0 || reached.leadsTo.length > 0) && (
+              {reached.routes.edges.length > 0 && (
                 <Link
                   variant="plain"
                   render={
@@ -847,18 +847,18 @@ function Details({
                       onClick={() =>
                         openReach({
                           title: node.name,
-                          description: `${node.kind}${node.column === "names" ? "" : ` · ${node.sectionLabel}`}: every way a request gets to it, from who can send one, and what it leads to.`,
+                          description: `${node.kind}${node.column === "names" ? "" : ` · ${node.sectionLabel}`}: every route a request takes through it, from who can send one to what it forwards to.`,
                           data: { entityId: entity.id, entity: entity.name, things: [reached], more: 0, note: null },
                         })
                       }
                     />
                   }
                 >
-                  {reached.paths.length
-                    ? `Every path, step by step (${num(reached.paths.length)})`
+                  {reached.routes.routes.length
+                    ? `Every route, drawn (${num(reached.routes.routes.length + reached.routes.more)})`
                     : node.column === "names"
-                      ? "Where it leads, step by step"
-                      : "What it forwards to, step by step"}
+                      ? "Where it leads, drawn"
+                      : "What it forwards to, drawn"}
                 </Link>
               )}
             </div>

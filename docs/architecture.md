@@ -438,6 +438,16 @@ with the listener and port, the rule's conditions and the target group that send
 its target groups' names, so a load balancer's line into the service says which group it is. The other way, what a
 thing leads to, is a tree. The Map's side panel works the same out from the map it already holds.
 
+Every route is listed, not only the shortest (`routesOf`): each source, through each name or straight to the first
+step's own address, through each target group a load balancer forwards to the thing along, and on to what the thing
+forwards to. A line on the map keeps each listener, rule and target group it stands for (`MapEdge.legs`), which is
+how one line becomes a route per target group. The routes are drawn as one diagram (`src/shared/route-layout.ts`,
+plain geometry a test checks, drawn by `web/src/components/routes.tsx`): sources in the first column, names next,
+then each step, with a target group as a box of its own between a load balancer and what it forwards to. Columns
+are ordered to cross as few lines as they can, a line that skips a column passes through a gap of its own, and a
+line that goes past Cloudflare's proxy or a load balancer is red. The list under it has every route in words, open
+ones first.
+
 The Resource finder (`GET /api/finder`) lists everything the accounts in view hold, on every platform, from the same
 snapshots: resource rows, zones, hostnames, projects, repositories, workloads and images, one row each, counted by
 kind and paged on the server. An address, a range or a hostname typed into it is looked up in each entity apart:

@@ -106,6 +106,16 @@ export interface MapEdge {
   groups?: string[];
   /** The conditions of the load balancer's rules that send requests this way ("api.example.com /v1/*"); absent for its default. */
   rules?: string[];
+  /** Each listener, rule and target group a request can take this way, kept together: which rule sends to which group. */
+  legs?: MapLeg[];
+}
+
+/** One way a load balancer forwards to a target: its listener and port, the rule (null for the default) and the target group. */
+export interface MapLeg {
+  /** "443 HTTPS to port 8080". */
+  label: string | null;
+  rule: string | null;
+  group: string | null;
 }
 
 export interface MapView {

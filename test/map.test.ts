@@ -7,7 +7,8 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { mapStructure, mapView, thingsOf } from "../src/server/map.ts";
-import { pathText, reachGraph, reachOf } from "../src/shared/reach.ts";
+import { pathText, reachGraph, reachOf, routeText, type RouteMap } from "../src/shared/reach.ts";
+import { layoutRoutes, ROUTE_SIZE, routeColumnX } from "../src/shared/route-layout.ts";
 import type { EntityScan } from "../src/server/locate.ts";
 import { AddressBook, BUILT_IN, type KnownAddressRow } from "../src/shared/known-addresses.ts";
 import {
@@ -22,7 +23,7 @@ import {
   shownIds,
   type MapFilter,
 } from "../src/shared/map-layout.ts";
-import type { MapNode, MapResponse, MapSource, MapView } from "../src/shared/map.ts";
+import type { MapEdge, MapNode, MapResponse, MapSource, MapView } from "../src/shared/map.ts";
 import { emptyCounts, totalScored } from "../src/shared/severity.ts";
 import type { Finding, ProjectRow, RepoRow, ResourceRow } from "../src/shared/api.ts";
 import type { WorkloadRow } from "../src/shared/images.ts";
@@ -295,7 +296,15 @@ describe("what a scan decides", () => {
     const web1 = by(v, "web-1");
     assert.equal(web1.kind, "EC2 instance");
     assert.equal(web1.detail, "i-0aaa", "the address list and the target group name one instance, drawn once");
-    assert.deepEqual(edge(v, lb, web1), { from: lb.id, to: web1.id, kind: "route", label: "443 HTTPS to port 8080", bypass: true, groups: ["web"] });
+    assert.deepEqual(edge(v, lb, web1), {
+      from: lb.id,
+      to: web1.id,
+      kind: "route",
+      label: "443 HTTPS to port 8080",
+      bypass: true,
+      groups: ["web"],
+      legs: [{ label: "443 HTTPS to port 8080", rule: null, group: "web" }],
+    });
     const web2 = by(v, "web-2");
     assert.equal(edge(v, lb, web2)?.bypass, undefined);
     assert.deepEqual(web2.reach, [], "only the load balancer reaches it");
@@ -883,7 +892,7 @@ describe("how a thing is reached, and where it leads", () => {
     assert.deepEqual(p.hops[1].rules, ["api.example.com /v1/*"]);
     assert.equal(p.hops[1].via, "443 HTTPS to port 3000");
     assert.equal(pathText(p), "app.example.com (and 1 more name) → web-alb, through Cloudflare's proxy");
-    assert.match(r.summary, /^Anyone on the internet can reach it: app\.example\.com \(and 1 more name\) → web-alb/);
+    assert.equal(r.summary, "Anyone on the internet can reach it by 3 routes, through app.example.com and www.example.com, and directly at web-alb.");
     assert.deepEqual(
       r.builtFrom.map((h) => [h.kind, h.name]),
       [["Repository", "web"]],
@@ -935,7 +944,10 @@ describe("how a thing is reached, and where it leads", () => {
       ["direct.example.com"],
     );
     assert.deepEqual(direct.from.map((f) => f.source).sort(), ["Office", BUILT_IN.internet, BUILT_IN.unknown].sort());
-    assert.match(r.summary, /2 ways/);
+    assert.equal(
+      r.summary,
+      "Anyone on the internet can reach it by 5 routes, through direct.example.com, app.example.com and www.example.com, and directly at web-1 and web-alb.",
+    );
     assert.deepEqual(r.thing.open, ["tcp 22"]);
   });
 
@@ -966,6 +978,125 @@ describe("how a thing is reached, and where it leads", () => {
     assert.equal(reachOf(g, by(v, "mail.example.com").id)!.verdict, "none", "a name that leads outside the connected accounts");
     assert.equal(reachOf(g, by(v, "web", "Repository").id)!.verdict, "none");
     assert.equal(reachOf(g, "nothing"), null);
+  });
+
+  test("every route is listed one by one and drawn: each source, each name, the first step's own address, each target group", () => {
+    const v = view();
+    const g = reachGraph(v);
+    const texts = (r: RouteMap) => r.routes.map((x) => routeText(r, x));
+
+    const checkout = reachOf(g, by(v, "checkout").id)!.routes;
+    assert.deepEqual(texts(checkout), [
+      "The internet → web-alb → target group checkout → checkout",
+      "The internet → app.example.com → web-alb → target group checkout → checkout",
+      "The internet → www.example.com → web-alb → target group checkout → checkout",
+    ]);
+    assert.ok(checkout.routes.every((r) => r.open));
+    assert.match(
+      checkout.routes[0].warning ?? "",
+      /^Skips Cloudflare: web-alb lets anyone connect to it directly/,
+      "past Cloudflare first: it is the one to fix",
+    );
+    assert.equal(checkout.routes[1].warning, null);
+    const line = (m: RouteMap, from: string, to: string) => m.edges.find((e) => e.from === from && e.to === to);
+    const lb = by(v, "web-alb").id;
+    const group = checkout.nodes.find((n) => n.role === "group")!;
+    assert.equal(group.name, "checkout");
+    assert.deepEqual(group.lines, ["443 HTTPS when api.example.com /v1/*"], "the group says which listener and rule send to it");
+    assert.equal(line(checkout, "src:Internet", "host:app.example.com")?.source, BUILT_IN.internet);
+    assert.equal(line(checkout, "host:app.example.com", lb)?.style, "proxied");
+    assert.equal(line(checkout, "src:Internet", lb)?.style, "skips");
+    assert.equal(line(checkout, lb, group.id)?.label, "443 HTTPS");
+    assert.equal(line(checkout, group.id, by(v, "checkout").id)?.label, "port 3000");
+    assert.ok(checkout.nodes.find((n) => n.id === by(v, "checkout").id)?.focus);
+
+    const web1 = reachOf(g, by(v, "web-1").id)!.routes;
+    assert.equal(web1.routes.length, 9, "the internet, Office and addresses nobody named, by its name and its own address, and through web-alb");
+    assert.equal(web1.routes.filter((r) => r.open).length, 5);
+    assert.equal(texts(web1)[0], "The internet → web-1");
+    assert.match(web1.routes[0].warning ?? "", /^Skips web-alb: web-1 answers anyone on its own address/);
+    assert.ok(texts(web1).includes("Office → direct.example.com → web-1"));
+    assert.ok(!web1.routes.find((r) => routeText(web1, r) === "Office → web-1")!.open);
+
+    // A step in the middle: every route through it, on to what it forwards to.
+    const alb = texts(reachOf(g, lb)!.routes);
+    assert.ok(alb.includes("The internet → app.example.com → web-alb → target group web → web-2"));
+    assert.ok(alb.includes("The internet → www.example.com → web-alb → target group checkout → checkout"));
+    // A name: onward only.
+    const app = texts(reachOf(g, by(v, "app.example.com").id)!.routes);
+    assert.equal(app.length, 3);
+    assert.ok(app.every((t) => t.startsWith("The internet → app.example.com → web-alb → target group")));
+  });
+
+  test("a name that leads somewhere nobody outside can connect to is drawn without a route", () => {
+    const node = (id: string, column: MapNode["column"], reach: MapNode["reach"] = []): MapNode => ({
+      id,
+      column,
+      kind: column === "names" ? "Hostname" : "Thing",
+      name: id,
+      detail: null,
+      provider: null,
+      accountId: null,
+      account: null,
+      section: "s",
+      sectionLabel: "s",
+      link: null,
+      page: null,
+      exposure: null,
+      open: [],
+      reach,
+      facts: [],
+      findings: emptyCounts(),
+      top: [],
+      findingsHref: null,
+    });
+    const edges: MapEdge[] = [
+      { from: "intranet.example.com", to: "lb", kind: "dns", label: "CNAME record" },
+      { from: "lb", to: "app", kind: "route", label: "80 HTTP to port 8080", legs: [{ label: "80 HTTP to port 8080", rule: null, group: "app-tg" }] },
+    ];
+    const g = reachGraph({ nodes: [node("intranet.example.com", "names"), node("lb", "edge"), node("app", "compute")], edges });
+    const r = reachOf(g, "app")!;
+    assert.equal(r.verdict, "internal");
+    assert.deepEqual(r.routes.routes, []);
+    assert.equal(r.routes.edges.find((e) => e.from === "intranet.example.com")?.style, "idle");
+    assert.deepEqual(r.routes.nodes.map((n) => n.id).sort(), ["app", "intranet.example.com", "lb", "tg:lb|app-tg"]);
+  });
+
+  test("the route diagram reads left to right: sources, names, each step, the thing; no two boxes of a column overlap", () => {
+    const v = view();
+    const routes = reachOf(reachGraph(v), by(v, "web-1").id)!.routes;
+    const l = layoutRoutes(routes);
+    const box = new Map(l.boxes.map((b) => [b.id, b]));
+    const role = new Map(routes.nodes.map((n) => [n.id, n.role]));
+    assert.equal(l.boxes.length, routes.nodes.length);
+    assert.equal(l.wires.length, routes.edges.length);
+    for (const b of l.boxes) {
+      if (role.get(b.id) === "source") assert.equal(b.col, 0);
+      if (role.get(b.id) === "name") assert.equal(b.col, 1);
+      assert.ok(b.x >= 0 && b.y >= 0 && b.x + b.w <= l.width && b.y + b.h <= l.height);
+    }
+    const focus = box.get(by(v, "web-1").id)!;
+    assert.equal(focus.col, Math.max(...l.boxes.map((b) => b.col)), "the thing is last: nothing outside goes past it");
+    for (const e of routes.edges) assert.ok(box.get(e.to)!.col > box.get(e.from)!.col, "every line goes right");
+    for (const a of l.boxes)
+      for (const b of l.boxes) if (a !== b && a.col === b.col) assert.ok(a.y + a.h <= b.y || b.y + b.h <= a.y, `${a.id} and ${b.id} overlap`);
+    // The internet straight to web-1 crosses the columns between in lanes of its own, never under a box.
+    const direct = l.wires.find((w) => w.from === "src:Internet" && w.to === focus.id)!;
+    const lanes = [...direct.d.matchAll(/L(-?[\d.]+),(-?[\d.]+)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
+    assert.equal(lanes.length, focus.col - 1);
+    for (const p of lanes)
+      for (const b of l.boxes) assert.ok(!(p.x > b.x && p.x <= b.x + b.w + 0.01 && p.y > b.y && p.y < b.y + b.h), `the line runs under ${b.id}`);
+    assert.equal(l.width, routeColumnX(focus.col) + ROUTE_SIZE.w + ROUTE_SIZE.pad);
+    // Lines meet a box far enough apart for their labels; a source's lines are labelled where they leave it.
+    for (const b of l.boxes) {
+      const ends = l.wires
+        .filter((w) => w.to === b.id && w.at === "end")
+        .map((w) => w.ly)
+        .sort((x, y) => x - y);
+      for (let i = 1; i < ends.length; i++) assert.ok(ends[i] - ends[i - 1] >= ROUTE_SIZE.spacing - 0.01, `lines into ${b.id} are too close`);
+    }
+    assert.ok(l.wires.filter((w) => w.from.startsWith("src:")).every((w) => w.at === "start"));
+    assert.deepEqual(layoutRoutes(routes), l, "the same routes are always drawn the same way");
   });
 
   test("a finding is placed on the map by what it names: its thing's ID in its account and place, a hostname by its name", () => {

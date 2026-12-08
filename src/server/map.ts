@@ -109,6 +109,8 @@ const ENDPOINT: Record<string, { word: string; column: MapColumn; list: LinkKey 
 
 const GLOBAL = "Global";
 const MAX_HOPS = 5;
+/** Listener, rule and group combinations kept on one line: a load balancer with many rules to one target. */
+const MAX_LEGS = 24;
 /** The worst findings named on a thing; the rest are counted. */
 const TOP_FINDINGS = 5;
 const IPV4 = /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g;
@@ -178,6 +180,11 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
     if (flags.bypass) e.bypass = true;
     if (flags.group) e.groups = unique([...(e.groups ?? []), flags.group]);
     if (flags.rule) e.rules = unique([...(e.rules ?? []), flags.rule]);
+    if (kind === "route" && (label || flags.group || flags.rule)) {
+      const leg = { label, rule: flags.rule ?? null, group: flags.group ?? null };
+      const legs = e.legs ?? [];
+      if (legs.length < MAX_LEGS && !legs.some((l) => l.label === leg.label && l.rule === leg.rule && l.group === leg.group)) e.legs = [...legs, leg];
+    }
     edges.set(key, e);
   };
   /** Private addresses a load balancer forwards to, by what holds them. */
