@@ -38,6 +38,7 @@ import {
 } from "../images.ts";
 import { SBOM_FORMATS, sbomOf, type SbomFormat } from "../image-sbom.ts";
 import { csvCell, slug } from "../present.ts";
+import { LIKELIHOOD_FILTERS, VULN_SORTS, type LikelihoodFilter, type VulnSort } from "../../shared/exploitation.ts";
 import {
   COMPONENT_KIND_LABEL,
   IMAGE_STATUSES,
@@ -77,6 +78,12 @@ export function imageRoutes(r: Routes, { repo }: AppContext) {
       vulnerable: q("vulnerable") === "yes" || undefined,
       eol: q("eol") === "yes" || undefined,
       image: q("image"),
+      likely: oneOf(q("likely"), Object.keys(LIKELIHOOD_FILTERS) as LikelihoodFilter[]),
+      // The usual order is asked for by leaving it out, so the list made for it is shared.
+      sort: oneOf(
+        q("sort"),
+        (Object.keys(VULN_SORTS) as VulnSort[]).filter((x) => x !== "urgency"),
+      ),
       ...(keys.length ? { keys } : {}),
     };
   };

@@ -430,7 +430,7 @@ function TopBar() {
   const progress = running
     ? `${several ? `${name(status!.accountId)}: ` : ""}${status?.phase || "Scanning"}${status?.total ? ` (${status.done}/${status.total})` : ""}${status?.queued.length ? `, ${status.queued.length} more queued` : ""}…`
     : reading
-      ? `${several ? `${name(reading.accountId)}: ` : ""}Reading the remaining images in the background (${reading.done}/${reading.total})${reading.queued ? `, ${plural(reading.queued, "more account")} after it` : ""}…`
+      ? `${several ? `${name(reading.accountId)}: ` : ""}${reading.checking ? "Checking older images against the newer vulnerability data" : "Reading the remaining images"} in the background (${reading.done}/${reading.total})${reading.queued ? `, ${plural(reading.queued, "more account")} after it` : ""}…`
       : status?.lastScanAt
         ? `Last scan ${ago(status.lastScanAt)}`
         : "Not scanned yet";

@@ -141,7 +141,16 @@ describe("GitHub scan against the mocked API", () => {
 
     const scan = repo.scans.latest(MOCK_GITHUB_ACCOUNT)!;
     const stored = JSON.stringify({ snapshot: scan.snapshot, findings });
-    for (const secret of [MOCK_LEAKED_SECRET, "mock-hook-secret", "/ingest/github", "AAAAmockpublickey", "mock-installation-token", "PRIVATE KEY"])
+    // The last is a password written in a workflow file, which zizmor prints with its finding about it.
+    for (const secret of [
+      MOCK_LEAKED_SECRET,
+      "mock-hook-secret",
+      "/ingest/github",
+      "AAAAmockpublickey",
+      "mock-installation-token",
+      "PRIVATE KEY",
+      "mock-registry-password",
+    ])
       assert.ok(!stored.includes(secret), `stored data must not contain ${secret}`);
 
     const snap = JSON.parse(scan.snapshot as string);

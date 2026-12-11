@@ -8,12 +8,14 @@ import {
   ago,
   api,
   link,
+  plural,
   ROLE_INFO,
   SCANNER_TOOLS,
   SCORED_SEVERITIES,
   SEVERITY_LABEL,
   toolNeed,
   useApi,
+  type ExploitFileRow,
   type ScannerRow,
   type ScannersResponse,
   type Settings,
@@ -402,10 +404,10 @@ function ScannersCard({ editable }: { editable: boolean }) {
   };
 
   return (
-    <div id="scanners" className="scroll-mt-6">
+    <div id="scanners" className="flex scroll-mt-6 flex-col gap-6">
       <Card
         title="Scanners"
-        description="The tools Keelson runs for dependencies, container images and Sonar. Every 15 minutes Keelson asks whether Anchore or Aqua has published a newer Grype or Trivy database, and CISA a newer list of known exploited vulnerabilities, and downloads it as soon as it is out. The next scans match against it."
+        description="The tools Keelson runs for dependencies, workflows, container images and Sonar. Every 15 minutes Keelson asks whether Anchore or Aqua has published a newer Grype or Trivy database, and downloads it as soon as it is out. The next scans match against it."
       >
         {error ? (
           <p className="text-sm text-kumo-danger">Couldn't read the scanners: {error.message}</p>
@@ -456,7 +458,61 @@ function ScannersCard({ editable }: { editable: boolean }) {
           </SettingRows>
         )}
       </Card>
+      {data && <ExploitationCard rows={data.exploitation} />}
     </div>
+  );
+}
+
+/**
+ * The public files that say which vulnerabilities are exploited or likely to be: CISA's list, FIRST's EPSS scores and
+ * the two exploit collections, each with where it is from, how much it holds and when it was read.
+ */
+function ExploitationCard({ rows }: { rows: ExploitFileRow[] }) {
+  return (
+    <Card
+      title="Exploitation data"
+      description="What tells Keelson that a vulnerability in an image or on a server is being exploited, or is likely to be. Each is one public file, read from its own project once a day with no credential and nothing about you, asked every 15 minutes whether it changed, and applied again on every scan. A file that can't be read, or that isn't whole, keeps its last good copy. They order vulnerabilities and are shown beside them; none changes a finding's severity. An attack path's rating counts a public exploit for a vulnerability a scan confirmed, and never a score."
+    >
+      <SettingRows>
+        {rows.map((r) => (
+          <SettingRow
+            key={r.key}
+            end
+            title={r.name}
+            description={
+              <span className="flex flex-col gap-1">
+                <span>
+                  {r.what}. From{" "}
+                  <Link href={r.link} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
+                    {r.from} <ArrowSquareOutIcon />
+                  </Link>
+                </span>
+                {r.off ? (
+                  <span>Turned off for this Keelson (KEELSON_EXPLOIT_DATA=off).</span>
+                ) : (
+                  <>
+                    <span>
+                      {r.readAt
+                        ? `Read ${ago(r.readAt)}${r.published ? `; scores for ${r.published.slice(0, 10)}` : ""}.`
+                        : "Not read yet: the first scan of images or servers reads it."}
+                    </span>
+                    {r.error && (
+                      <span className="text-kumo-danger">
+                        The last read failed: {r.error}. {r.count != null ? "The last good copy stays in use, and " : ""}Keelson tries again within the hour.
+                      </span>
+                    )}
+                  </>
+                )}
+              </span>
+            }
+          >
+            <span className={r.count != null ? "text-sm tabular-nums text-kumo-default" : "text-sm text-kumo-subtle"}>
+              {r.off ? "Off" : r.count != null ? plural(r.count, "CVE") : "No copy"}
+            </span>
+          </SettingRow>
+        ))}
+      </SettingRows>
+    </Card>
   );
 }
 

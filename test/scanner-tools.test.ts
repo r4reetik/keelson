@@ -8,6 +8,7 @@ import { test, describe, before, after, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
 import { installMockAnchore, mockDatabases, mockPublishNewer } from "../dev/mock/anchore.ts";
 import { installMockTrivy } from "../dev/mock/trivy.ts";
+import { installMockZizmor, MOCK_ZIZMOR_VERSION } from "../dev/mock/zizmor.ts";
 import { amass } from "../src/providers/internet/amass.ts";
 import { anchore, grypeBuilt } from "../src/core/anchore.ts";
 import { trivy } from "../src/core/trivy.ts";
@@ -35,6 +36,7 @@ describe("scanners in Settings", () => {
   const realAmass = amass.path;
   before(() => {
     restore.push(installMockTrivy());
+    restore.push(installMockZizmor());
     amass.path = () => "/mock/amass";
   });
   after(() => {
@@ -49,12 +51,13 @@ describe("scanners in Settings", () => {
     const s = await t.as("viewer").json("/api/scanners");
     assert.deepEqual(
       s.scanners.map((r: any) => r.key),
-      ["syft", "grype", "grant", "trivy", "amass"],
+      ["syft", "grype", "grant", "trivy", "amass", "zizmor"],
     );
     assert.ok(s.scanners.every((r: any) => r.installed));
     const by = Object.fromEntries(s.scanners.map((r: any) => [r.key, r]));
     assert.equal(by.syft.database, null, "Syft has no database");
     assert.equal(by.grype.version, "0.0.0-mock-grype");
+    assert.deepEqual([by.zizmor.version, by.zizmor.database], [MOCK_ZIZMOR_VERSION, null], "zizmor has no database: what it knows is in the binary");
     for (const key of ["grype", "trivy"]) {
       assert.ok(by[key].database.builtAt, `${key}'s database has a build date`);
       assert.equal(by[key].database.updating, false);

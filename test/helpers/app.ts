@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../../src/store/db.ts";
 import { Repo } from "../../src/store/repo.ts";
+import { scanSnapshots } from "../../src/store/scans.ts";
 import { Scanner } from "../../src/scanner.ts";
 import { createApp } from "../../src/server/app.ts";
 import { Auth } from "../../src/server/security.ts";
@@ -18,6 +19,8 @@ import type { Role } from "../../src/shared/roles.ts";
 import { seedAccount } from "../../dev/mock/accounts.ts";
 
 export const PASSWORD = "correct horse battery staple";
+// A scan's parsed snapshot is shared by every request until the next scan: frozen here, so code that changes one in place fails its test.
+scanSnapshots.freeze = true;
 const HASH = hashPasswordSync(PASSWORD);
 
 type Init = RequestInit & { host?: string; anonymous?: boolean };

@@ -89,4 +89,9 @@ export const kev = {
     await keep(fresh, toolDir);
     return fresh.ids.length === stored.ids.length && fresh.ids.every((id, i) => id === stored.ids[i]) ? "same" : "changed";
   },
+  /** The copy in use, for Settings: how many CVEs it names and when it was read. Null when no scan has read it yet. */
+  async status(toolDir: string | null): Promise<{ count: number; readAt: string } | null> {
+    const stored = memory ?? (await fromDisk(toolDir));
+    return stored ? { count: stored.ids.length, readAt: new Date(stored.fetchedAt).toISOString() } : null;
+  },
 };

@@ -29,6 +29,7 @@ import {
   MOCK_AWS_KEY_ID,
   MOCK_AWS_SECRET_VALUE,
   MOCK_AWS_SNS_SECRET,
+  MOCK_AWS_STATEMENT_LAYER,
   MOCK_AWS_TASK_TOKEN,
   MOCK_AWS_TOKEN,
   MOCK_AWS_USER_DATA_KEY,
@@ -73,6 +74,8 @@ describe("AWS scan against the mocked API", () => {
   const unsigned: string[] = [];
   /** Every read action sent as a POST, as "<service> <action>". */
   const posts: string[] = [];
+  /** The layers ECR was asked a download link for. */
+  const layers: string[] = [];
   let restore: () => void;
   const install = (o: Parameters<typeof installMockAws>[0] = {}) => {
     const cf = installMockCloudflare();
@@ -90,8 +93,16 @@ describe("AWS scan against the mocked API", () => {
           const action = target ? (target.split(".").pop() ?? "") : (restPostAction(service, u.pathname) ?? `POST ${u.pathname}`);
           if (!isReadAction(service, action)) writes.push(`${service} ${target}`);
           posts.push(`${service} ${action}`);
+          // The only layer ECR is asked a download link for is the one that holds a build attestation's provenance.
+          if (action === "GetDownloadUrlForLayer") layers.push(String(JSON.parse(String(init?.body ?? "{}")).layerDigest));
         } else if (init?.body != null || method !== "GET") writes.push(`${method} ${u.href}`);
         const auth = new Headers(init?.headers).get("authorization") ?? "";
+        // That layer is fetched from ECR's storage by the link ECR signed for it: the signature is in the address, and
+        // the access key must sign nothing there.
+        if (/-starport-layer-bucket\.s3\./.test(u.hostname)) {
+          if (auth || !u.searchParams.get("X-Amz-Signature")) unsigned.push(`a credential, or no signed link, sent to ${u.hostname}`);
+          return;
+        }
         // AWS's address ranges are a public file: it must be read without the access key.
         if (u.hostname === "ip-ranges.amazonaws.com") {
           if (auth) unsigned.push(`credential sent to ${u.hostname}`);
@@ -116,6 +127,11 @@ describe("AWS scan against the mocked API", () => {
     assert.deepEqual(writes, [], "the AWS scanner sends GETs, and POSTs only for the read actions it names");
     assert.deepEqual([...methods].sort(), ["GET", "POST"]);
     assert.deepEqual(unsigned, [], "every API request is signed, and the public address-range file is read without the key");
+    assert.deepEqual(
+      [...new Set(layers)],
+      [MOCK_AWS_STATEMENT_LAYER],
+      "the one layer ever asked of ECR is a build attestation's provenance statement, never a layer of an image",
+    );
 
     const findings = findingsOf(repo);
     const ids = new Set(findings.map((f) => f.checkId));

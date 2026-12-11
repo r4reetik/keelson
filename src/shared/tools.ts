@@ -1,4 +1,4 @@
-// The scanners Keelson runs beside itself (Syft, Grype, Grant, Trivy, Amass), and
+// The scanners Keelson runs beside itself (Syft, Grype, Grant, Trivy, Amass, zizmor), and
 // what a data source that comes from one needs. The words depend on how Keelson
 // runs: the Docker image carries them (a scanner added later may not be in it yet),
 // and from a clone they are installed on the machine. Coverage is stored with each scan, so the Data coverage table
@@ -63,6 +63,13 @@ const DEFS = {
     inImage: true,
     installUrl: "https://github.com/owasp-amass/amass#installation",
     purpose: "Sonar's subdomain discovery",
+  },
+  zizmor: {
+    name: "zizmor",
+    variable: "KEELSON_ZIZMOR",
+    inImage: true,
+    installUrl: "https://docs.zizmor.sh/installation/",
+    purpose: "Risky patterns in GitHub Actions and Gitea Actions workflows",
   },
 } satisfies Record<string, ScannerTool>;
 

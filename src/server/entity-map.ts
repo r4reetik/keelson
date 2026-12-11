@@ -6,7 +6,7 @@
 // The structure is the whole entity as the user may see it: what an account in view
 // leads to can be in another of its accounts. Never another entity's.
 
-import type { Repo } from "../store/repo.ts";
+import type { Repo, Scope } from "../store/repo.ts";
 import { displayName } from "../store/repo.ts";
 import type { Finding } from "../shared/api.ts";
 import { reachGraph, type ReachGraph } from "../shared/reach.ts";
@@ -22,6 +22,8 @@ const kept = new WeakMap<Repo, Map<string, MapStructure>>();
 
 export interface EntityMap {
   entityId: number;
+  /** The entity as this user may see it: the view its map, and what is joined onto it, are made from. */
+  whole: Scope;
   /** The entity's latest scans, every account the user may see in it. */
   scans: AccountScan[];
   structure: MapStructure;
@@ -51,7 +53,7 @@ export function entityMap(repo: Repo, entityId: number, limit: number[] | null):
     cache.set(signature, structure);
     while (cache.size > KEPT) cache.delete(cache.keys().next().value!);
   }
-  return { entityId, scans, structure };
+  return { entityId, whole, scans, structure };
 }
 
 /** The entity's map as it reads now (its known addresses and open findings joined), with the graph paths are walked on. */

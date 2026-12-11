@@ -6,6 +6,7 @@
 
 import type { ProviderId } from "./providers.ts";
 import type { Coverage, ScanMeta } from "./api.ts";
+import type { ExploitSource, MaybeExploitation } from "./exploitation.ts";
 
 /** An image reference as a workload or a workflow writes it, taken apart. */
 export interface ImageRef {
@@ -106,16 +107,28 @@ export function ecrHost(host: string): { account: string; region: string } | nul
  * Alibaba Cloud serves one registry under several hosts (public, VPC, international): "registry-vpc.cn-hangzhou.aliyuncs.com"
  * and "registry.cn-hangzhou.aliyuncs.com" hold the same images. Returns the host without the network it is reached over.
  */
-export const canonicalRegistry = (host: string): string =>
-  registryKind(host) === "acr" ? host.toLowerCase().replace(/registry-(vpc|intl-vpc|intl|internal)\./, "registry.") : host.toLowerCase();
+export function canonicalRegistry(host: string): string {
+  let known = CANONICAL.get(host);
+  if (known === undefined) {
+    known = registryKind(host) === "acr" ? host.toLowerCase().replace(/registry-(vpc|intl-vpc|intl|internal)\./, "registry.") : host.toLowerCase();
+    // Registries are a handful of hosts, asked about for every image and every container: each is worked out once.
+    if (CANONICAL.size >= 2000) CANONICAL.clear();
+    CANONICAL.set(host, known);
+  }
+  return known;
+}
+const CANONICAL = new Map<string, string>();
 
 export type VulnSeverity = "critical" | "high" | "medium" | "low" | "unknown";
 export const VULN_SEVERITIES: VulnSeverity[] = ["critical", "high", "medium", "low", "unknown"];
 export type VulnCounts = Record<VulnSeverity, number>;
 export const NO_VULNS: VulnCounts = { critical: 0, high: 0, medium: 0, low: 0, unknown: 0 };
 
-/** One known vulnerability in one package of an image, as Trivy matched it. */
-export interface ImageVuln {
+/**
+ * One known vulnerability in one package of an image, as Trivy matched it. How likely it is to be exploited (FIRST's
+ * EPSS, and the public exploit collections that name it) is joined on every scan, like `kev`, and absent when not known.
+ */
+export interface ImageVuln extends MaybeExploitation {
   id: string;
   pkg: string;
   version: string;
@@ -214,6 +227,24 @@ export interface ImageScan {
   runtimes: ImageRuntime[];
 }
 
+/**
+ * What an image's build attestation says of its build (BuildKit's SLSA provenance, src/core/provenance.ts), reduced as
+ * it is read. It is the build's own statement, signed by nobody, like a label. Nothing else of the statement is kept:
+ * no build argument, no environment, no Dockerfile.
+ */
+export interface ImageProvenance {
+  /** The repository the build's source came from, its host and path only ("https://github.com/org/name"). */
+  source: string | null;
+  /** The commit it was built from, as hex. */
+  revision: string | null;
+  /**
+   * The images the build pulled, by name, each with the digest its tag resolved to: every stage's image, the base of
+   * the final one among them unless that is "scratch". BuildKit's own tools (the Dockerfile frontend, the SBOM scanner)
+   * are left out.
+   */
+  images: { name: string; digest: string | null }[];
+}
+
 /** How much an image is in use: reached from the internet, run by a workload, pulled lately by something Keelson can't see, or only stored. */
 export type ImageUse = "internet" | "running" | "pulled" | "stored";
 export const IMAGE_USE_LABEL: Record<ImageUse, string> = {
@@ -247,6 +278,8 @@ export interface ImageEntry {
   linkedRepo?: string | null;
   /** The platforms a multi-platform image was built for ("linux/amd64", "linux/arm64"), where the registry says. */
   platforms?: string[];
+  /** What the build attestation pushed with it says built it; absent when it has none, or it wasn't read. */
+  provenance?: ImageProvenance;
   /** Why it was picked for scanning: "runs in a workload", "newest in its repository", "pulled lately". */
   why: string[];
   /** Null when it wasn't scanned: `error` says why, or it waits for a later scan. */
@@ -291,6 +324,11 @@ export interface ImagesSnapshot {
   pulled?: number;
   /** Images this scan didn't pull: their stored packages were checked against the current database. */
   checked?: number;
+  /**
+   * Old builds nothing uses whose vulnerabilities are still an older database's: they are matched against the current
+   * one in the background, and show with the scan that follows. Absent on scans from before Keelson left them to it.
+   */
+  behind?: number;
   trivy: string | null;
   /** When Trivy's vulnerability database was last updated. */
   dbUpdated: string | null;
@@ -377,10 +415,11 @@ export interface ImageBuildRef {
   /** The GitHub account in Keelson that holds it; null when the repository isn't in a connected organization. */
   accountId: string | null;
   /**
-   * "label": the image says so itself. "package": GitHub links the package to it. "workflow": a workflow pushes an image
-   * of this name. "name": nothing says, and one repository of the entity has the image repository's own name.
+   * "attestation": the build attestation pushed with the image says so. "label": the image says so itself. "package":
+   * GitHub links the package to it. "workflow": a workflow pushes an image of this name. "name": nothing says, and one
+   * repository of the entity has the image repository's own name.
    */
-  how: "label" | "package" | "workflow" | "name";
+  how: "attestation" | "label" | "package" | "workflow" | "name";
   workflow: string | null;
   revision: string | null;
 }
@@ -430,6 +469,8 @@ export interface ImagesSummary {
   scanned: number;
   repositories: number;
   waiting: number;
+  /** Old builds whose vulnerabilities are still an older database's, until the background has checked them. */
+  behind: number;
   /** Images by how they're in use. */
   uses: Record<ImageUse, number>;
   /** Scanned images with at least one critical or high vulnerability that has a fix. */
@@ -491,6 +532,11 @@ export interface ImageVulnRow {
   base: boolean;
   /** The most exposed image it is in. */
   use: ImageUse;
+  /** FIRST's EPSS and its percentile, 0 to 1; null when FIRST doesn't score it or the scores weren't read. */
+  epss: number | null;
+  percentile: number | null;
+  /** The public exploit collections that name it. */
+  exploits: ExploitSource[];
 }
 
 /** What a component of an image is. */
@@ -546,10 +592,14 @@ export const FIX_PLACE_LABEL: Record<FixPlace, string> = {
 };
 /** The base image an image is built on, as far as Keelson can tell. */
 export interface ImageBase {
-  /** Its name: from the image's own label, else the FROM lines of the Dockerfiles in the repository that builds it. */
+  /**
+   * Its name: from the image's own label, else the images its build attestation says the build pulled (every stage's,
+   * so the base is one of them unless the image starts from nothing), else the FROM lines of the Dockerfiles in the
+   * repository that builds it.
+   */
   names: string[];
   /** Where the names come from. */
-  from: "label" | "dockerfile" | null;
+  from: "label" | "attestation" | "dockerfile" | null;
   /** Another scanned image of the entity whose layers this one starts with: it is built on that image. */
   image: ImageBrief | null;
   /** Layers in all, and how many the base image brought; null when the build history doesn't show where the base ends. */

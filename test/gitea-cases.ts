@@ -6,7 +6,8 @@
 import type { GiteaCheckId } from "../src/providers/gitea/checks/index.ts";
 import type { GiteaBranchRule, GiteaInventory, GiteaRepo } from "../src/providers/gitea/types.ts";
 import type { DepPackage } from "../src/shared/dependencies.ts";
-import { dependencies, INJECTION_WORKFLOW, pkg, repoDeps, SAFE_WORKFLOW, vuln, workflow } from "./github-cases.ts";
+import { BUILD_WORKFLOW, dependencies, INJECTION_WORKFLOW, LABEL_WORKFLOW, pkg, repoDeps, SAFE_WORKFLOW, vuln, workflow, zizmorDeps } from "./github-cases.ts";
+import type { ZizmorAudit, ZizmorLevel } from "../src/shared/zizmor.ts";
 
 export const NOW = Date.parse("2026-06-01T00:00:00Z");
 const days = (n: number) => NOW + n * 86_400_000;
@@ -95,6 +96,9 @@ const withWorkflow = (text: string) =>
     dependencies: dependencies([repoDeps({ workflows: [workflow(SAFE_WORKFLOW, ".gitea/workflows/triage.yml"), workflow(text, ".gitea/workflows/x.yml")] })]),
   });
 
+const withZizmor = (text: string, ...found: [ZizmorAudit, number, ZizmorLevel?, ZizmorLevel?][]) =>
+  giteaInventory({ dependencies: zizmorDeps(text, ".gitea/workflows", ...found) });
+
 export const GITEA_CASES: Record<GiteaCheckId, () => GiteaInventory> = {
   "TED-001": () => withPackages(pkg({ vulns: [vuln({ kev: true, severity: "medium", epss: 0.9 })] })),
   "TED-002": () => withPackages(pkg({ vulns: [vuln()] })),
@@ -107,6 +111,16 @@ export const GITEA_CASES: Record<GiteaCheckId, () => GiteaInventory> = {
   "TED-006": () => withPackages(pkg({ name: "readline", licenses: ["GPL-3.0-only"], licenseRisk: "strong" })),
   "TEA-001": () => withWorkflow(GITEA_PWN),
   "TEA-002": () => withWorkflow(INJECTION_WORKFLOW),
+  // zizmor's audits, as GitHub's cases (src/core/zizmor-checks.ts).
+  "TEA-003": () => withZizmor(LABEL_WORKFLOW, ["github-env", 11, "high", "low"]),
+  "TEA-004": () => withZizmor(BUILD_WORKFLOW, ["insecure-commands", 8]),
+  "TEA-005": () => withZizmor(BUILD_WORKFLOW, ["unsound-condition", 8]),
+  "TEA-006": () => withZizmor(LABEL_WORKFLOW, ["cache-poisoning", 11]),
+  "TEA-007": () => withZizmor(BUILD_WORKFLOW, ["artipacked", 7]),
+  "TEA-008": () => withZizmor(BUILD_WORKFLOW, ["hardcoded-container-credentials", 5]),
+  "TEA-009": () => withZizmor(BUILD_WORKFLOW, ["unredacted-secrets", 8, "medium", "high"]),
+  "TEA-010": () => withZizmor(BUILD_WORKFLOW, ["typosquat-uses", 7, "high", "low"]),
+  "TEA-011": () => withZizmor(BUILD_WORKFLOW, ["archived-uses", 7, "medium", "high"]),
   "TEI-001": () => giteaInventory({ noTwoFactor: ["ben"] }),
   "TEI-002": () =>
     giteaInventory({ teams: [{ name: "Owners", permission: "owner", allRepos: true, members: ["ana", "ben", "chloe", "dan", "erin", "farid"] }] }),

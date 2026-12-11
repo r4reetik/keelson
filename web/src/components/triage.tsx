@@ -103,7 +103,8 @@ export function FindingHeader({ f, actions, hideTitle }: { f: Finding; actions?:
 /** What was found, why it matters, how to fix it, and the evidence. */
 export function FindingBody({ f }: { f: Finding }) {
   const chain = f.evidence?.chain;
-  const shown = new Set(["securityCenter", "alsoReported", "notReported", "chain", "image", "admits", ...DEPENDENCY_EVIDENCE_KEYS]);
+  // `exploit` (the public exploit a server's finding records for attack paths) is said in words by the chain's own step.
+  const shown = new Set(["securityCenter", "alsoReported", "notReported", "chain", "image", "admits", "exploit", ...DEPENDENCY_EVIDENCE_KEYS]);
   // Image findings name their images: each opens on its own page, with its packages, where it runs and where to fix it.
   const images = (f.evidence?.image as { images?: { key?: string; repository: string; tag: string | null }[] } | undefined)?.images?.filter((i) => i.key) ?? [];
   const rest = f.evidence ? Object.fromEntries(Object.entries(f.evidence).filter(([k]) => !shown.has(k))) : {};

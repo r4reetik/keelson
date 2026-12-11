@@ -5,6 +5,7 @@
 
 import type { ImageBuildLink } from "./images.ts";
 import type { WorkflowFacts } from "./workflows.ts";
+import type { ZizmorScan } from "./zizmor.ts";
 
 /** One project inside a repository. A repository with one project has one part, at its root (path ""). */
 export interface Part {
@@ -110,6 +111,8 @@ export interface RepoDependencies {
   builds?: Omit<ImageBuildLink, "repo">[];
   /** What its workflows do, for the workflow checks; absent until they're read, and never stored in the repository's view. */
   workflows?: WorkflowFacts[];
+  /** What zizmor found in its workflow and action files, for the checks; absent until zizmor has audited them, and never stored in the repository's view. */
+  zizmor?: ZizmorScan;
   /** Some manifest files were too large or too many to fetch, or the file list was cut short. */
   partial: boolean;
 }

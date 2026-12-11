@@ -392,8 +392,9 @@ without the secret's value, and only the scheme and host of webhook URLs are kep
 With **Contents**, Keelson lists each repository's files and fetches only manifest and lock files, GitHub Actions workflows and
 Dockerfiles, never source code, to keep a software bill of materials with Anchore's Syft, Grype and Grant, and to judge what the
 workflows let someone outside the organization do. A workflow is reduced to what those checks need as it is read, and its text is
-never kept. Syft, Grype and Grant run where Keelson runs, when installed, and aren't GitHub permissions: without one, its source
-below is listed as not readable.
+never kept. The same workflow files, and composite actions, are also read by zizmor, offline and without a token, and of what it
+prints only the audit, its severity and confidence, the file and the line are kept. Syft, Grype, Grant and zizmor run where Keelson
+runs, when installed, and aren't GitHub permissions: without one, its source below is listed as not readable.
 
 | Source | App permission | Checks that read it |
 |---|---|---|
@@ -418,10 +419,11 @@ below is listed as not readable.
 | Whether code scanning has run | Repository permissions → Code scanning alerts: Read-only | GSC-005, GSC-008 |
 | Dependabot alerts | Repository permissions → Dependabot alerts: Read-only | GSC-004, GSC-006 |
 | Code scanning alerts | Repository permissions → Code scanning alerts: Read-only | GSC-005 |
-| Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) | Repository permissions → Contents: Read-only | GAC-006, GAC-007, GDP-001, GDP-002, GDP-003, GDP-004, GDP-005, GLI-001 |
+| Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) | Repository permissions → Contents: Read-only | GAC-006, GAC-007, GAC-008, GAC-009, GAC-010, GAC-011, GAC-012, GAC-013, GAC-014, GAC-015, GAC-016, GAC-017, GDP-001, GDP-002, GDP-003, GDP-004, GDP-005, GLI-001 |
 | Software bill of materials (Anchore Syft) | Syft: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_SYFT | GDP-001, GDP-002, GDP-003, GLI-001 |
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | GDP-001, GDP-002, GDP-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | GLI-001 |
+| Risky patterns in workflows and composite actions (zizmor) | zizmor: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_ZIZMOR | GAC-008, GAC-009, GAC-010, GAC-011, GAC-012, GAC-013, GAC-014, GAC-015, GAC-016, GAC-017 |
 | Container packages in GitHub Container Registry, and their tags | None: GitHub lists an organization's packages for any installation of the App | GIM-001, GIM-002, GIM-003, GIM-004 |
 | Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | GIM-001, GIM-002, GIM-003, GIM-004 |
 | CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | GIM-001 |
@@ -471,7 +473,8 @@ host of its address and never its secret or authorization header; a push mirror 
 reachable inside your VPN, or its certificate is from your own authority, choose a network for Gitea on the Networks page
 ([Networks](networks.md)). Forgejo serves the same API. With the repository scope Keelson also lists each repository's files and
 fetches only manifest and lock files, workflows and Dockerfiles for its SBOM and its workflow checks, never the code (a workflow's
-text isn't kept either); Syft, Grype and Grant are tools Keelson runs, when installed, and aren't token scopes.
+text isn't kept either, nor the lines zizmor prints when it reads the same files); Syft, Grype, Grant and zizmor are tools Keelson
+runs, when installed, and aren't token scopes.
 
 | Source | Needs | Feeds |
 |---|---|---|
@@ -486,10 +489,11 @@ text isn't kept either); Syft, Grype and Grant are tools Keelson runs, when inst
 | Deploy keys | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TEH-002 |
 | Collaborators outside the organization | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TEI-004 |
 | Push mirrors | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TER-002 |
-| Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) | Token scope repository: Read, with access to all repositories | TED-001, TED-002, TED-003, TED-004, TED-005, TED-006, TEA-001, TEA-002 |
+| Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) | Token scope repository: Read, with access to all repositories | TED-001, TED-002, TED-003, TED-004, TED-005, TED-006, TEA-001, TEA-002, TEA-003, TEA-004, TEA-005, TEA-006, TEA-007, TEA-008, TEA-009, TEA-010, TEA-011 |
 | Software bill of materials (Anchore Syft) | Syft: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_SYFT | TED-001, TED-002, TED-003, TED-006 |
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | TED-001, TED-002, TED-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | TED-006 |
+| Risky patterns in workflows and composite actions (zizmor) | zizmor: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_ZIZMOR | TEA-003, TEA-004, TEA-005, TEA-006, TEA-007, TEA-008, TEA-009, TEA-010, TEA-011 |
 | Whether the instance shows public repositories without signing in | None: one request without the token | TER-001 |
 
 ## Internet (Sonar)

@@ -15,11 +15,19 @@
 // `if:` lets in only the repository's own people passes; one that waits for a
 // maintainer's label, or runs in an environment that may need an approval, is one
 // step lower.
+//
+// Where zizmor audited the same file (./zizmor.ts) and reports what one of these
+// checks found (its dangerous-triggers and unsafe-checkout for the first, its
+// template-injection for the second), the finding says so; those audits are never
+// findings of their own. zizmor's other audits are judged in ./zizmor-checks.ts,
+// with what these checks read of each job.
 
 import type { CheckMeta, EvalInput } from "./checks/define.ts";
 import type { Evidence, Severity } from "./types.ts";
 import type { EvidenceStep } from "../shared/api.ts";
 import type { GithubOidcJob, WorkflowFacts, WorkflowJob, WorkflowPermissions } from "../shared/workflows.ts";
+import type { AlsoReported } from "../shared/detectors.ts";
+import { ZIZMOR_CONFIRMS, type ZizmorAudit, type ZizmorScan } from "../shared/zizmor.ts";
 import type { DependencyInventory } from "./sbom/index.ts";
 import { FORK_EVENTS, OUTSIDE_EVENTS, untrustedEvents } from "./workflows.ts";
 
@@ -75,13 +83,13 @@ export interface WorkflowInput {
 }
 
 const LOWER: Record<Severity, Severity> = { critical: "high", high: "medium", medium: "low", low: "low", info: "info" };
-const lower = (s: Severity, n: number) => {
+export const lower = (s: Severity, n: number) => {
   let out = s;
   for (let k = 0; k < n; k++) out = LOWER[out];
   return out;
 };
 const RANK: Record<Severity, number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
-const worst = (a: Severity, b: Severity) => (RANK[a] >= RANK[b] ? a : b);
+export const worst = (a: Severity, b: Severity) => (RANK[a] >= RANK[b] ? a : b);
 
 /** Who can start a run, in words. */
 const WHO: Record<string, string> = {
@@ -193,13 +201,16 @@ function guardedTag(uses: string): boolean | null {
   return null;
 }
 
+/** The folder the platform runs workflows from: the first of its folders that holds any of these files. */
+export const runDir = (input: WorkflowInput, paths: string[]): string | null => input.dirs.find((dir) => paths.some((p) => p.startsWith(`${dir}/`))) ?? null;
+
 /** The workflows the platform runs: the first of its folders that holds any. */
 function effective(input: WorkflowInput, all: WorkflowFacts[]): WorkflowFacts[] {
-  for (const dir of input.dirs) {
-    const here = all.filter((w) => w.path.startsWith(`${dir}/`));
-    if (here.length) return here.filter((w) => !w.unreadable);
-  }
-  return [];
+  const dir = runDir(
+    input,
+    all.map((w) => w.path),
+  );
+  return dir ? all.filter((w) => w.path.startsWith(`${dir}/`) && !w.unreadable) : [];
 }
 
 /** A workflow's own events an outsider can cause: workflow_run only when a workflow it follows can be started by one. */
@@ -284,7 +295,7 @@ export function judgeRepo(input: WorkflowInput, repo: WorkflowTarget, all: Workf
 
 const strong = (h: Holds) => h.secrets.length > 0 || h.write !== false || h.idToken || h.selfHosted || !!h.environment;
 
-function holdsText(h: Holds): string {
+export function holdsText(h: Holds): string {
   const parts = [
     h.secrets.includes("*") ? "every secret" : h.secrets.length ? `secret${h.secrets.length === 1 ? "" : "s"} ${h.secrets.join(", ")}` : null,
     h.write == null ? "a token that may write (the organization's default couldn't be read)" : h.write ? "a token that can write" : null,
@@ -295,10 +306,10 @@ function holdsText(h: Holds): string {
   return parts.length ? parts.join(", ") : "nothing beyond a read-only token";
 }
 
-const isPublic = (input: WorkflowInput, r: WorkflowTarget) => (input.public ? input.public(r) : r.visibility === "public");
+export const isPublic = (input: WorkflowInput, r: WorkflowTarget) => (input.public ? input.public(r) : r.visibility === "public");
 
 /** How serious one job's problem is: by who can start it, what the job holds, and what stands in the way. */
-function rate(input: WorkflowInput, top: Severity, j: JobJudgement, kind: "untrusted" | "injection", artifact: boolean): Severity {
+export function rate(input: WorkflowInput, top: Severity, j: JobJudgement, kind: "untrusted" | "injection", artifact: boolean): Severity {
   const open = isPublic(input, j.repo);
   let s: Severity;
   if (strong(j.holds)) s = open ? top : lower(top, 1);
@@ -307,7 +318,7 @@ function rate(input: WorkflowInput, top: Severity, j: JobJudgement, kind: "untru
   return lower(s, (j.gated ? 1 : 0) + (artifact ? 1 : 0));
 }
 
-function chainOf(j: JobJudgement, lines: EvidenceStep[]): EvidenceStep[] {
+export function chainOf(j: JobJudgement, lines: EvidenceStep[]): EvidenceStep[] {
   return [
     { label: "Workflow", value: j.workflow.name ? `${j.workflow.name} (${j.workflow.path})` : j.workflow.path },
     ...(j.context.via ? [{ label: "Called by", value: j.context.via }] : []),
@@ -338,10 +349,22 @@ export function reportWorkflows<I extends string>(
     for (const j of jobs) byWorkflow.set(j.workflow.path, [...(byWorkflow.get(j.workflow.path) ?? []), j]);
     for (const [path, list] of byWorkflow) {
       const resource = `${r.name}/${path}`;
-      untrustedFinding(ids.untrusted, w, input, r, path, resource, list, report);
-      injectionFinding(ids.injection, w, input, r, path, resource, list, report);
+      untrustedFinding(ids.untrusted, w, input, r, path, resource, list, zizmorAlso(rd.zizmor, path, ZIZMOR_CONFIRMS.untrusted), report);
+      injectionFinding(ids.injection, w, input, r, path, resource, list, zizmorAlso(rd.zizmor, path, ZIZMOR_CONFIRMS.injection), report);
     }
   }
+}
+
+/**
+ * zizmor's audits that say about this workflow file what the check says, for its finding to show ("zizmor reports this
+ * too"). One zizmor rates informational is about something an outsider doesn't control, and confirms nothing.
+ */
+function zizmorAlso(scan: ZizmorScan | undefined, path: string, audits: readonly ZizmorAudit[]): AlsoReported[] {
+  if (!scan) return [];
+  const said = new Set(
+    scan.findings.filter((f) => f.path === path && audits.includes(f.audit) && f.severity !== "info" && f.severity !== "unknown").map((f) => f.audit),
+  );
+  return [...said].sort().map((what) => ({ by: "zizmor" as const, what }));
 }
 
 function untrustedFinding<I extends string>(
@@ -352,6 +375,7 @@ function untrustedFinding<I extends string>(
   path: string,
   resource: string,
   list: JobJudgement[],
+  also: AlsoReported[],
   report: (id: I, e: EvalInput) => void,
 ): void {
   const bad = list.filter((j) => j.untrusted.length);
@@ -395,6 +419,7 @@ function untrustedFinding<I extends string>(
     detail: `${first.events.join(", ")} ${HOW[u.how]} and runs it in job ${first.job.id}, holding ${holdsText(first.holds)}${bad.length > 1 ? ` (and ${bad.length - 1} other job${bad.length === 2 ? "" : "s"})` : ""}`,
     evidence: { chain: [...chain, ...[...notes].map((value) => ({ label: "Note", value }))] } satisfies Evidence,
     link: input.link(r, path, u.line),
+    alsoReported: also,
   });
 }
 
@@ -406,6 +431,7 @@ function injectionFinding<I extends string>(
   path: string,
   resource: string,
   list: JobJudgement[],
+  also: AlsoReported[],
   report: (id: I, e: EvalInput) => void,
 ): void {
   const bad = list.filter((j) => j.injections.length);
@@ -438,6 +464,7 @@ function injectionFinding<I extends string>(
     detail: `\${{ ${first.expression} }} goes straight into step "${first.step}" of job ${bad[0].job.id}${n > 1 ? ` (and ${n - 1} other place${n === 2 ? "" : "s"})` : ""}, holding ${holdsText(bad[0].holds)}`,
     evidence: { chain },
     link: input.link(r, path, first.line),
+    alsoReported: also,
   });
 }
 

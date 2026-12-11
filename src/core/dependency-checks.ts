@@ -16,6 +16,7 @@ import type { CheckMeta, EvalInput } from "./checks/define.ts";
 import type { Confidence, Evidence, Severity } from "./types.ts";
 import type { ActionsEvidence, DependencyEvidence, DepPackage, DepVuln, LicenseEvidence, LockEvidence, RepoDependencies } from "../shared/dependencies.ts";
 import { compareVersions, MAX_VULNS, type DependencyInventory } from "./sbom/index.ts";
+import { EPSS_HIGH, EPSS_NOTABLE } from "../shared/exploitation.ts";
 
 /** The six checks, by what each is about: a platform gives each one its own ID. */
 export interface DependencyCheckIds<I extends string> {
@@ -68,9 +69,9 @@ export interface DependencyInput {
 }
 
 /** A vulnerability this likely to be exploited in the next 30 days (FIRST's EPSS) is reported whatever its severity. */
-export const EPSS_REPORTED = 0.1;
+export const EPSS_REPORTED = EPSS_HIGH;
 /** Below this EPSS, a vulnerability in a package only another package uses is rated one step lower. */
-export const EPSS_LIKELY = 0.01;
+export const EPSS_LIKELY = EPSS_NOTABLE;
 const LOWER: Record<Severity, Severity> = { critical: "high", high: "medium", medium: "low", low: "low", info: "info" };
 
 /** The same package at every version a repository uses. */

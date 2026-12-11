@@ -86,7 +86,7 @@ describe("a scanner's data source", () => {
     );
 
     // What every scan says when the scanner isn't there, in its own words, and a gap from before messages were kept.
-    for (const name of ["Syft", "Grype", "Grant", "Trivy", "Amass"]) {
+    for (const name of ["Syft", "Grype", "Grant", "Trivy", "Amass", "zizmor"]) {
       const missing = { key: name.toLowerCase(), permission: "", message: notInstalled(name) };
       assert.ok(scannerMissing(missing), name);
       assert.match(coverageNeed(missing, "source") ?? "", /installed on the machine Keelson runs on/, name);

@@ -908,20 +908,121 @@ function names(resource: string, id: string, name: string): boolean {
   return resource === id || resource === name || resource.includes(`(${id})`) || resource.startsWith(`${name} `) || resource.endsWith(` ${name}`);
 }
 
+/**
+ * Whether a finding is about a thing, by the thing's way of being matched: the rule itself, for one thing and one
+ * finding. Every finding is placed through `thingsNamed`, which answers the same for every thing at once.
+ */
+export function findingNames(m: Match | null, f: Pick<Finding, "accountId" | "zone" | "resource">): boolean {
+  if (!m) return false;
+  if (m.by === "host") return m.host === f.resource.split(/\s/)[0].toLowerCase();
+  if (m.accountId !== f.accountId) return false;
+  const place = f.zone ?? GLOBAL;
+  if (m.by === "zone") return m.zone === place;
+  if (m.zone != null && m.zone !== place) return false;
+  return m.byId ? namedById(f.resource, m.id) : names(f.resource, m.id, m.name);
+}
+
+/** The things of one account and place, by what a finding's resource has to say to name them. */
+interface Pool {
+  /** By ID: the resource is the ID, or holds "(ID)". */
+  ids: Map<string, number[]>;
+  /** By ID, for a thing matched by its ID alone: the resource starts "ID (". */
+  opened: Map<string, number[]>;
+  /** By name, for a thing a finding may name by its name: the resource is the name, starts with it or ends with it. */
+  names: Map<string, number[]>;
+  /** By the ID of a rule that guards them (`guardedThings`). */
+  guards: Map<string, number[]>;
+}
+
+/**
+ * A structure's things by how findings name them, so a finding is placed by looking its resource up, not by asking
+ * every thing in turn. Asking was the things of a place times its findings: with a registry's image findings and a
+ * cluster's workloads in one region, millions of comparisons on every request that draws the map or lists paths.
+ */
+interface Matcher {
+  hosts: Map<string, number[]>;
+  zones: Map<string, number[]>;
+  pools: Map<string, Pool>;
+}
+const matchers = new WeakMap<MapStructure, Matcher>();
+/** An account and a place as one key; a null place is the things of any place. No name holds the separator. */
+const poolKey = (accountId: string, zone: string | null) => `${accountId}\u0000${zone ?? "\u0000"}`;
+
+function matcherOf(structure: MapStructure): Matcher {
+  let m = matchers.get(structure);
+  if (m) return m;
+  m = { hosts: new Map(), zones: new Map(), pools: new Map() };
+  const add = (map: Map<string, number[]>, key: string, n: number) => {
+    const list = map.get(key);
+    if (list) list.push(n);
+    else map.set(key, [n]);
+  };
+  const pool = (key: string): Pool => {
+    let found = m!.pools.get(key);
+    if (!found) m!.pools.set(key, (found = { ids: new Map(), opened: new Map(), names: new Map(), guards: new Map() }));
+    return found;
+  };
+  structure.drafts.forEach(({ match, guardedBy }, n) => {
+    if (!match) return;
+    if (match.by === "host") return add(m!.hosts, match.host, n);
+    if (match.by === "zone") return add(m!.zones, poolKey(match.accountId, match.zone), n);
+    const mine = pool(poolKey(match.accountId, match.zone));
+    add(mine.ids, match.id, n);
+    if (match.byId) add(mine.opened, match.id, n);
+    else add(mine.names, match.name, n);
+    if (match.zone != null) for (const g of new Set(guardedBy ?? [])) add(mine.guards, g, n);
+  });
+  matchers.set(structure, m);
+  return m;
+}
+
+/** A finding's resource as `names` and `namedById` read it: itself, what it holds in brackets, and what it starts and ends with. */
+function partsOf(resource: string): { inBrackets: string[]; before: { text: string; bracket: boolean }[]; after: string[] } {
+  const inBrackets: string[] = [];
+  const opens: number[] = [];
+  for (let i = resource.indexOf("("); i !== -1; i = resource.indexOf("(", i + 1)) opens.push(i);
+  if (opens.length)
+    for (let close = resource.indexOf(")"); close !== -1; close = resource.indexOf(")", close + 1))
+      for (const open of opens) if (open < close) inBrackets.push(resource.slice(open + 1, close));
+  const before: { text: string; bracket: boolean }[] = [];
+  const after: string[] = [];
+  for (let i = resource.indexOf(" "); i !== -1; i = resource.indexOf(" ", i + 1)) {
+    before.push({ text: resource.slice(0, i), bracket: resource[i + 1] === "(" });
+    after.push(resource.slice(i + 1));
+  }
+  return { inBrackets, before, after };
+}
+
+/** The things a finding names (`findingNames`), by their place in the structure, in its order. */
+function thingsNamed(structure: MapStructure, f: Pick<Finding, "accountId" | "zone" | "resource">): number[] {
+  const m = matcherOf(structure);
+  const place = f.zone ?? GLOBAL;
+  const found = new Set<number>();
+  const take = (list: number[] | undefined) => {
+    if (list) for (const n of list) found.add(n);
+  };
+  take(m.hosts.get(f.resource.split(/\s/)[0].toLowerCase()));
+  take(m.zones.get(poolKey(f.accountId, place)));
+  let parts: ReturnType<typeof partsOf> | null = null;
+  for (const key of [poolKey(f.accountId, place), poolKey(f.accountId, null)]) {
+    const pool = m.pools.get(key);
+    if (!pool) continue;
+    parts ??= partsOf(f.resource);
+    take(pool.ids.get(f.resource));
+    take(pool.names.get(f.resource));
+    for (const id of parts.inBrackets) take(pool.ids.get(id));
+    for (const b of parts.before) {
+      take(pool.names.get(b.text));
+      if (b.bracket) take(pool.opened.get(b.text));
+    }
+    for (const name of parts.after) take(pool.names.get(name));
+  }
+  return found.size > 1 ? [...found].sort((a, b) => a - b) : [...found];
+}
+
 /** The things a finding is about, by the same rules `mapView` counts each thing's open findings with. */
 export function thingsOf(structure: MapStructure, f: Pick<Finding, "accountId" | "zone" | "resource">): string[] {
-  const place = f.zone ?? GLOBAL;
-  const named = f.resource.split(/\s/)[0].toLowerCase();
-  const ids = structure.drafts
-    .filter(({ match: m }) => {
-      if (!m) return false;
-      if (m.by === "host") return m.host === named;
-      if (m.accountId !== f.accountId) return false;
-      if (m.by === "zone") return m.zone === place;
-      if (m.zone != null && m.zone !== place) return false;
-      return m.byId ? namedById(f.resource, m.id) : names(f.resource, m.id, m.name);
-    })
-    .map((d) => d.node.id);
+  const ids = thingsNamed(structure, f).map((n) => structure.drafts[n].node.id);
   // An address the finding names is about what holds it, in whichever account: Sonar's, Cloudflare's and Security
   // Center's findings name an origin or a server by its address alone. A private address only in the finding's own
   // account, since two networks of one entity can use the same one.
@@ -939,12 +1040,14 @@ export function thingsOf(structure: MapStructure, f: Pick<Finding, "accountId" |
  * instances and services that use it, in the same account and place. Security groups aren't drawn on the map.
  */
 export function guardedThings(structure: MapStructure, f: Pick<Finding, "accountId" | "zone" | "resource">): string[] {
-  return structure.drafts
-    .filter(({ match: m, guardedBy }) => {
-      if (!guardedBy || m?.by !== "resource" || m.accountId !== f.accountId || m.zone !== (f.zone ?? GLOBAL)) return false;
-      return guardedBy.some((g) => namedById(f.resource, g));
-    })
-    .map((d) => d.node.id);
+  const guards = matcherOf(structure).pools.get(poolKey(f.accountId, f.zone ?? GLOBAL))?.guards;
+  if (!guards?.size) return [];
+  // `namedById`, for every rule at once: the resource is the rule's ID, starts "ID (" or holds "(ID)".
+  const { inBrackets, before } = partsOf(f.resource);
+  const found = new Set<number>(guards.get(f.resource));
+  for (const id of inBrackets) for (const n of guards.get(id) ?? []) found.add(n);
+  for (const b of before) if (b.bracket) for (const n of guards.get(b.text) ?? []) found.add(n);
+  return [...found].sort((a, b) => a - b).map((n) => structure.drafts[n].node.id);
 }
 
 const sourceKind = (label: string): MapSource["kind"] =>
@@ -955,24 +1058,12 @@ const sourceKind = (label: string): MapSource["kind"] =>
  * findings. With `inView`, only what those accounts hold is drawn, with what leads to it and what it leads to.
  */
 export function mapView(structure: MapStructure, book: AddressBook, findings: Finding[], inView: Set<string> | null = null): MapView {
-  const open = findings.filter((f) => !f.settled);
-  const byPlace = new Map<string, Finding[]>();
-  const byAccount = new Map<string, Finding[]>();
-  const byHost = new Map<string, Finding[]>();
-  const add = (m: Map<string, Finding[]>, k: string, f: Finding) => m.set(k, [...(m.get(k) ?? []), f]);
-  for (const f of open) {
-    add(byPlace, `${f.accountId}|${f.zone ?? GLOBAL}`, f);
-    add(byAccount, f.accountId, f);
-    // "api.example.com", "api.example.com CNAME": the hostname is the first word.
-    add(byHost, f.resource.split(/\s/)[0].toLowerCase(), f);
+  // Each thing's open findings, in the order they were given: every finding is looked up once (`thingsNamed`).
+  const about: (Finding[] | undefined)[] = new Array(structure.drafts.length);
+  for (const f of findings) {
+    if (f.settled) continue;
+    for (const n of thingsNamed(structure, f)) (about[n] ??= []).push(f);
   }
-  const matched = (m: Match | null): Finding[] => {
-    if (!m) return [];
-    if (m.by === "host") return byHost.get(m.host) ?? [];
-    if (m.by === "zone") return byPlace.get(`${m.accountId}|${m.zone}`) ?? [];
-    const pool = m.zone == null ? byAccount.get(m.accountId) : byPlace.get(`${m.accountId}|${m.zone}`);
-    return (pool ?? []).filter((f) => (m.byId ? namedById(f.resource, m.id) : names(f.resource, m.id, m.name)));
-  };
   const hrefOf = (m: Match | null): string | null => {
     if (!m) return null;
     const q = new URLSearchParams();
@@ -983,7 +1074,7 @@ export function mapView(structure: MapStructure, book: AddressBook, findings: Fi
   };
 
   const spelled = new Map<string, string>();
-  let nodes = structure.drafts.map((d): MapNode => {
+  let nodes = structure.drafts.map((d, at): MapNode => {
     const reach = new Map<string, Set<string>>();
     const let_in = (label: string, how: string[]) => {
       // Tags are the same whatever their capitals: the first spelling seen names the source.
@@ -1002,7 +1093,7 @@ export function mapView(structure: MapStructure, book: AddressBook, findings: Fi
       const anyone = reach.get(BUILT_IN.internet);
       if (anyone && !anyone.size) for (const o of d.node.open.length ? d.node.open : ["0.0.0.0/0"]) anyone.add(o);
     }
-    const mine = matched(d.match).sort((a, b) => SEVERITY_WEIGHT[b.severity] - SEVERITY_WEIGHT[a.severity]);
+    const mine = (about[at] ?? []).sort((a, b) => SEVERITY_WEIGHT[b.severity] - SEVERITY_WEIGHT[a.severity]);
     return {
       ...d.node,
       // Only what the internet can reach is "open to anyone": a rule open to anyone on a thing nobody outside reaches isn't.
@@ -1025,7 +1116,11 @@ export function mapView(structure: MapStructure, book: AddressBook, findings: Fi
       ["to", "from"],
     ] as const) {
       const next = new Map<string, string[]>();
-      for (const e of edges) next.set(e[from], [...(next.get(e[from]) ?? []), e[to]]);
+      for (const e of edges) {
+        const list = next.get(e[from]);
+        if (list) list.push(e[to]);
+        else next.set(e[from], [e[to]]);
+      }
       const seen = new Set(held);
       const walk = [...held];
       for (let id = walk.pop(); id; id = walk.pop())

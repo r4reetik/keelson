@@ -21,11 +21,28 @@
 // never changes, so each is read once and kept in the account's cache. A private
 // package's manifests can't be read that way, so its untagged versions are left
 // out: they couldn't be pulled either.
+//
+// An index's build attestation is read the same way, for what it says built the
+// image (../../core/provenance.ts): its manifest, then the one layer that holds
+// its provenance statement, which ghcr.io serves by sending the reader on to
+// GitHub's own storage. A private package's stays unread.
 
 import { type GithubClient, GithubError } from "./client.ts";
 import type { GithubInventory, Related } from "./types.ts";
 import { request } from "../../core/net.ts";
-import { pickImages, scanImages, runningIn, type RegistryImage } from "../../core/images.ts";
+import { ImageFinder, pickImages, scanImages, type RegistryImage } from "../../core/images.ts";
+import {
+  attestationOf,
+  indexParts,
+  type IndexPart,
+  keepProvenance,
+  keptProvenance,
+  PROVENANCE_KEY,
+  PROVENANCE_PER_SCAN,
+  provenanceFrom,
+  provenanceKey,
+  pruneProvenance,
+} from "../../core/provenance.ts";
 import type { ProgressEvent } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
 import { parseImageRef, type ImagesSnapshot } from "../../shared/images.ts";
@@ -36,6 +53,8 @@ const INDEX_TYPES = ["application/vnd.oci.image.index.v1+json", "application/vnd
 const MANIFEST_TYPES = [...INDEX_TYPES, "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"];
 /** Where a version's manifest is kept, by package and digest: what an index names, or nothing for a single image. */
 const MANIFEST_KEY = "ghcrman:";
+/** Where ghcr.io sends the reader of a layer: GitHub's own storage (pkg-containers.githubusercontent.com when this was written). */
+const BLOB_HOSTS = /(^|\.)githubusercontent\.com$/;
 const PRIVATE =
   "GitHub's registry doesn't let a GitHub App pull private packages, so Keelson can't scan this image. It is scanned where it is also kept in a registry Keelson can pull from.";
 
@@ -110,9 +129,12 @@ export async function readPackages(client: GithubClient): Promise<{ images: Regi
   return { images, packages: packages.length };
 }
 
-/** A version's manifest, as much of it as folding needs: the parts an index names, none for a single image. */
+/**
+ * A version's manifest, as much of it as folding needs: the parts an index names, none for a single image. An
+ * attestation's part also says which image it is about, on manifests read since Keelson reads attestations.
+ */
 interface KeptManifest {
-  parts: { digest: string; platform: string | null; attestation: boolean }[];
+  parts: IndexPart[];
 }
 
 /** ghcr.io's anonymous pull token for a public package: no credential of Keelson's goes to the registry. */
@@ -127,26 +149,48 @@ async function anonymousToken(repository: string): Promise<string> {
   return token;
 }
 
-/** One manifest by its digest: JSON that names an index's parts, never a layer. */
-async function readManifest(repository: string, digest: string, token: string): Promise<KeptManifest> {
+/** One manifest by its digest, as the registry gives it: JSON that names an index's parts or a manifest's layers, never a layer. */
+async function fetchManifest(repository: string, digest: string, token: string): Promise<{ type: string; body: { manifests?: unknown; layers?: unknown } }> {
   const res = await request(`https://${REGISTRY}/v2/${repository}/manifests/${digest}`, {
     headers: { accept: MANIFEST_TYPES.join(", "), authorization: `Bearer ${token}` },
     redirect: "manual",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   if (!res.ok) throw new Error(`ghcr.io answered ${res.status} for a manifest`);
-  const body = (await res.json()) as { mediaType?: string; manifests?: unknown };
-  const type = res.headers.get("content-type")?.split(";")[0] ?? body?.mediaType ?? "";
-  if (!INDEX_TYPES.includes(type) || !Array.isArray(body?.manifests)) return { parts: [] };
-  return {
-    parts: body.manifests
-      .filter((m: any) => typeof m?.digest === "string")
-      .map((m: any) => ({
-        digest: String(m.digest),
-        platform: m.platform?.os && m.platform?.architecture ? `${m.platform.os}/${m.platform.architecture}` : null,
-        attestation: m.annotations?.["vnd.docker.reference.type"] === "attestation-manifest" || m.platform?.os === "unknown",
-      })),
-  };
+  const body = (await res.json()) as { mediaType?: string; manifests?: unknown; layers?: unknown };
+  return { type: res.headers.get("content-type")?.split(";")[0] ?? body?.mediaType ?? "", body };
+}
+
+/** What folding keeps of a version's manifest: the parts an index names. */
+async function readManifest(repository: string, digest: string, token: string): Promise<KeptManifest> {
+  const { type, body } = await fetchManifest(repository, digest, token);
+  return { parts: INDEX_TYPES.includes(type) && Array.isArray(body?.manifests) ? indexParts(body.manifests) : [] };
+}
+
+/**
+ * The bytes of the layer that holds an attestation's provenance statement. ghcr.io answers a layer with a redirect to
+ * GitHub's storage, its link signed in its query: it is followed once, only to GitHub over HTTPS, without the pull
+ * token, and never put in an error.
+ */
+async function statementLayer(repository: string, digest: string, token: string): Promise<Uint8Array> {
+  let res = await request(`https://${REGISTRY}/v2/${repository}/blobs/${digest}`, {
+    headers: { authorization: `Bearer ${token}` },
+    redirect: "manual",
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  });
+  if (res.status >= 300 && res.status < 400) {
+    let link: URL | null = null;
+    try {
+      link = new URL(res.headers.get("location") ?? "");
+    } catch {
+      /* no address, or not one */
+    }
+    if (link?.protocol !== "https:" || !BLOB_HOSTS.test(link.hostname))
+      throw new Error("ghcr.io sent the layer's reader somewhere that isn't GitHub's storage");
+    res = await request(link, { redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+  }
+  if (!res.ok) throw new Error(`ghcr.io answered ${res.status} for a layer`);
+  return new Uint8Array(await res.arrayBuffer());
 }
 
 /**
@@ -154,6 +198,9 @@ async function readManifest(repository: string, digest: string, token: string): 
  * its own, and the index learns the platforms it was built for. Only packages with untagged versions are read, each
  * manifest once (it is kept by digest). A package whose manifests can't be read stays as listed, and what isn't an
  * image is dropped once Trivy says so.
+ *
+ * An index with a build attestation also learns what it says built it (`provenance`): read once and kept by the index's
+ * digest, the newest first and a bounded number a scan. One that can't be read is asked for again by the next scan.
  */
 export async function foldIndexes(images: RegistryImage[], cache: AccountCache): Promise<RegistryImage[]> {
   const byRepository = new Map<string, RegistryImage[]>();
@@ -161,6 +208,8 @@ export async function foldIndexes(images: RegistryImage[], cache: AccountCache):
     if (img.registry === REGISTRY && img.public && img.digest) byRepository.set(img.repository, [...(byRepository.get(img.repository) ?? []), img]);
   const used = new Set<string>();
   const parts = new Set<RegistryImage>();
+  const tokens = new Map<string, Promise<string>>();
+  const attested: { image: RegistryImage; statement: string }[] = [];
   for (const [repository, list] of byRepository) {
     if (!list.some((i) => !i.tags.length)) continue;
     for (const img of list) used.add(`${MANIFEST_KEY}${repository}@${img.digest}`);
@@ -172,6 +221,7 @@ export async function foldIndexes(images: RegistryImage[], cache: AccountCache):
       if (!kept)
         try {
           token ??= anonymousToken(repository);
+          tokens.set(repository, token);
           kept = await readManifest(repository, img.digest!, await token);
           cache.put(key, kept);
         } catch {
@@ -181,11 +231,40 @@ export async function foldIndexes(images: RegistryImage[], cache: AccountCache):
       const platforms = kept.parts.filter((m) => !m.attestation && m.platform).map((m) => m.platform!);
       for (const m of kept.parts) partOf.set(m.digest, img);
       if (platforms.length) img.platforms = [...new Set(platforms)];
+      const statement = attestationOf(kept.parts);
+      if (statement) attested.push({ image: img, statement });
     }
     // A part with a tag of its own stays an image.
     for (const img of list) if (!img.tags.length && partOf.has(img.digest!)) parts.add(img);
   }
   for (const key of cache.keys(MANIFEST_KEY)) if (!used.has(key)) cache.delete(key);
+
+  // What each index's build attestation says built it. A part is never asked: its index speaks for it.
+  const have = new Set(cache.keys(PROVENANCE_KEY));
+  const keyOf = (img: RegistryImage) => provenanceKey({ registry: REGISTRY, repository: img.repository, digest: img.digest! });
+  pruneProvenance(cache, new Set(images.filter((i) => i.digest && !parts.has(i)).map(keyOf)));
+  let reads = 0;
+  for (const { image, statement } of attested.sort((a, b) => (b.image.pushedAt ?? "").localeCompare(a.image.pushedAt ?? ""))) {
+    if (parts.has(image)) continue;
+    const key = keyOf(image);
+    let provenance = have.has(key) ? keptProvenance(cache, key) : undefined;
+    if (provenance === undefined) {
+      if (reads++ >= PROVENANCE_PER_SCAN) continue;
+      try {
+        let token = tokens.get(image.repository);
+        if (!token) tokens.set(image.repository, (token = anonymousToken(image.repository)));
+        const pull = await token;
+        provenance = await provenanceFrom((await fetchManifest(image.repository, statement, pull)).body, (layer) =>
+          statementLayer(image.repository, layer.digest, pull),
+        );
+        keepProvenance(cache, key, provenance);
+      } catch {
+        // The registry or the network, this time: the image stays without one, and the next scan asks again.
+        continue;
+      }
+    }
+    if (provenance) image.provenance = provenance;
+  }
   return images.filter((i) => !parts.has(i));
 }
 
@@ -201,12 +280,13 @@ export async function scanGithubImages(
   const registry = listed ? await foldIndexes(listed.images, o.cache) : [];
   // Images the entity runs from this organization's namespace that the package list doesn't show.
   const prefix = `${inv.login.toLowerCase()}/`;
+  const known = new ImageFinder(registry);
   for (const w of workloads)
     for (const c of w.containers) {
       const ref = parseImageRef(c.image);
       if (!ref || ref.registry !== REGISTRY || !ref.repository.startsWith(prefix)) continue;
-      if (registry.some((img) => runningIn(img, [{ ...w, containers: [c] }]).length)) continue;
-      registry.push({
+      if (known.find(ref)) continue;
+      const added: RegistryImage = {
         registry: REGISTRY,
         repository: ref.repository,
         region: null,
@@ -215,7 +295,9 @@ export async function scanGithubImages(
         pushedAt: null,
         pulledAt: null,
         public: null,
-      });
+      };
+      registry.push(added);
+      known.add(added);
     }
   const targets = pickImages({ registry, workloads, ownWorkloads: [], login: () => null, foreign: () => "entity", now: inv.now });
   const { snapshot, scans, later } = await scanImages(targets, {

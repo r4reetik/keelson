@@ -17,6 +17,7 @@
 import type { Confidence, ScanMeta } from "./api.ts";
 import type { ProviderId } from "./providers.ts";
 import type { Severity } from "./severity.ts";
+import { byEpss, byLikely, type MaybeExploitation, type PublicExploit } from "./exploitation.ts";
 
 /** Kinds of data an identity can reach: what someone acting as it gets. */
 export type DataKind = "secrets" | "parameters" | "keys" | "tables" | "databases" | "objects" | "objects-write";
@@ -168,6 +169,41 @@ export const FOOTHOLD_TEXT: Record<FootholdKind, { short: string; phrase: string
 /** The order ways in are named in, most direct first. */
 const FOOTHOLD_ORDER: FootholdKind[] = ["exploited", "vulnerable", "remote", "api", "metadata", "credential"];
 
+/**
+ * A vulnerability a way in is made of, as the scan that found it read it, with how likely it is to be exploited (FIRST's
+ * EPSS, and the public exploit collections that name it) when the scan knew.
+ */
+export interface FootholdVuln extends MaybeExploitation {
+  id: string;
+  severity: "critical" | "high" | "medium" | "low" | "unknown";
+  /** On CISA's list of known exploited vulnerabilities. */
+  kev: boolean;
+  /** The package it is in, at the version found, and the version that fixes it when there is one. */
+  pkg: string;
+  version: string;
+  fixedIn: string | null;
+  /** Its advisory, when the scanner gave one. */
+  url: string | null;
+}
+
+/** Most vulnerabilities named for one place of a way in; the rest are counted. */
+export const FOOTHOLD_VULNS = 5;
+
+/**
+ * What a way in is made of, in one place: the vulnerabilities of its kind (known exploited ones, or critical and high
+ * ones with a fix) in one image the thing runs, or inside the server itself. The worst few, and how many in all.
+ */
+export interface FootholdFound {
+  /** What they are in: "web:v1.4.2", or the server's ID. */
+  name: string;
+  /** The image's ID on the Images page, when it is an image. */
+  image: string | null;
+  /** The view the image's pages need, when the view on screen doesn't hold its account: its entity's ("e:3"). */
+  scope: string | null;
+  vulns: FootholdVuln[];
+  total: number;
+}
+
 /** One finding that is a way in, on the thing or on a step in front of it. */
 export interface Foothold {
   kind: FootholdKind;
@@ -178,14 +214,66 @@ export interface Foothold {
   confidence: Confidence;
   /** The step it is on, when it isn't the thing itself: the API in front of a function. */
   on: string | null;
+  /** Where the finding is and what it says it found, in its own words. */
+  resource: string;
+  detail: string;
+  /**
+   * For a way in that is a vulnerability: the worst one of its kind, in what the thing runs, that a public exploit
+   * exists for, as the finding's own scan recorded it. Known for every path, since a path's rating reads it.
+   */
+  exploit?: PublicExploit | null;
+  /**
+   * The vulnerabilities behind it and where they are, for a way in that is one: joined from the latest scans for the
+   * paths a page shows, so absent on a path that was only counted, and empty where no scan kept them one by one.
+   */
+  found?: FootholdFound[];
 }
 
+/** The vulnerabilities of a place that a way in of this kind is about: its known exploited ones, or its critical and high ones with a fix. */
+export const footholdCounts = (kind: FootholdKind, v: Pick<FootholdVuln, "kev" | "severity" | "fixedIn">): boolean =>
+  kind === "exploited" ? v.kev : kind === "vulnerable" ? !!v.fixedIn && (v.severity === "critical" || v.severity === "high") : false;
+
 /**
- * How sure a way in is: 2 for a vulnerability attackers exploit, or a critical one, that the scan confirmed; 1 for
- * everything else (a port anyone reaches still needs a password, a stored credential needs a way in first).
+ * The worst first: known exploited, then likely to be (a public exploit, or EPSS of 10% or more), then by severity, by
+ * EPSS among vulnerabilities of one severity, then by ID.
  */
-export const footholdStrength = (f: Pick<Foothold, "kind" | "severity" | "confidence">): 1 | 2 =>
-  f.confidence === "confirmed" && (f.kind === "exploited" || (f.kind === "vulnerable" && f.severity === "critical")) ? 2 : 1;
+const VULN_RANK = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 };
+export const byVulnUrgency = (a: FootholdVuln, b: FootholdVuln) =>
+  Number(b.kev) - Number(a.kev) || byLikely(a, b) || VULN_RANK[b.severity] - VULN_RANK[a.severity] || byEpss(a, b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** An image's own page, in the view that holds it. */
+export const foundImageHref = (at: Pick<FootholdFound, "image" | "scope">): string =>
+  `/images/view?id=${encodeURIComponent(at.image ?? "")}${at.scope ? `&scope=${encodeURIComponent(at.scope)}` : ""}`;
+
+/**
+ * Where a way in leads in the app: the vulnerabilities of the image it is in, as the Images page lists them, or the
+ * image itself for a credential stored in it; the finding for everything else.
+ */
+export function footholdHref(f: Pick<Foothold, "kind" | "fingerprint" | "found">): string {
+  const at = f.found?.find((x) => x.image);
+  if (!at?.image) return `/findings/${f.fingerprint}`;
+  const within = `image=${encodeURIComponent(at.image)}${at.scope ? `&scope=${encodeURIComponent(at.scope)}` : ""}`;
+  if (f.kind === "exploited") return `/images?tab=vulnerabilities&status=exploited&${within}`;
+  if (f.kind === "vulnerable") return `/images?tab=vulnerabilities&status=fixable&severity=high&${within}`;
+  return foundImageHref(at);
+}
+
+/** "CVE-2022-0778 in openssl 1.1.1k, fixed in 1.1.1n". */
+export const vulnLine = (v: FootholdVuln): string => `${v.id} in ${v.pkg} ${v.version}${v.fixedIn ? `, fixed in ${v.fixedIn}` : ""}`;
+
+/** What a way in of a kind counts in a place, in words: "2 known exploited vulnerabilities". */
+export const foundText = (kind: FootholdKind, total: number): string =>
+  `${total} ${kind === "exploited" ? "known exploited" : "critical or high"} ${total === 1 ? "vulnerability" : "vulnerabilities"}${kind === "exploited" ? "" : " with a fix"}`;
+
+/**
+ * How sure a way in is: 2 for a vulnerability the scan confirmed that attackers exploit, that is critical, or that a
+ * public exploit exists for (a Metasploit module, a nuclei template: using it takes no skill); 1 for everything else (a
+ * port anyone reaches still needs a password, a stored credential needs a way in first). A public exploit is a fact
+ * about the vulnerability, so it counts; EPSS is a forecast that moves from day to day, so it never does. A
+ * vulnerability the scan only thinks is there stays at 1 whatever is known about it, as a known exploited one does.
+ */
+export const footholdStrength = (f: Pick<Foothold, "kind" | "severity" | "confidence" | "exploit">): 1 | 2 =>
+  f.confidence === "confirmed" && (f.kind === "exploited" || (f.kind === "vulnerable" && (f.severity === "critical" || !!f.exploit))) ? 2 : 1;
 
 /** The ways in, the strongest and most direct first. */
 export const byStrength = (a: Foothold, b: Foothold) =>
@@ -196,7 +284,8 @@ export const ATTACK_RATINGS: AttackRating[] = ["critical", "high", "medium", "lo
 
 /**
  * A path's rating, from three parts: who reaches it (2 anyone on the internet, 1 some addresses), how sure the way in is
- * (footholdStrength), and what its identity gives (identityLevel, every one of a kind counting as much as everything:
+ * (footholdStrength: a public exploit for a confirmed vulnerability counts there, the one place how likely a
+ * vulnerability is to be exploited changes a rating), and what its identity gives (identityLevel, every one of a kind counting as much as everything:
  * every secret is as good as administrator access to most attackers). All three at their highest is critical, one step
  * lower high, two medium, the rest low. It is likely unless a way in the scan confirmed is on it.
  */
@@ -210,8 +299,8 @@ export function rateAttack(open: boolean, footholds: Foothold[], identity: Ident
 }
 
 /**
- * Whether a thing's ways in make a path worth listing: with an identity that reaches something, or a way in the scan
- * confirmed is exploitable. A port open on a server that runs as nothing is its finding, and nothing more.
+ * Whether a thing's ways in make a path worth listing: with an identity that reaches something, or a way in that is
+ * sure (footholdStrength). A port open on a server that runs as nothing is its finding, and nothing more.
  */
 export const worthAPath = (footholds: Foothold[], identity: IdentityReach | null) =>
   footholds.length > 0 && (identityLevel(identity) > 0 || footholds.some((f) => footholdStrength(f) === 2));
@@ -251,8 +340,16 @@ export interface AttackStep {
   /** What it is, or how the step before leads here: "Application load balancer · 443 HTTPS". */
   sub: string | null;
   provider: ProviderId | null;
-  /** The ways in on this step, by their short labels. */
-  footholds: string[];
+  /** The ways in on this step, one per kind. */
+  footholds: StepFoothold[];
+}
+
+/** One kind of way in on a step of a chain: its label, and which of the path's `footholds` it stands for. */
+export interface StepFoothold {
+  kind: FootholdKind;
+  label: string;
+  /** Places in the path's `footholds`. */
+  of: number[];
 }
 
 export interface AttackChain {
@@ -310,7 +407,7 @@ export interface AttackPathsResponse {
   offset: number;
 }
 
-/** GET /api/attack-paths/finding: the paths a finding is a way in on, in its entity. */
+/** GET /api/attack-paths/finding and /image: the paths a finding, or an image, is a way in on, in its entity. */
 export interface FindingPathsResponse {
   paths: AttackChain[];
 }

@@ -16,13 +16,13 @@ import {
   api,
   ATTACK_PAGE,
   ATTACK_RATINGS,
-  FOOTHOLD_TEXT,
   IMPACT_FILTER_TEXT,
   num,
   plural,
   PROVIDER_INFO,
   setParams,
   useLocation,
+  vulnLine,
   withScope,
   type AttackChain,
   type AttackPathsResponse,
@@ -30,7 +30,7 @@ import {
   type ImpactFilter,
 } from "../lib.ts";
 import { ConfidenceBadge, ListCard, NoRows, Page, PageState, PlatformMark, SeverityBadge } from "../components/ui.tsx";
-import { AttackChainSteps } from "../components/attack-paths.tsx";
+import { AttackChainSteps, WaysIn } from "../components/attack-paths.tsx";
 import { SearchBox } from "../components/search.tsx";
 import {
   CopyMenu,
@@ -64,11 +64,36 @@ const copyItems = (rows: () => Promise<AttackChain[]>): CopyItem[] => [
     label: "Finding IDs",
     run: async () => ({ lines: (await rows()).flatMap((p) => p.footholds.map((f) => f.fingerprint)), what: ["finding", "findings"] }),
   },
+  {
+    // The ones a path names: the worst few of each image or server a way in is in.
+    label: "Vulnerability IDs",
+    run: async () => ({
+      lines: (await rows()).flatMap((p) => p.footholds.flatMap((f) => (f.found ?? []).flatMap((x) => x.vulns.map((v) => v.id)))),
+      what: ["vulnerability", "vulnerabilities"],
+    }),
+  },
 ];
 
 function downloadPaths(rows: AttackChain[]) {
   downloadCsv("keelson-attack-paths", [
-    ["rating", "confidence", "title", "entity", "account", "platforms", "thing", "kind", "place", "from", "route", "ways in", "role", "reaches", "why"],
+    [
+      "rating",
+      "confidence",
+      "title",
+      "entity",
+      "account",
+      "platforms",
+      "thing",
+      "kind",
+      "place",
+      "from",
+      "route",
+      "ways in",
+      "vulnerabilities",
+      "role",
+      "reaches",
+      "why",
+    ],
     ...rows.map((p) => [
       p.rating,
       p.confidence,
@@ -82,6 +107,7 @@ function downloadPaths(rows: AttackChain[]) {
       p.open ? "The internet" : p.sources.join(", "),
       p.route,
       p.footholds.map((f) => `${f.checkId} ${f.title}${f.on ? ` (on ${f.on})` : ""}`).join("; "),
+      p.footholds.flatMap((f) => (f.found ?? []).flatMap((x) => x.vulns.map((v) => `${vulnLine(v)} (${x.name})`))).join("; "),
       p.identity?.name ?? "",
       p.impacts.map((i) => i.text).join("; "),
       p.why,
@@ -292,25 +318,12 @@ const PathRow = memo(function PathRow({ p, multi, selection, open }: { p: Attack
             {multi ? ` · ${p.entity}` : ""}
           </div>
           <div className="pl-6">
-            <AttackChainSteps steps={p.steps} />
+            <AttackChainSteps steps={p.steps} footholds={p.footholds} />
           </div>
           {shown && (
             <div className="flex flex-col gap-2 pl-6 text-sm">
               <p className="m-0 text-pretty text-kumo-default">{p.why}</p>
-              <ul className="m-0 flex list-none flex-col gap-1 p-0">
-                {p.footholds.map((f) => (
-                  <li key={f.fingerprint} className="flex flex-wrap items-center gap-2">
-                    <SeverityBadge severity={f.severity} />
-                    <Link variant="plain" href={`/findings/${f.fingerprint}`}>
-                      {f.title}
-                    </Link>
-                    <span className="text-xs text-kumo-subtle">
-                      {f.checkId} · {FOOTHOLD_TEXT[f.kind].short}
-                      {f.on ? ` · on ${f.on}` : ""}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+              <WaysIn footholds={p.footholds} />
               {p.identity?.limit && <p className="m-0 text-xs text-kumo-subtle">Limited by {p.identity.limit}.</p>}
               <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
                 <ReachButton

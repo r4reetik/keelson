@@ -115,9 +115,11 @@ keelson.example.com {
 | | `KEELSON_ALLOWED_HOSTS` | | Extra names for this machine when Keelson listens on loopback, comma-separated |
 | | `KEELSON_LOG=json` | text | Log one JSON object per line, for log collectors |
 | | `KEELSON_UPDATE_CHECK=off` | on | Never check GitHub for new releases, whatever Settings say |
+| | `KEELSON_EXPLOIT_DATA=off` | on | Never read the three public files that say how likely a vulnerability in an image or on a server is to be exploited: FIRST's EPSS scores (`epss.empiricalsecurity.com`) and the CVEs Metasploit and nuclei-templates cover (`raw.githubusercontent.com`). They are read once a day once images or servers are scanned, kept under `tools` in the data folder, and listed with where each comes from under Settings. Without them attack paths count no public exploit. CISA's list of known exploited vulnerabilities is still read |
 | | `KEELSON_ADDRESS_LISTS=off` | on | Never read the address ranges vendors publish (AWS, Google, GitHub, Zscaler, Netskope, Datadog and others) for known addresses' labels. They are read once a day from each vendor's own file, kept under `tools` in the data folder, and listed with where each comes from on the Known addresses page |
 | | `KEELSON_AMASS` | `amass` on the `PATH` | Path to the [OWASP Amass](https://owasp.org/www-project-amass/) 5 binary Sonar runs, or `off` to never run it. The Docker image includes it, on its `PATH` |
 | | `KEELSON_SYFT`, `KEELSON_GRYPE`, `KEELSON_GRANT` | the tool on the `PATH` | Paths to Anchore's [Syft](https://github.com/anchore/syft), [Grype](https://github.com/anchore/grype) and [Grant](https://github.com/anchore/grant), which keep GitHub repositories' SBOMs and match their packages with vulnerabilities and licenses, or `off` to never run one. Grype stores its database (about 3 GB) under `tools/grype` in the data folder. The Docker image includes all three, on its `PATH` |
+| | `KEELSON_ZIZMOR` | `zizmor` on the `PATH` | Path to [zizmor](https://github.com/zizmorcore/zizmor), which reads GitHub Actions and Gitea Actions workflows for ways into them, or `off` to never run it. It runs offline and is never given a token, and has no database to download. The Docker image includes it, on its `PATH` |
 | | `KEELSON_TRIVY` | `trivy` on the `PATH` | Path to Aqua's [Trivy](https://github.com/aquasecurity/trivy), which scans container images from your registries, or `off` to never run it. Trivy stores its vulnerability database (about 1.6 GB, and a Java index of about 1 GB the first time an image holds JAR files) and what it found in each image layer under `tools/trivy` in the data folder. Trivy, like the other scanners, runs at the lowest priority on at most half the machine's cores (four at most), so a scan doesn't slow down the machine Keelson runs on. The Docker image includes it, on its `PATH` |
 | | `KEELSON_TEMP_DIR` | `tmp` in the data folder | Where scanners unpack what they read. Trivy unpacks each image's files while it reads it, which can take several GB for a large image, so keep that much room free beside the scanners' databases. Keelson removes what a stopped run left in the data folder's `tmp` when it starts; a folder named here is left as it is. When the data folder is on network storage (EFS, NFS), name a folder on a local disk |
 
@@ -170,8 +172,10 @@ is stopped is complete. Treat it like the tokens themselves. Scans older than th
 Scans) are pruned automatically, along with the triage of findings no scan reports any more.
 
 `tools/` holds the scanners' own data: Grype's vulnerability database (`tools/grype`), Trivy's (`tools/trivy`,
-with what it found in each image layer) and CISA's list of known exploited vulnerabilities (`kev.json`). Every 15
-minutes Keelson asks whether Anchore, Aqua or CISA has published a newer one than it has, without downloading it, and
+with what it found in each image layer), CISA's list of known exploited vulnerabilities (`kev.json`) and the files
+that say how likely a vulnerability is to be exploited (`epss.csv.gz`, FIRST's EPSS scores, about 2 MB, and
+`exploit-data.json`, the CVEs Metasploit and nuclei-templates cover; **Settings → Exploitation data** lists them). Every 15
+minutes Keelson asks whether Anchore, Aqua, CISA or one of those projects has published a newer one than it has, without downloading it, and
 downloads it as soon as it is out: Trivy's is about 150 MB compressed, published every six hours, and Grype's is
 published daily. Only what a scan already downloaded is kept current. **Settings → Scanners** shows when each was
 built and when Keelson last checked, and has an **Update now** button for admins, which checks at once. Deleting

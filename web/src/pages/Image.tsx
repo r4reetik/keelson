@@ -9,6 +9,7 @@ import { Badge, Banner, Button, ClipboardText, DropdownMenu, Link, Select, Table
 import { SearchBox } from "../components/search.tsx";
 import { ArrowLeftIcon, ArrowRightIcon, CaretDownIcon, DownloadSimpleIcon, KeyIcon, WarningIcon } from "@phosphor-icons/react";
 import {
+  byEpss,
   dateOnly,
   dateTime,
   FIX_PLACE_HINT,
@@ -16,6 +17,8 @@ import {
   FIX_PLACES,
   HttpError,
   imageName,
+  LIKELIHOOD_FILTERS,
+  matchesLikelihood,
   navigate,
   num,
   plural,
@@ -23,18 +26,22 @@ import {
   setParams,
   shortDigest,
   useLocation,
+  VULN_SORTS,
   withScope,
   type FixPlace,
   type ImageDetailResponse,
   type ImageVulnDetail,
+  type LikelihoodFilter,
   type Severity,
 } from "../lib.ts";
 import { useScopedApi, useShell } from "../shell.tsx";
 import { Card, KeyValue, ListCard, NoRows, Page, PageState, ProviderIcon, Row, SeverityBadge, Stat } from "../components/ui.tsx";
 import { ExploitedBadges, VulnSeverity } from "../components/dependencies.tsx";
+import { EPSS_HINT, EpssCredit, Likelihood } from "../components/exploitation.tsx";
 import { BuiltBy, imageHref, imageTag, Reach, UseBadge, VulnCountsView, workloadPlace } from "../components/images.tsx";
 import { CopyMenu } from "../components/selection.tsx";
 import { ReachSection } from "../components/reach.tsx";
+import { ImageAttackPaths } from "../components/attack-paths.tsx";
 
 const ALL = "all";
 /** Rows a table shows before "Show more": an image can hold a thousand packages, and drawing them all makes the page slow. */
@@ -83,18 +90,26 @@ export function ImagePage() {
   const place = params.get("where") as FixPlace | null;
   const minSeverity = RANK[params.get("severity") ?? ""] ?? 0;
   const fixableOnly = params.get("fix") === "yes";
-  const vulns = (scan?.vulns ?? []).filter(
+  const likely = (params.get("likely") ?? "") in LIKELIHOOD_FILTERS ? (params.get("likely") as LikelihoodFilter) : undefined;
+  const sort = params.get("sort");
+  const matching = (scan?.vulns ?? []).filter(
     (v) =>
       (!q || `${v.id} ${v.pkg} ${v.title}`.toLowerCase().includes(q)) &&
       (!place || v.where === place) &&
       RANK[v.severity] >= minSeverity &&
-      (!fixableOnly || !!v.fixedIn),
+      (!fixableOnly || !!v.fixedIn) &&
+      matchesLikelihood(v, likely),
   );
+  // The scan lists them most urgent first; the other orders keep that between equals.
+  const vulns =
+    sort === "epss" ? [...matching].sort(byEpss) : sort === "severity" ? [...matching].sort((a, b) => RANK[b.severity] - RANK[a.severity]) : matching;
   const pq = (params.get("pq") || "").toLowerCase();
   const packages = (scan?.packages ?? []).filter((p) => !pq || `${p.name} ${p.type} ${p.path ?? ""}`.toLowerCase().includes(pq));
   const open = image.findings.filter((f) => f.status === "open" || f.status === "in_progress");
   const sbom = (format: string) => withScope(`/api/images/sbom?id=${encodeURIComponent(image.id)}&format=${format}`, view.key);
   const base = data.base;
+  // The commit the build attestation names is this build's; a label can be one the base image carried.
+  const commit = image.provenance?.revision ?? scan?.revision ?? null;
   const ended = [...(s?.eol && s.os ? [s.os] : []), ...(scan?.runtimes ?? []).filter((r) => r.eol).map((r) => `${r.name} ${r.version}`)];
   const root = scan?.user != null && ["", "0", "root"].includes(scan.user);
 
@@ -161,12 +176,12 @@ export function ImagePage() {
                         ] as [ReactNode, ReactNode],
                       ]
                     : []),
-                  ...(scan?.revision
+                  ...(commit
                     ? [
                         [
                           "Commit",
                           <span key="c" className="font-mono text-xs">
-                            {scan.revision.slice(0, 12)}
+                            {commit.slice(0, 12)}
                           </span>,
                         ] as [ReactNode, ReactNode],
                       ]
@@ -177,8 +192,8 @@ export function ImagePage() {
             </div>
           ) : (
             <p className="text-sm text-kumo-subtle">
-              Keelson doesn't know which repository builds it. It reads the image's source label (org.opencontainers.image.source) and the workflows of
-              connected GitHub organizations that push an image of this name.
+              Keelson doesn't know which repository builds it. It reads the build attestation pushed with the image, the image's source label
+              (org.opencontainers.image.source) and the workflows of connected GitHub organizations that push an image of this name.
             </p>
           )}
         </Card>
@@ -252,6 +267,8 @@ export function ImagePage() {
         </Card>
       )}
 
+      {image.workloads.length > 0 && <ImageAttackPaths image={image.id} />}
+
       {s && scan && (
         <>
           <Row cols={4}>
@@ -306,12 +323,19 @@ export function ImagePage() {
                         <span className="font-mono text-xs">{base.names.join(", ")}</span>
                         <span className="text-kumo-subtle">
                           {" "}
-                          · {base.from === "label" ? "the image says so itself" : "the FROM lines of the Dockerfiles in the repository that builds it"}
+                          ·{" "}
+                          {base.from === "label"
+                            ? "the image says so itself"
+                            : base.from === "attestation"
+                              ? base.names.length > 1
+                                ? "the images its build pulled, by its build attestation: its base image is one of them"
+                                : "the image its build pulled, by its build attestation"
+                              : "the FROM lines of the Dockerfiles in the repository that builds it"}
                         </span>
                       </span>
                     ) : (
                       <span key="u" className="text-kumo-subtle">
-                        Not named: the image carries no base image label, and Keelson hasn't read a Dockerfile for it
+                        Not named: the image carries no base image label and no build attestation that names one, and Keelson hasn't read a Dockerfile for it
                       </span>
                     ),
                   ],
@@ -451,6 +475,20 @@ export function ImagePage() {
                   onValueChange={(v) => setParams({ fix: v === ALL ? null : String(v) })}
                   items={{ [ALL]: "Fix or not", yes: "Has a fix" }}
                 />
+                <Select
+                  aria-label="Chance of exploitation"
+                  className="min-w-36 flex-1 sm:w-60 sm:flex-none"
+                  value={likely ?? ALL}
+                  onValueChange={(v) => setParams({ likely: v === ALL ? null : String(v) })}
+                  items={{ [ALL]: "Any chance of exploitation", ...LIKELIHOOD_FILTERS }}
+                />
+                <Select
+                  aria-label="Order"
+                  className="min-w-36 flex-1 sm:w-52 sm:flex-none"
+                  value={sort === "epss" || sort === "severity" ? sort : ALL}
+                  onValueChange={(v) => setParams({ sort: v === ALL ? null : String(v) })}
+                  items={{ [ALL]: VULN_SORTS.urgency, epss: VULN_SORTS.epss, severity: VULN_SORTS.severity }}
+                />
               </>
             }
             footer={
@@ -464,7 +502,10 @@ export function ImagePage() {
             {!vulns.length ? (
               <NoRows>{scan.vulns.length ? "Nothing matches these filters." : "Trivy found no known vulnerability in this image."}</NoRows>
             ) : (
-              <VulnTable vulns={vulns.slice(0, shown)} />
+              <>
+                <VulnTable vulns={vulns.slice(0, shown)} />
+                <EpssCredit className="border-t border-kumo-line px-4 py-2" />
+              </>
             )}
             {vulns.length > shown && (
               <div className="border-t border-kumo-hairline p-3 text-center">
@@ -591,6 +632,9 @@ function VulnTable({ vulns }: { vulns: ImageVulnDetail[] }) {
         <Table.Row>
           <Table.Head sticky="left">Vulnerability</Table.Head>
           <Table.Head className="whitespace-nowrap">Severity</Table.Head>
+          <Table.Head className="whitespace-nowrap">
+            <span title={EPSS_HINT}>EPSS</span>
+          </Table.Head>
           <Table.Head className="whitespace-nowrap">Package</Table.Head>
           <Table.Head className="whitespace-nowrap">Fixed in</Table.Head>
           <Table.Head className="whitespace-nowrap">Where to fix</Table.Head>
@@ -617,6 +661,9 @@ function VulnTable({ vulns }: { vulns: ImageVulnDetail[] }) {
                 <VulnSeverity severity={v.severity} />
                 {v.cvss != null && <span className="text-xs tabular-nums text-kumo-subtle">CVSS {v.cvss.toFixed(1)}</span>}
               </span>
+            </Table.Cell>
+            <Table.Cell className="align-top">
+              <Likelihood v={v} />
             </Table.Cell>
             <Table.Cell className="align-top">
               <span className="whitespace-nowrap font-mono text-xs">

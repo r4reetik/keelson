@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { accountIdOf } from "../../src/providers/gitea/client.ts";
 import { installMockAnchore } from "./anchore.ts";
+import { installMockZizmor, type MockZizmorOptions } from "./zizmor.ts";
 
 export const MOCK_GITEA_BASE = "https://git.mock-group.example";
 const KEY = "mock0gitea0token0123456789abcdef01234567";
@@ -17,7 +18,15 @@ export const MOCK_GITEA_TOKEN = `${MOCK_GITEA_BASE}:${KEY}`;
 const ORG = { id: 7, username: "platform", name: "platform", full_name: "Mock Platform", visibility: "public", repo_admin_change_team_access: false };
 export const MOCK_GITEA_ACCOUNT = accountIdOf(MOCK_GITEA_BASE, ORG.id);
 /** Values the mock returns that a scan must drop. */
-export const MOCK_GITEA_SECRETS = ["hook-path-secret-71", "mock-hook-authorization", "mock-hook-secret", "mock-mirror-password", "ssh-ed25519 AAAAMOCK"];
+export const MOCK_GITEA_SECRETS = [
+  "hook-path-secret-71",
+  "mock-hook-authorization",
+  "mock-hook-secret",
+  "mock-mirror-password",
+  "ssh-ed25519 AAAAMOCK",
+  // A password written in a workflow file, which zizmor prints with its finding about it.
+  "mock-registry-password",
+];
 
 /** A source file in the mock: a scan lists it and must never fetch it. */
 export const MOCK_GITEA_SOURCE_FILE = "src/server.ts";
@@ -67,6 +76,40 @@ const FILES: Record<string, Record<string, string>> = {
       `          REGISTRY_PASSWORD: \${{ secrets.REGISTRY_PASSWORD }}`,
       "",
     ].join("\n"),
+    // Builds a release in a container it signs in to with a password in the file (made up), behind a condition that
+    // lets through more tags than it lists: what zizmor (dev/mock/zizmor.ts) finds beyond Keelson's own reading.
+    ".gitea/workflows/release.yml": [
+      "name: release",
+      "on:",
+      "  push:",
+      '    tags: ["v*"]',
+      "jobs:",
+      "  image:",
+      "    runs-on: ubuntu-latest",
+      "    container:",
+      "      image: registry.mock.example/build/go:1.22",
+      "      credentials:",
+      "        username: ci",
+      "        password: mock-registry-password",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "      - if: contains('refs/tags/v1 refs/tags/v2', github.ref)",
+      "        run: make release",
+      "",
+    ].join("\n"),
+    // Left over from GitHub: Gitea Actions doesn't run this folder while .gitea/workflows holds a workflow, so nothing in it is judged.
+    ".github/workflows/legacy.yml": [
+      "name: legacy",
+      "on: push",
+      "jobs:",
+      "  build:",
+      "    runs-on: ubuntu-latest",
+      "    env:",
+      "      ACTIONS_ALLOW_UNSECURE_COMMANDS: true",
+      "    steps:",
+      '      - run: echo "::set-env name=CI::1"',
+      "",
+    ].join("\n"),
   },
   infra: { "requirements.txt": "mock-requests>=2.0\n", "deploy.py": "print('mock')" },
   payments: {
@@ -80,6 +123,8 @@ const blobSha = (text: string) => createHash("sha1").update(text).digest("hex");
 export interface MockGiteaOptions {
   /** How the stand-ins for Syft, Grype and Grant behave (dev/mock/anchore.ts). */
   anchore?: Parameters<typeof installMockAnchore>[0];
+  /** How the stand-in for zizmor behaves (dev/mock/zizmor.ts). */
+  zizmor?: MockZizmorOptions;
   /** Files per page of a repository's file list (Gitea's is 1000). */
   treePage?: number;
   onRequest?: (url: URL, init?: RequestInit) => void;
@@ -223,6 +268,7 @@ const REPOS: MockRepo[] = [
 export function installMockGitea(o: MockGiteaOptions = {}): () => void {
   const real = globalThis.fetch;
   const restoreAnchore = installMockAnchore(o.anchore);
+  const restoreZizmor = installMockZizmor(o.zizmor);
   const host = new URL(MOCK_GITEA_BASE).hostname;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
@@ -321,5 +367,6 @@ export function installMockGitea(o: MockGiteaOptions = {}): () => void {
   return () => {
     globalThis.fetch = real;
     restoreAnchore();
+    restoreZizmor();
   };
 }

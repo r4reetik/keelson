@@ -909,6 +909,7 @@ export function registryImages(inv: AwsInventory): RegistryImage[] {
         pulledAt: i.pulledAt,
         public: repo.publicPolicy,
         ...(i.platforms ? { platforms: i.platforms } : {}),
+        ...(i.provenance ? { provenance: i.provenance } : {}),
       })),
     ),
   );

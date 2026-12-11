@@ -19,6 +19,8 @@ import type { AwsHost, AwsInventory, AwsRegion } from "./types.ts";
 import { matchInstalled } from "../../core/sbom/index.ts";
 import { AnchoreError, anchore } from "../../core/anchore.ts";
 import { kev } from "../../core/kev.ts";
+import { applyExploitation, exploitData } from "../../core/exploit-data.ts";
+import { byEpss, byLikely } from "../../shared/exploitation.ts";
 import type { ProgressEvent } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
 import type { DepVuln } from "../../shared/dependencies.ts";
@@ -133,8 +135,9 @@ const severityOf = (s: unknown): HostVulnSeverity => {
   const v = String(s ?? "").toLowerCase();
   return v === "critical" || v === "high" || v === "medium" || v === "low" ? v : v === "informational" ? "low" : "unknown";
 };
-/** Known exploited first, then the worst, then by ID. */
-const ordered = (list: HostVuln[]) => list.sort((a, b) => Number(b.kev) - Number(a.kev) || RANK[b.severity] - RANK[a.severity] || a.id.localeCompare(b.id));
+/** Known exploited first, then the ones likely to be (a public exploit, or EPSS of 10% or more), then the worst, by EPSS within a severity, then by ID. */
+const ordered = (list: HostVuln[]) =>
+  list.sort((a, b) => Number(b.kev) - Number(a.kev) || byLikely(a, b) || RANK[b.severity] - RANK[a.severity] || byEpss(a, b) || a.id.localeCompare(b.id));
 
 /** The network software among an inventory's packages, as `software`. */
 const softwareOf = (packages: Installed[]): HostPackage[] =>
@@ -304,6 +307,8 @@ const fromGrype = (v: DepVuln, p: Installed, cves: Set<string> | null): HostVuln
   fixedIn: v.fixedIn,
   severity: v.severity,
   kev: v.kev || (!!cves && [v.id, ...v.aliases].some((x) => cves.has(x))),
+  // Grype's database carries FIRST's score too: it stands until FIRST's own file, which is newer, is applied.
+  ...(v.epss != null ? { epss: v.epss, ...(v.percentile != null ? { percentile: v.percentile } : {}) } : {}),
 });
 
 /** What a region's instances hold, as far as Inspector and Systems Manager say. */
@@ -437,6 +442,16 @@ export async function scanAwsHosts(
       }
     }
   }
+  // How likely each is to be exploited: FIRST's EPSS and the public exploits, by any ID the vulnerability goes by. A
+  // server's vulnerabilities are made anew by every scan, so with the reads turned off there is nothing kept to clear,
+  // and what Grype's own database says stays.
+  const likely = hosts.some((h) => h.vulns.length) ? await exploitData.load(o.toolDir).catch(() => null) : null;
+  if (likely && !Object.values(likely.sources).every((x) => x === "off"))
+    for (const h of hosts) {
+      let moved = false;
+      for (const v of h.vulns) if (applyExploitation(v, [v.id, ...v.aliases], likely)) moved = true;
+      if (moved) ordered(h.vulns);
+    }
   inv.hosts = hosts;
   inv.unreadable = [...client.coverage.values()].filter((c) => !c.ok).map((c) => c.key);
 }

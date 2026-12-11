@@ -144,8 +144,9 @@ describe("GitHub dependencies (SBOM) against the mocked API and tools", () => {
       "actions and lock files don't need Grype",
     );
     const web = snap.repos.find((r: any) => r.name === "web").dependencies;
-    // Seven npm packages, and the two actions its workflows use by name (aws-actions/configure-aws-credentials and mock-actions/cache).
-    assert.equal(web.packages, 9);
+    // Seven npm packages, and the three actions its workflows use by name (aws-actions/configure-aws-credentials, mock-actions/cache
+    // and action/checkout, the look-alike in publish.yml).
+    assert.equal(web.packages, 10);
     assert.equal(web.vulnerable, null);
   });
 
@@ -157,21 +158,22 @@ describe("GitHub dependencies (SBOM) against the mocked API and tools", () => {
       await t.scanner.start("test").done;
       const repos = await t.json(`/api/repos?scope=a:${MOCK_GITHUB_ACCOUNT}`);
       const web = repos.repos.find((r: any) => r.name === "web").dependencies;
-      assert.deepEqual([web.parts, web.packages, web.exploited, web.copyleft], [3, 9, 1, 1]);
+      assert.deepEqual([web.parts, web.packages, web.exploited, web.copyleft], [4, 10, 1, 1]);
       assert.deepEqual(web.ecosystems, ["GitHub Actions", "npm"]);
       assert.equal(web.languages[0].name, "TypeScript");
 
       const view: DependenciesResponse = await t.json(`/api/dependencies?account=${MOCK_GITHUB_ACCOUNT}&repo=web`);
       assert.deepEqual(
         view.dependencies!.parts.map((p) => p.path),
-        ["", "apps/site", "packages/ui", ".github/workflows"],
+        ["", ".github/actions/setup", "apps/site", "packages/ui", ".github/workflows"],
       );
       assert.deepEqual(view.dependencies!.parts.find((p) => p.path === "apps/site")!.images, ["node:20-alpine", "gcr.io/distroless/nodejs20"]);
       assert.equal(view.dependencies!.parts.find((p) => p.path === "packages/ui")!.lockfile, "package-lock.json", "a workspace shares its root's lock file");
       assert.ok(view.findings.some((f) => f.resource === "mock-xml-parser (npm)"));
       assert.equal(view.url, "https://github.com/mock-org/web");
-      // What the workflows do (secrets' names, roles) is for the checks, not the repository's page.
+      // What the workflows do (secrets' names, roles) and what zizmor found in them are for the checks, not the repository's page.
       assert.equal(view.dependencies!.workflows, undefined);
+      assert.equal(view.dependencies!.zizmor, undefined);
       const findings = (await t.json(`/api/findings?scope=a:${MOCK_GITHUB_ACCOUNT}`)).findings as { checkId: string; resource: string; severity: string }[];
       assert.deepEqual(
         findings.filter((f) => f.checkId === "GAC-006" || f.checkId === "GAC-007").map((f) => `${f.checkId} ${f.resource} ${f.severity}`),

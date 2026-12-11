@@ -57,6 +57,10 @@ const DEFS = {
     label: "Dependency licenses (Anchore Grant)",
     permission: toolNeed("grant"),
   },
+  zizmor: {
+    label: "Risky patterns in workflows and composite actions (zizmor)",
+    permission: toolNeed("zizmor"),
+  },
   anonymous: {
     label: "Whether the instance shows public repositories without signing in",
     permission: "None: one request without the token",

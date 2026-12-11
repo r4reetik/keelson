@@ -6,9 +6,12 @@
 // as soon as it is: Grype reads one small file from Anchore, and Trivy's database is
 // compared with the manifest it is published under, so nothing large is downloaded
 // unless there is something newer. CISA's list of known exploited vulnerabilities
-// is asked the same way, with a conditional request. Only what a scan already
-// downloaded is kept current: a database no scan has needed yet is left to the
-// first that does, so a Keelson that scans no code or images downloads nothing.
+// is asked the same way, with a conditional request, and so are the files that
+// say how likely a vulnerability is to be exploited (FIRST's EPSS scores, and the
+// CVEs Metasploit's modules and nuclei's templates name: src/core/exploit-data.ts).
+// Only what a scan already downloaded is kept current: a database no scan has
+// needed yet is left to the first that does, so a Keelson that scans no code or
+// images downloads nothing.
 // Update now in Settings runs the same check at once, and downloads a database
 // that isn't there yet.
 //
@@ -22,7 +25,10 @@
 import { anchore, type AnchoreTool, type DatabaseCheck } from "./core/anchore.ts";
 import { trivy } from "./core/trivy.ts";
 import { kev } from "./core/kev.ts";
+import { exploitData, type ExploitDataId } from "./core/exploit-data.ts";
+import { EXPLOIT_FILES, type ExploitFileRow } from "./shared/exploitation.ts";
 import { amass } from "./providers/internet/amass.ts";
+import { zizmor } from "./core/zizmor.ts";
 import { installKind } from "./env.ts";
 import { DATABASE_TOOLS, SCANNER_TOOLS, type ScannerToolKey } from "./shared/tools.ts";
 import type { ScannerDatabase, ScannerRow, ScannersResponse } from "./shared/api.ts";
@@ -61,7 +67,9 @@ export class ScannerTools {
    */
   readonly #fetched = new Map<DatabaseTool, string>();
   /** Checks that failed last time, so a failure is logged once, not every 15 minutes. */
-  readonly #failing = new Set<DatabaseTool | "kev">();
+  readonly #failing = new Set<DatabaseTool | "kev" | ExploitDataId>();
+  /** Why CISA's list couldn't be checked last time, for Settings. */
+  #kevError: string | null = null;
   #round: Promise<void> | null = null;
   #read: { at: number; rows: Promise<ScannerRow[]> } | null = null;
 
@@ -74,6 +82,7 @@ export class ScannerTools {
   path(key: ScannerToolKey): string | null {
     if (key === "trivy") return trivy.path();
     if (key === "amass") return amass.path();
+    if (key === "zizmor") return zizmor.path();
     return anchore.path(key as AnchoreTool);
   }
 
@@ -88,7 +97,23 @@ export class ScannerTools {
     return {
       install: installKind(),
       scanners: rows.map((r) => (r.database ? { ...r, database: { ...r.database, ...this.#state(r.key as DatabaseTool) } } : r)),
+      exploitation: await this.#exploitation(),
     };
+  }
+
+  /** The files that say what is exploited or likely to be, as Keelson holds them: CISA's list, then the three exploit-data reads. */
+  async #exploitation(): Promise<ExploitFileRow[]> {
+    const [listed, files] = await Promise.all([kev.status(this.#toolDir).catch(() => null), exploitData.status(this.#toolDir)]);
+    const cisa: ExploitFileRow = {
+      key: "kev",
+      ...EXPLOIT_FILES.kev,
+      count: listed?.count ?? null,
+      readAt: listed?.readAt ?? null,
+      published: null,
+      error: this.#kevError,
+      off: false,
+    };
+    return [cisa, ...files];
   }
 
   /**
@@ -123,6 +148,7 @@ export class ScannerTools {
     this.#round ??= Promise.all([
       ...DATABASE_TOOLS.filter((k): k is DatabaseTool => isDatabaseTool(k) && !this.#running.has(k) && !!this.path(k)).map((k) => this.#check(k, false)),
       this.#checkKev(),
+      this.#checkExploitData(),
     ]).then(
       () => {},
       () => {},
@@ -199,9 +225,34 @@ export class ScannerTools {
       const out = await kev.refresh(this.#toolDir);
       if (out === "changed") this.#log("CISA's list of known exploited vulnerabilities changed; the next scans use the new one");
       if (this.#failing.delete("kev")) this.#log("CISA's list of known exploited vulnerabilities can be checked again");
+      this.#kevError = null;
     } catch (e) {
       if (!this.#failing.has("kev")) this.#log(`CISA's list of known exploited vulnerabilities couldn't be checked: ${(e as Error).message}`);
       this.#failing.add("kev");
+      this.#kevError = (e as Error).message;
+    }
+  }
+
+  /** FIRST's EPSS scores and the public exploit lists: each asked whether it changed, and read again when it did. */
+  async #checkExploitData(): Promise<void> {
+    const round = await exploitData.refresh(this.#toolDir);
+    for (const { id, outcome, error } of round) {
+      const name = EXPLOIT_FILES[id].name;
+      if (outcome === "changed") this.#log(`${name} changed; the next scans use the new ones`);
+      if (outcome === "changed" || outcome === "same") {
+        if (this.#failing.delete(id)) this.#log(`${name} can be read again`);
+      } else if (outcome === "failed" && !this.#failing.has(id)) {
+        this.#log(`${name} couldn't be read (${error}); the last copy stays in use, and Keelson tries again in an hour`);
+        this.#failing.add(id);
+      }
+    }
+    // A file a scan couldn't read the first time has no copy to keep current: its failure is said once here too.
+    for (const row of await exploitData.status(this.#toolDir)) {
+      const id = row.key as ExploitDataId;
+      if (row.error && row.count === null && !this.#failing.has(id)) {
+        this.#log(`${row.name} couldn't be read (${row.error}); Keelson tries again with the next scan, an hour later at the soonest`);
+        this.#failing.add(id);
+      }
     }
   }
 
@@ -224,6 +275,7 @@ export class ScannerTools {
     }
     // Amass has no version command that answers in a form Keelson reads.
     if (key === "amass") return { version: null, builtAt: null };
+    if (key === "zizmor") return { version: await zizmor.version(bin), builtAt: null };
     const [version, builtAt] = await Promise.all([
       anchore.version(key as AnchoreTool, bin),
       key === "grype" ? anchore.grypeDbBuilt(bin, this.#toolDir).catch(() => null) : null,

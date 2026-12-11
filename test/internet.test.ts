@@ -303,6 +303,8 @@ describe("Sonar scan against mocked certificate logs, Shodan and DNS", () => {
       const snap = JSON.parse(before.snapshot as string);
       delete snap.links.cloudflareDns;
       repo.store.db.prepare("UPDATE scans SET snapshot = ? WHERE id = ?").run(JSON.stringify(snap), before.id);
+      // The store keeps a done scan's snapshot in memory, since nothing but a test rewrites one.
+      repo.scans.forget();
 
       const added = await json("/api/accounts", "POST", { provider: "internet", token: "", accountIds: [id] });
       assert.deepEqual(added.added, [id]);

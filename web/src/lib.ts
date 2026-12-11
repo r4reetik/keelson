@@ -14,6 +14,7 @@ export { eksAccessCommands, kubeRoleYaml, KUBE_GROUP, KUBE_ROLE } from "../../sr
 export * from "../../src/shared/googleworkspace.ts";
 export * from "../../src/shared/dependencies.ts";
 export * from "../../src/shared/images.ts";
+export * from "../../src/shared/exploitation.ts";
 export * from "../../src/shared/lists.ts";
 export * from "../../src/shared/roles.ts";
 export * from "../../src/shared/compliance.ts";

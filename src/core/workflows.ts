@@ -15,8 +15,11 @@ import { WORKFLOW_FILE } from "./sbom/manifests.ts";
 import { parseYaml, yentries, yget, yitems, yscalars, ytext, type YamlMap, type YamlNode, type YamlScalar } from "./yaml.ts";
 import type { TokenLevel, UntrustedCode, WorkflowAssume, WorkflowFacts, WorkflowInjection, WorkflowJob, WorkflowPermissions } from "../shared/workflows.ts";
 
-/** Bump when what's read from a workflow changes, so every repository's workflows are read again. */
-export const WORKFLOW_FORMAT = 1;
+/**
+ * Bump when what's read from a workflow changes, so every repository's workflows are read again (and only them: the SBOM
+ * isn't remade). 2: zizmor's audit of the same files is kept beside the reading (src/core/zizmor.ts).
+ */
+export const WORKFLOW_FORMAT = 2;
 
 /** Events whose runs have the repository's secrets and a token that may write, and that someone without write access can cause. */
 export const OUTSIDE_EVENTS = ["pull_request_target", "issue_comment", "issues", "discussion", "discussion_comment", "workflow_run", "gollum"] as const;

@@ -6,7 +6,7 @@
 import type { AwsSourceKey } from "./sources.ts";
 import type { Prefixes } from "../../core/aws-ranges.ts";
 import type { ImageBacklog, ImageHighlights } from "../../core/images.ts";
-import type { ImagesSnapshot, WorkloadLink } from "../../shared/images.ts";
+import type { ImageProvenance, ImagesSnapshot, WorkloadLink } from "../../shared/images.ts";
 import type { HostPackage, HostVuln } from "../../shared/hosts.ts";
 import type { NetworkAcl, RouteRule } from "../../core/network-acl.ts";
 import type { AwsOrgPolicyLink } from "../../shared/api.ts";
@@ -442,6 +442,8 @@ export interface AwsRepoImage {
   index?: boolean;
   /** The platforms an index has an image for ("linux/arm64"), once its manifest was read. */
   platforms?: string[];
+  /** What the index's build attestation says built it, once it was read. */
+  provenance?: ImageProvenance;
 }
 
 /** An ECS service: what it runs and how the internet could reach it. */

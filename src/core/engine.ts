@@ -7,6 +7,7 @@ import { Evaluator } from "./checks/define.ts";
 import { securityCenterFindings } from "./checks/securitycenter.ts";
 import { SEVERITY_WEIGHT } from "../shared/severity.ts";
 import { namedById } from "../shared/api.ts";
+import { isPlatformDetector } from "../shared/detectors.ts";
 import type { CheckMeta, CheckModule } from "./checks/define.ts";
 import type { CategoryTotals, EngineOptions, Inventory, Result, Severity } from "./types.ts";
 
@@ -84,7 +85,8 @@ export function summarize(
     checkStats,
     securityCenter: {
       imported: sc.length,
-      corroborated: failures.filter((f) => f.corroborated?.length || f.alsoReported?.length).length,
+      // What the platforms' own detectors confirm: a scanner Keelson runs saying the same (zizmor) isn't a platform's word.
+      corroborated: failures.filter((f) => f.corroborated?.length || f.alsoReported?.some((a) => isPlatformDetector(a.by))).length,
       total: reported.length ? reported.length : null,
     },
   };

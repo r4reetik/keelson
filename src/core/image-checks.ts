@@ -12,9 +12,11 @@
 // without findings; a credential in an image is a finding wherever the image is.
 
 import type { CheckMeta, Report } from "./checks/define.ts";
-import { githubRepoOf, usageOf, runningIn, type ImageHighlights } from "./images.ts";
+import { githubRepoOf, usageOf, WorkloadIndex, type ImageHighlights } from "./images.ts";
 import type { Confidence, Severity } from "./types.ts";
 import type { EvidenceStep } from "../shared/api.ts";
+import { footholdCounts } from "../shared/attack.ts";
+import { likelyStep, publicExploitIn } from "../shared/exploitation.ts";
 import {
   buildMatches,
   moreInUse,
@@ -127,34 +129,55 @@ type BuildHow = ImageBuildRef["how"];
 /** Words in an image repository's name that say where it is deployed, not what it is: "web-prod" and "staging/web" are built from "web". */
 const STAGE = "prod|production|staging|stage|stg|dev|develop|uat|qa|preprod|test|sandbox";
 
+type Builder = { repo: string; how: BuildHow; workflow: string | null };
+const STAGE_AFTER = new RegExp(`[-_.](${STAGE})$`);
+const STAGE_BEFORE = new RegExp(`^(${STAGE})[-_.]`);
+
 /**
- * Who builds an image: its own label, the GitHub package's repository, or a workflow that pushes an image of its name.
- * When none of those says, a repository of the entity with the image repository's own name is taken as the builder
+ * Who builds an image: the build attestation pushed with it, its own label, the GitHub package's repository, or a
+ * workflow that pushes an image of its name. The attestation comes first: it is about this build, while a label can be
+ * one the base image carried. When none of those says, a repository of the entity with the image repository's own name is taken as the builder
  * (pipelines outside GitHub Actions leave no other trace), and only when exactly one has that name. `repos` are the
- * entity's repositories ("org/name").
+ * entity's repositories ("org/name"). The builds and the repositories are sorted by name once, so asking about every
+ * image of a registry doesn't go through all of them each time.
  */
-export function buildersOf(
-  e: ImageEntry,
-  scan: Pick<ImageScan, "source"> | null,
-  builds: ImageBuildLink[],
-  repos: string[] = [],
-): { repo: string; how: BuildHow; workflow: string | null }[] {
-  const out: { repo: string; how: BuildHow; workflow: string | null }[] = [];
-  const add = (repo: string, how: BuildHow, workflow: string | null = null) => {
-    if (!out.some((b) => b.repo === repo)) out.push({ repo, how, workflow });
-  };
-  const labelled = githubRepoOf(scan?.source ?? e.summary?.source ?? null);
-  if (labelled) add(labelled, "label");
-  if (e.linkedRepo) add(e.linkedRepo.toLowerCase(), "package");
-  for (const b of builds) if (buildMatches(b, e)) add(b.repo, "workflow", b.workflow);
-  if (!out.length && repos.length) {
-    const tail = e.repository.split("/").pop() ?? "";
-    const names = new Set([tail, tail.replace(new RegExp(`[-_.](${STAGE})$`), ""), tail.replace(new RegExp(`^(${STAGE})[-_.]`), "")]);
-    const same = repos.filter((r) => names.has(r.split("/")[1]?.toLowerCase() ?? ""));
-    if (same.length === 1) add(same[0].toLowerCase(), "name");
+export function buildersFor(builds: ImageBuildLink[], repos: string[] = []): (e: ImageEntry, scan: Pick<ImageScan, "source"> | null) => Builder[] {
+  const pushing = new Map<string, ImageBuildLink[]>();
+  for (const b of builds) {
+    const list = pushing.get(b.repository);
+    if (list) list.push(b);
+    else pushing.set(b.repository, [b]);
   }
-  return out;
+  const named = new Map<string, string[]>();
+  for (const r of repos) {
+    const name = r.split("/")[1]?.toLowerCase() ?? "";
+    const list = named.get(name);
+    if (list) list.push(r);
+    else named.set(name, [r]);
+  }
+  return (e, scan) => {
+    const out: Builder[] = [];
+    const add = (repo: string, how: BuildHow, workflow: string | null = null) => {
+      if (!out.some((b) => b.repo === repo)) out.push({ repo, how, workflow });
+    };
+    const attested = githubRepoOf(e.provenance?.source ?? null);
+    if (attested) add(attested, "attestation");
+    const labelled = githubRepoOf(scan?.source ?? e.summary?.source ?? null);
+    if (labelled) add(labelled, "label");
+    if (e.linkedRepo) add(e.linkedRepo.toLowerCase(), "package");
+    for (const b of pushing.get(e.repository) ?? []) if (buildMatches(b, e)) add(b.repo, "workflow", b.workflow);
+    if (!out.length && named.size) {
+      const tail = e.repository.split("/").pop() ?? "";
+      const same = [...new Set([tail, tail.replace(STAGE_AFTER, ""), tail.replace(STAGE_BEFORE, "")])].flatMap((name) => named.get(name) ?? []);
+      if (same.length === 1) add(same[0].toLowerCase(), "name");
+    }
+    return out;
+  };
 }
+
+/** Who builds one image (see `buildersFor`, which is the one to use for many). */
+export const buildersOf = (e: ImageEntry, scan: Pick<ImageScan, "source"> | null, builds: ImageBuildLink[], repos: string[] = []): Builder[] =>
+  buildersFor(builds, repos)(e, scan);
 
 /** Runs the image checks over what a scan found. Images that weren't scanned are neither passed nor failed. */
 export function reportImages<P extends string>(prefix: P, i: ImageCheckInput, report: Report<ImageCheckId<P>>): void {
@@ -169,18 +192,23 @@ export function reportImages<P extends string>(prefix: P, i: ImageCheckInput, re
     g.images.push(e);
     groups.set(key, g);
   }
+  // The workloads by the image they run, and the builds by the image they push, each read once for every image.
+  const running = new WorkloadIndex(i.workloads);
+  const builtBy = buildersFor(i.builds, i.repos);
   for (const { at, images } of groups.values()) {
     const judged = images.map((e) => {
-      const uses = runningIn(e, i.workloads);
+      const uses = running.running(e);
       const scan = i.scans.get(e.key) ?? null;
       return { e, uses, use: usageOf(e, uses, i.now), scan, s: e.summary! };
     });
     const inUse = judged.filter((j) => j.use !== "stored");
-    const chain = (j: (typeof judged)[number], what: string): EvidenceStep[] => {
-      const builders = buildersOf(j.e, j.scan, i.builds, i.repos);
+    const chain = (j: (typeof judged)[number], what: string, about: ImageVuln[] = []): EvidenceStep[] => {
+      const builders = builtBy(j.e, j.scan);
       return [
         { label: "Image", value: `${at.resource}:${tagOf(j.e)}${j.e.digest ? ` (${shortDigest(j.e.digest)})` : ""}, in ${j.e.registry}` },
         { label: "Found", value: what },
+        // Which of them a public exploit or FIRST's EPSS says are likely to be used: said here, never a change of severity.
+        ...[likelyStep(about)].flatMap((x) => (x ? [x] : [])),
         ...(usageText(j.use, j.uses, j.e) ? [{ label: "In use", value: usageText(j.use, j.uses, j.e) }] : []),
         ...(builders.length
           ? [
@@ -189,7 +217,7 @@ export function reportImages<P extends string>(prefix: P, i: ImageCheckInput, re
                 value: builders
                   .map(
                     (b) =>
-                      `${b.repo}${b.workflow ? ` (${b.workflow})` : b.how === "label" ? " (the image's source label)" : b.how === "name" ? " (a repository of the same name)" : ""}`,
+                      `${b.repo}${b.workflow ? ` (${b.workflow})` : b.how === "attestation" ? " (the image's build attestation)" : b.how === "label" ? " (the image's source label)" : b.how === "name" ? " (a repository of the same name)" : ""}`,
                   )
                   .join(", "),
               },
@@ -197,10 +225,24 @@ export function reportImages<P extends string>(prefix: P, i: ImageCheckInput, re
           : []),
       ];
     };
-    const evidence = (list: typeof judged, what: (j: (typeof judged)[number]) => string) => ({
-      chain: chain(list[0], what(list[0])),
-      // Names the images for the Images page, which shows everything else about them.
-      image: { images: list.map((j) => ({ key: j.e.key, registry: j.e.registry, repository: j.e.repository, tag: j.e.tags[0] ?? null, digest: j.e.digest })) },
+    const evidence = (list: typeof judged, what: (j: (typeof judged)[number]) => string, about: ImageVuln[] = [], kind?: "exploited" | "vulnerable") => ({
+      chain: chain(list[0], what(list[0]), about),
+      // Names the images for the Images page, which shows everything else about them. Each with the worst vulnerability
+      // of the finding's kind in it that a public exploit exists for: an attack path's rating reads it from here
+      // (src/shared/attack.ts), so no image's index is read to rate a path.
+      image: {
+        images: list.map((j) => {
+          const exploit = kind ? publicExploitIn((j.scan?.vulns ?? []).filter((v) => footholdCounts(kind, v))) : null;
+          return {
+            key: j.e.key,
+            registry: j.e.registry,
+            repository: j.e.repository,
+            tag: j.e.tags[0] ?? null,
+            digest: j.e.digest,
+            ...(exploit ? { exploit } : {}),
+          };
+        }),
+      },
     });
     const worstUse = (list: typeof judged) => list.reduce<ImageUse>((u, j) => moreInUse(u, j.use), "stored");
     const also = (list: typeof judged) => (list.length > 1 ? ` ${plural(list.length - 1, "other tag has", "other tags have")} the same.` : "");
@@ -219,7 +261,7 @@ export function reportImages<P extends string>(prefix: P, i: ImageCheckInput, re
           severity: use === "internet" ? "critical" : "high",
           confidence: use === "pulled" ? "likely" : undefined,
           detail: `${tagOf(j.e)} has ${what}. ${usageText(j.use, j.uses, j.e)}${also(exploited)}`.trim(),
-          evidence: evidence(exploited, () => what),
+          evidence: evidence(exploited, () => what, hits, "exploited"),
         });
       } else report(id(1), { ...at, pass: true });
 
@@ -229,7 +271,8 @@ export function reportImages<P extends string>(prefix: P, i: ImageCheckInput, re
         const use = worstUse(fixable);
         const j = [...fixable].sort((a, b) => b.s.fixable.critical - a.s.fixable.critical).find((x) => x.use === use)!;
         const base: Severity = fixable.some((x) => x.s.fixable.critical > 0) ? "high" : "medium";
-        const top = (j.scan?.vulns ?? []).filter((v) => v.fixedIn && (v.severity === "critical" || v.severity === "high")).slice(0, 3);
+        const fixes = (j.scan?.vulns ?? []).filter((v) => v.fixedIn && (v.severity === "critical" || v.severity === "high"));
+        const top = fixes.slice(0, 3);
         const what = `${vulnText(j.s.fixable)} ${j.s.fixable.critical + j.s.fixable.high === 1 ? "vulnerability" : "vulnerabilities"} with a fix${top.length ? `: ${top.map(packageText).join(", ")}` : ""}`;
         report(id(2), {
           ...at,
@@ -237,7 +280,7 @@ export function reportImages<P extends string>(prefix: P, i: ImageCheckInput, re
           severity: use === "internet" ? base : lower(base),
           confidence: use === "pulled" ? "likely" : undefined,
           detail: `${tagOf(j.e)} has ${what}. ${usageText(j.use, j.uses, j.e)}${also(fixable)}`.trim(),
-          evidence: evidence(fixable, () => what),
+          evidence: evidence(fixable, () => what, fixes, "vulnerable"),
         });
       } else report(id(2), { ...at, pass: true });
 

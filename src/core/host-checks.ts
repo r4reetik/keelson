@@ -14,6 +14,7 @@ import type { Category } from "./categories.ts";
 import type { Confidence, Severity } from "./types.ts";
 import type { EvidenceStep } from "../shared/api.ts";
 import type { HostVuln } from "../shared/hosts.ts";
+import { likelyStep, publicExploitIn } from "../shared/exploitation.ts";
 
 export interface HostCheckIds<K extends string, F extends string> {
   /** A vulnerability on CISA's list of known exploited vulnerabilities. */
@@ -85,17 +86,26 @@ export function reportHosts<K extends string, F extends string>(ids: HostCheckId
   for (const h of hosts) {
     const at = { zone: h.zone, resource: h.resource, link: h.link };
     const reach = h.internet === true ? `The internet reaches it through ${h.via.join(" and ")}.` : "";
-    const chain = (what: string): EvidenceStep[] => [
+    const chain = (what: string, about: HostVuln[]): EvidenceStep[] => [
       {
         label: "Inside",
         value: `${h.source}${h.os ? `, ${h.os}` : ""}${h.scannedAt ? `, read on ${h.scannedAt.slice(0, 10)}` : ""}${h.truncated ? ", in part" : ""}`,
       },
       { label: "Found", value: what },
+      // Which of them a public exploit or FIRST's EPSS says are likely to be used: said here, never a change of severity.
+      ...[likelyStep(about)].flatMap((x) => (x ? [x] : [])),
       {
         label: "Reachable",
         value: h.internet === true ? h.via.join("; ") : h.internet === false ? "Only from inside the network" : "Not known: rated as inside the network",
       },
     ];
+
+    // The worst of a finding's vulnerabilities that a public exploit exists for, kept with the finding: an attack path's
+    // rating reads it from there (src/shared/attack.ts). It changes nothing of the finding's own severity.
+    const exploitOf = (about: HostVuln[]) => {
+      const exploit = publicExploitIn(about);
+      return exploit ? { exploit } : {};
+    };
 
     const exploited = h.vulns.filter((v) => v.kev);
     if (exploited.length) {
@@ -106,7 +116,7 @@ export function reportHosts<K extends string, F extends string>(ids: HostCheckId
         severity: h.internet === true ? "critical" : "high",
         confidence: h.confidence,
         detail: `${what}. ${reach}`.trim(),
-        evidence: { chain: chain(what) },
+        evidence: { chain: chain(what, exploited), ...exploitOf(exploited) },
       });
     } else if (!h.truncated) report(ids.exploited, { ...at, pass: true });
 
@@ -123,7 +133,7 @@ export function reportHosts<K extends string, F extends string>(ids: HostCheckId
         severity: h.internet === true ? base : lower(base),
         confidence: h.confidence,
         detail: `${what}. ${reach}`.trim(),
-        evidence: { chain: chain(what) },
+        evidence: { chain: chain(what, fixable), ...exploitOf(fixable) },
       });
     } else if (!h.truncated) report(ids.fixable, { ...at, pass: true });
   }

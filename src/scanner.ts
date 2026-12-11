@@ -44,6 +44,8 @@ export interface BackgroundState {
   accountId: string;
   done: number;
   total: number;
+  /** The image it is on was read before and is only matched against the newer database, not pulled. */
+  checking: boolean;
   /** Accounts with images to read after this one. */
   queued: string[];
 }
@@ -183,7 +185,7 @@ export class Scanner {
   #show(): void {
     const [first, ...rest] = this.#backlogs.keys();
     const b = first ? this.#backlogs.get(first)! : null;
-    this.background = b ? { accountId: first, done: b.done, total: b.backlog.total, queued: rest } : null;
+    this.background = b ? { accountId: first, done: b.done, total: b.backlog.total, checking: b.done < b.backlog.checks, queued: rest } : null;
   }
 
   /** Starts reading backlogs when nothing else is going on. */
@@ -235,7 +237,7 @@ export class Scanner {
       if (!out.read || this.#closed) continue;
       // The results are in the account's cache: a scan now pulls nothing, and reports what the images hold.
       this.#log(
-        `Read ${out.read} more ${out.read === 1 ? "image" : "images"} of ${displayName(account)} in the background; scanning it again for their findings`,
+        `Read or checked ${out.read} more ${out.read === 1 ? "image" : "images"} of ${displayName(account)} in the background; scanning it again for their findings`,
       );
       this.start("images", [accountId]);
     }

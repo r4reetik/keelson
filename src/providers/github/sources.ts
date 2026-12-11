@@ -82,6 +82,10 @@ const DEFS = {
     label: "Dependency licenses (Anchore Grant)",
     permission: toolNeed("grant"),
   },
+  zizmor: {
+    label: "Risky patterns in workflows and composite actions (zizmor)",
+    permission: toolNeed("zizmor"),
+  },
   packages: {
     label: "Container packages in GitHub Container Registry, and their tags",
     permission: "None: GitHub lists an organization's packages for any installation of the App",

@@ -96,6 +96,7 @@ export const registryText = (i: ImageRow) =>
   `${REGISTRY_LABEL[i.kind]}${i.own ? ` · ${i.account}` : i.kind === "other" ? ` · ${i.registry}` : ""}${i.region ? ` · ${i.region}` : ""}`;
 
 const HOW: Record<ImageBuildRef["how"], string> = {
+  attestation: "The build attestation pushed with the image names this repository as its source",
   label: "The image's own source label names this repository",
   package: "GitHub links the package to this repository",
   workflow: "A workflow in this repository pushes an image of this name",
@@ -122,6 +123,7 @@ export function BuiltBy({ builds }: { builds: ImageBuildRef[] }) {
                   {b.repo}
                 </Link>
               )}
+              {b.how === "attestation" && <span className="text-xs text-kumo-subtle">from its build attestation</span>}
               {b.how === "workflow" && <span className="text-xs text-kumo-subtle">from its workflow</span>}
               {b.how === "name" && <span className="text-xs text-kumo-subtle">by its name</span>}
             </span>

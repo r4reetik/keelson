@@ -25,8 +25,10 @@
 // didn't reach, is handed back as a backlog (`later`), which the scanner reads in
 // the background once no scan is running: a scan never pulls an old build nothing
 // uses, so a registry of thousands takes no longer to scan than its images in use.
-// Each is pulled once: after that a scan only matches what was read of it against
-// the current database.
+// Each is pulled once: after that what was read of it is only matched against the
+// current database, by the scan for an image in use or a repository's latest, and
+// in the background for an old build, so a new database costs a scan one Trivy run
+// for each image that matters, not for every build a registry holds.
 //
 // Of Trivy's report only packages, vulnerabilities and a few facts of the image's
 // configuration are kept. A credential found in a file keeps its kind and the
@@ -36,8 +38,10 @@
 
 import { eol, supportOf } from "./eol.ts";
 import { notInstalled } from "../shared/tools.ts";
-import { IndexBuilder } from "./image-index.ts";
+import { IndexBuilder, packIndex } from "./image-index.ts";
 import { kev } from "./kev.ts";
+import { applyExploitation, exploitData, type ExploitSignals } from "./exploit-data.ts";
+import { byEpss, byLikely } from "../shared/exploitation.ts";
 import { secretInVariables, secretKindIn } from "./secret-patterns.ts";
 import { trivy, trivyLimits, TrivyError, type RegistryLogin } from "./trivy.ts";
 import { shortChain } from "./anchore.ts";
@@ -52,6 +56,7 @@ import {
   runsImage,
   type ImageEntry,
   type ImagePackage,
+  type ImageProvenance,
   type ImageRef,
   type ImageRuntime,
   type ImageScan,
@@ -105,6 +110,8 @@ export interface RegistryImage {
   unreadable?: string;
   /** The platforms it was built for, when the registry's index says. */
   platforms?: string[];
+  /** What its build attestation says built it, when the registry holds one and it could be read (./provenance.ts). */
+  provenance?: ImageProvenance;
 }
 
 /** An image to scan, with how to sign in to its registry. */
@@ -131,11 +138,70 @@ export const imageCacheKey = (e: Pick<ImageEntry, "registry" | "repository" | "d
 /** Where Trivy's bill of materials for an image is cached, beside its result ("img:…"). */
 export const sbomCacheKey = (imageKey: string): string => `imgsbom:${imageKey.slice(4)}`;
 
-/** The containers of a list of workloads that run an image. */
-export function runningIn(
-  image: Pick<ImageEntry, "registry" | "repository" | "digest" | "tags">,
-  workloads: WorkloadLink[],
-): { workload: WorkloadLink; container: string; image: string; ref: ImageRef }[] {
+/** A container of a workload that runs an image. */
+export interface ImageUseRef {
+  workload: WorkloadLink;
+  container: string;
+  image: string;
+  ref: ImageRef;
+}
+
+type Named = Pick<ImageEntry, "registry" | "repository" | "digest" | "tags">;
+/** The name images and references are matched under first: one registry under its several hosts is one. */
+const nameKey = (r: Pick<ImageRef, "registry" | "repository">): string => `${canonicalRegistry(r.registry)}/${r.repository}`;
+
+/**
+ * The containers of a list of workloads by the image name each runs, with every reference read once. Asking each
+ * workload about each image reads every reference again for every image: with thousands of builds in a registry and
+ * hundreds of workloads that took a scan, and the Images page after it, several seconds.
+ */
+export class WorkloadIndex {
+  readonly #byName = new Map<string, ImageUseRef[]>();
+
+  constructor(workloads: WorkloadLink[]) {
+    for (const w of workloads)
+      for (const c of w.containers) {
+        const ref = parseImageRef(c.image);
+        if (!ref) continue;
+        const key = nameKey(ref);
+        const list = this.#byName.get(key);
+        const use = { workload: w, container: c.name, image: c.image, ref };
+        if (list) list.push(use);
+        else this.#byName.set(key, [use]);
+      }
+  }
+
+  /** The containers that run an image, in the order their workloads were listed. */
+  running(image: Named): ImageUseRef[] {
+    const named = this.#byName.get(nameKey(image));
+    return named ? named.filter((u) => runsImage(u.ref, image)) : [];
+  }
+}
+
+/** The images of a list by their name, to find the one a reference names without going through them all. */
+export class ImageFinder<T extends Named> {
+  readonly #byName = new Map<string, T[]>();
+
+  constructor(images: Iterable<T> = []) {
+    for (const i of images) this.add(i);
+  }
+
+  add(image: T): void {
+    const key = nameKey(image);
+    const list = this.#byName.get(key);
+    if (list) list.push(image);
+    else this.#byName.set(key, [image]);
+  }
+
+  /** The first image listed that the reference names. */
+  find(ref: ImageRef): T | undefined {
+    return this.#byName.get(nameKey(ref))?.find((i) => runsImage(ref, i));
+  }
+}
+
+/** The containers of a list of workloads that run an image. For many images, make one `WorkloadIndex` and ask it. */
+export function runningIn(image: Named, workloads: WorkloadLink[] | WorkloadIndex): ImageUseRef[] {
+  if (workloads instanceof WorkloadIndex) return workloads.running(image);
   const out = [];
   for (const w of workloads)
     for (const c of w.containers) {
@@ -179,16 +245,24 @@ export function pickImages(o: {
     const better = !prev || Number(img.tags.length > 0) - Number(prev.tags.length > 0) || (img.pushedAt ?? "").localeCompare(prev.pushedAt ?? "");
     if (better === true || (typeof better === "number" && better > 0)) newest.set(name, img);
   }
+  // Each image's workloads, looked up once: which images are in use decides everything below.
+  const running = new WorkloadIndex(o.workloads);
+  const judged = o.registry.map((img) => {
+    const uses = running.running(img);
+    return { img, uses, use: usageOf(img, uses, o.now) };
+  });
   // Of the images only known for a recent pull, each repository's newest few are the scan's; the older ones wait.
   const pulled = new Map<string, RegistryImage[]>();
-  for (const img of o.registry)
-    if (usageOf(img, runningIn(img, o.workloads), o.now) === "pulled") pulled.set(imageName(img), [...(pulled.get(imageName(img)) ?? []), img]);
+  for (const { img, use } of judged) {
+    if (use !== "pulled") continue;
+    const list = pulled.get(imageName(img));
+    if (list) list.push(img);
+    else pulled.set(imageName(img), [img]);
+  }
   const older = new Set<RegistryImage>();
   for (const list of pulled.values())
     for (const img of list.sort((a, b) => (b.pushedAt ?? "").localeCompare(a.pushedAt ?? "")).slice(PULLED_PER_REPOSITORY)) older.add(img);
-  for (const img of o.registry) {
-    const uses = runningIn(img, o.workloads);
-    const use = usageOf(img, uses, o.now);
+  for (const { img, uses, use } of judged) {
     const latest = newest.get(imageName(img)) === img;
     const why = [
       uses.length && (use === "internet" ? "runs in a workload the internet reaches" : "runs in a workload"),
@@ -208,11 +282,12 @@ export function pickImages(o: {
     };
     out.set(imageCacheKey(t), t);
   }
+  const listed = new ImageFinder(o.registry);
   for (const w of o.ownWorkloads)
     for (const c of w.containers) {
       const ref = parseImageRef(c.image);
       // An image the account's own registry lists was picked above, by its digest.
-      if (!ref || o.registry.some((img) => runsImage(ref, img))) continue;
+      if (!ref || listed.find(ref)) continue;
       const where = o.foreign(ref);
       if (where === "entity") continue;
       const t: ImageTarget = {
@@ -257,22 +332,27 @@ export type ImageSource = "trivy" | "kev" | "pull" | "network";
  */
 export type ImageHighlights = Pick<ImageScan, "source" | "secrets" | "vulns">;
 const HIGHLIGHTS = 40;
-export const highlightsOf = (scan: ImageScan): ImageHighlights => ({
-  source: scan.source,
-  secrets: scan.secrets,
-  vulns: scan.vulns.filter((v) => v.kev || (v.fixedIn && (v.severity === "critical" || v.severity === "high"))).slice(0, HIGHLIGHTS),
-});
+export const highlightsOf = (scan: ImageScan): ImageHighlights => {
+  const named = scan.vulns.filter((v) => v.kev || (v.fixedIn && (v.severity === "critical" || v.severity === "high")));
+  // Beyond the first few, the worst one with a fix that a public exploit exists for: its finding records it, and an
+  // attack path's rating must not depend on where a long list was cut.
+  const exploit = named.slice(HIGHLIGHTS).find((v) => v.fixedIn && (v.severity === "critical" || v.severity === "high") && v.exploits?.length);
+  return { source: scan.source, secrets: scan.secrets, vulns: [...named.slice(0, HIGHLIGHTS), ...(exploit ? [exploit] : [])] };
+};
 
 /**
- * The images a scan didn't reach in its time, to read once it is over. Their results go to the account's cache, where
- * the account's next scan finds them without pulling anything.
+ * What a scan left for once it is over: the old builds it read before, whose stored packages wait to be matched against
+ * a newer database, and the images its time didn't reach, to read. Their results go to the account's cache, where the
+ * account's next scan finds them without pulling or matching anything.
  */
 export interface ImageBacklog {
   /** How many images it holds. */
   total: number;
+  /** How many of them, the first ones it goes through, were read before and are only matched again. */
+  checks: number;
   /**
    * Reads them one at a time until none is left or `stop` says to give way; a later call goes on from where this one
-   * stopped. `read` is how many images have a result so far, over every call.
+   * stopped. `read` is how many images have a new result so far, over every call.
    */
   run(o: { stop: () => boolean; onProgress?: (done: number, total: number) => void; now?: () => number }): Promise<{ finished: boolean; read: number }>;
 }
@@ -288,8 +368,9 @@ export interface ImageScanOutput {
 /**
  * Scans the picked images with Trivy, most important first. The images workloads run and each repository's latest are
  * always read; images pulled lately until the time for one scan runs out; and the rest, with every image marked
- * `background`, are handed back as `later` without being pulled. One already read is matched again by the scan, whatever
- * it is. `note` records
+ * `background`, are handed back as `later` without being pulled. One already read is matched again against a newer
+ * database: by the scan when it is in use or its repository's latest, in `later` when it is marked `background`, which
+ * keeps what the last database said of it until then. `note` records
  * whether Trivy ran, whether CISA's list was read and whether the registry let Keelson pull, as the provider's coverage.
  */
 export async function scanImages(
@@ -335,6 +416,8 @@ export async function scanImages(
       o.note("kev", false, e);
     }
   else if (ready) o.note("kev", true);
+  // How likely each vulnerability is to be exploited (FIRST's EPSS, public exploits). No check needs it, so it is no gap when it can't be read.
+  const likely: ExploitSignals | null = ready && wanted ? await exploitData.load(o.toolDir, now).catch(() => null) : null;
 
   // Support dates of every runtime Keelson recognises, read once: which images hold which isn't known before they are scanned.
   const lines = ready && wanted ? await eol.load(Object.values(RUNTIME_PRODUCT), o.toolDir, now).catch(() => ({}) as Awaited<ReturnType<typeof eol.load>>) : {};
@@ -406,6 +489,22 @@ export async function scanImages(
     }
   };
 
+  /**
+   * A stored result with its vulnerabilities as the current database gives them, without pulling anything. Null when
+   * its bill of materials is gone or Trivy can't match it: the image is then read again, which writes a new one.
+   */
+  const matchAgain = async (known: ImageScan, key: string): Promise<ImageScan | null> => {
+    const sbom = o.cache.get<Json>(sbomCacheKey(key));
+    if (!sbom || !Array.isArray(sbom.components)) return null;
+    try {
+      // An image without a package has nothing to match.
+      const doc = sbom.components.length ? parseMatch(await trivy.match(bin!, JSON.stringify(sbom), o.toolDir)) : {};
+      return rematched(known, doc, tool.dbUpdated);
+    } catch {
+      return null;
+    }
+  };
+
   /** Applies what changes while an image stays the same; true when the result differs from what is stored. */
   const refresh = (scan: ImageScan, at: number): boolean => {
     let changed = false;
@@ -416,6 +515,10 @@ export async function scanImages(
           v.kev = !v.kev;
           changed = true;
         }
+    // So do EPSS scores, daily, and the public exploits: applied the same way.
+    if (likely) for (const v of scan.vulns) if (applyExploitation(v, v.id, likely)) changed = true;
+    // Either moves a vulnerability up or down the list.
+    if (changed) scan.vulns.sort(byUrgency);
     // So do support dates: a release line that was supported at the last scan may have reached its end since.
     for (const r of scan.runtimes) {
       const support = supportOf(lines[RUNTIME_PRODUCT[r.name] ?? ""], r.version, at);
@@ -429,11 +532,18 @@ export async function scanImages(
 
   const started = Date.now();
   const rest: ImageTarget[] = [];
+  /** Old builds read before, left for the background to match against the newer database. */
+  const behind: ImageTarget[] = [];
+  // Which images have a bill of materials, asked once: reading each to find out is what a match does.
+  const sboms = new Set(o.cache.keys("imgsbom:"));
+  const breathe = pacer();
   let pulled = 0;
   let checked = 0;
   let done = 0;
   let ran = false;
   for (const t of targets) {
+    // Thousands of stored results are read one after another without waiting on anything: the server answers in between.
+    await breathe();
     const { priority: _p, latest: _l, background: _b, login: _login, reach: _reach, unreadable, ...entry } = t;
     const key = imageCacheKey(t);
     const cached = o.cache.get<ImageScan & { skip?: string }>(key);
@@ -448,25 +558,29 @@ export async function scanImages(
     const known = usable && cached?.format === IMAGE_FORMAT && (t.digest != null || now - Date.parse(usable.scannedAt) < RESCAN_MS) ? usable : null;
     /** Its vulnerabilities are the current database's, without pulling it. */
     let current = false;
+    /** It keeps what the last database said of it until the background has matched it against this one. */
+    let late = false;
     if (bin && ready && !unreadable && known) {
       // The same database as last time has nothing new to say.
       if (known.dbUpdated && known.dbUpdated === tool.dbUpdated) current = true;
-      else {
-        const sbom = o.cache.get<Json>(sbomCacheKey(key));
-        if (sbom && Array.isArray(sbom.components))
-          try {
-            o.onProgress({ phase: "Scanning images with Trivy", done, total: targets.length });
-            // An image without a package has nothing to match.
-            const doc = sbom.components.length ? parseMatch(await trivy.match(bin, JSON.stringify(sbom), o.toolDir)) : {};
-            scan = rematched(known, doc, tool.dbUpdated);
-            current = stale = ran = true;
-          } catch {
-            // The image is read again below, which also writes its bill of materials again.
-          }
+      // An old build nothing uses makes no vulnerability finding of its own: a Trivy run for each of them, in every scan
+      // after a new database, is what made a registry of thousands of builds slow to scan. Only with a database that
+      // says when it was built, or the scan that follows the background would find them behind again, without end.
+      else if (t.background && tool.dbUpdated && sboms.has(sbomCacheKey(key))) {
+        behind.push(t);
+        late = true;
+      } else if (sboms.has(sbomCacheKey(key))) {
+        o.onProgress({ phase: "Scanning images with Trivy", done, total: targets.length });
+        // One that can't be matched is read again below, which also writes its bill of materials again.
+        const matched = await matchAgain(known, key);
+        if (matched) {
+          scan = matched;
+          current = stale = ran = true;
+        }
       }
     }
     if (current) checked++;
-    if (bin && ready && !unreadable && !current) {
+    if (bin && ready && !unreadable && !current && !late) {
       // An old build nothing uses waits for the background; the other images that can wait give way to the clock.
       if (t.background || (!readInScan(t) && (Date.now() - started) / 1000 > trivyLimits.totalSeconds)) rest.push(t);
       else {
@@ -499,39 +613,76 @@ export async function scanImages(
   for (const key of o.cache.keys("img:")) if (!kept.has(key)) o.cache.delete(key);
   for (const key of o.cache.keys("imgsbom:")) if (!kept.has(`img:${key.slice(8)}`)) o.cache.delete(key);
   // What is in which image, for the lists that work across every image.
-  o.cache.put(INDEX_KEY, index.done());
+  const packed = packIndex(index.done());
+  if (o.cache.putLarge) await o.cache.putLarge(INDEX_KEY, packed);
+  else o.cache.put(INDEX_KEY, packed);
 
+  // The background's work: first the matches, a fraction of a second each, then the images still to pull.
+  const left = [...behind, ...rest];
   let next = 0;
   let got = 0;
-  const later: ImageBacklog | null = rest.length
+  const later: ImageBacklog | null = left.length
     ? {
-        total: rest.length,
+        total: left.length,
+        checks: behind.length,
         async run({ stop, onProgress, now: clock = Date.now }) {
           // Trivy refreshes its database as it goes: a result says which one its vulnerabilities are from.
           const fresh = await trivy.version(bin!, o.toolDir);
           if (fresh.dbUpdated) Object.assign(tool, fresh);
-          while (next < rest.length && !stop()) {
-            onProgress?.(next, rest.length);
-            const t = rest[next];
+          const breathe = pacer();
+          while (next < left.length && !stop()) {
+            await breathe();
+            onProgress?.(next, left.length);
+            const t = left[next];
             const key = imageCacheKey(t);
             const at = clock();
-            const r = await read(t, key, at);
-            if (r.scan) {
-              refresh(r.scan, at);
-              o.cache.put(key, r.scan);
+            let scan: ImageScan | null = null;
+            if (next < behind.length) {
+              const cached = o.cache.get<ImageScan & { skip?: string }>(key);
+              const known = cached && !cached.skip ? upgradeScan(cached) : null;
+              if (known) scan = await matchAgain(known, key);
+            }
+            // Never read, or read before and not to be matched any more: it is pulled.
+            scan ??= (await read(t, key, at)).scan ?? null;
+            if (scan) {
+              refresh(scan, at);
+              o.cache.put(key, scan);
               got++;
             }
             next++;
           }
-          onProgress?.(next, rest.length);
-          return { finished: next >= rest.length, read: got };
+          onProgress?.(next, left.length);
+          return { finished: next >= left.length, read: got };
         },
       }
     : null;
   return {
-    snapshot: { images: entries, repositories: o.repositories, waiting: rest.length, pulled, checked, trivy: tool.version, dbUpdated: tool.dbUpdated },
+    snapshot: {
+      images: entries,
+      repositories: o.repositories,
+      waiting: rest.length,
+      behind: behind.length,
+      pulled,
+      checked,
+      trivy: tool.version,
+      dbUpdated: tool.dbUpdated,
+    },
     scans,
     later,
+  };
+}
+
+/**
+ * For a long loop that waits on nothing: the returned function gives the server a turn once `ms` have gone by since it
+ * last did, and costs nothing in between. A scan that went through 12,000 stored results in one go kept every request
+ * waiting for four seconds.
+ */
+export function pacer(ms = 10): () => Promise<void> {
+  let last = performance.now();
+  return async () => {
+    if (performance.now() - last < ms) return;
+    await new Promise<void>((r) => setImmediate(r));
+    last = performance.now();
   };
 }
 
@@ -544,14 +695,20 @@ export async function scanImages(
  */
 export function inScanOrder(targets: ImageTarget[], previous: ImagesSnapshot | null): ImageTarget[] {
   const scannedAt = new Map((previous?.images ?? []).filter((i) => i.summary).map((i) => [i.key, i.summary!.scannedAt]));
-  const rank = (t: ImageTarget) => (readInScan(t) ? 0 : 2) + (scannedAt.has(imageCacheKey(t)) ? 1 : 0);
-  return [...targets].sort(
-    (a, b) =>
-      rank(a) - rank(b) ||
-      (rank(a) === 3 ? (scannedAt.get(imageCacheKey(a)) ?? "").localeCompare(scannedAt.get(imageCacheKey(b)) ?? "") : 0) ||
-      b.priority - a.priority ||
-      (b.pushedAt ?? "").localeCompare(a.pushedAt ?? ""),
-  );
+  // Each target's place worked out once, not on every comparison of the sort.
+  const placed = targets.map((t) => {
+    const at = scannedAt.get(imageCacheKey(t));
+    return { t, rank: (readInScan(t) ? 0 : 2) + (at === undefined ? 0 : 1), at: at ?? "" };
+  });
+  return placed
+    .sort(
+      (a, b) =>
+        a.rank - b.rank ||
+        (a.rank === 3 ? a.at.localeCompare(b.at) : 0) ||
+        b.t.priority - a.t.priority ||
+        (b.t.pushedAt ?? "").localeCompare(a.t.pushedAt ?? ""),
+    )
+    .map((p) => p.t);
 }
 
 /** Trivy's JSON, checked for being an image report: anything else is the tool's failure, never an empty result. */
@@ -770,9 +927,17 @@ export function parseMatch(text: string): Json {
  */
 export function rematched(scan: ImageScan, doc: Json, dbUpdated: string | null): ImageScan {
   const os = doc.Metadata?.OS;
-  // CISA's list is applied by the scan after this; what was on it stays marked when the list can't be read.
-  const exploited = new Set(scan.vulns.filter((v) => v.kev).map((v) => v.id));
-  const vulns = vulnsOf(doc, new Set(scan.baseLayers ? scan.layers.slice(0, scan.baseLayers) : [])).map((v) => (exploited.has(v.id) ? { ...v, kev: true } : v));
+  // CISA's list, EPSS and the public exploits are applied by the scan after this; what a vulnerability carried stays when one can't be read.
+  const before = new Map(scan.vulns.map((v) => [v.id, v]));
+  const vulns = vulnsOf(doc, new Set(scan.baseLayers ? scan.layers.slice(0, scan.baseLayers) : [])).map((v) => {
+    const was = before.get(v.id);
+    if (!was) return v;
+    const kept: ImageVuln = { ...v, kev: was.kev };
+    if (was.epss != null) kept.epss = was.epss;
+    if (was.percentile != null) kept.percentile = was.percentile;
+    if (was.exploits?.length) kept.exploits = was.exploits;
+    return kept;
+  });
   return {
     ...scan,
     // An operating system release reaches its end of life while the image stays the same.
@@ -863,10 +1028,20 @@ export function upgradeScan(scan: ImageScan | null | undefined): ImageScan | nul
 }
 
 const RANK: Record<VulnSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 };
+/** Known to be exploited, then likely to be (a public exploit, or EPSS of 10% or more), then by severity, a fix, and EPSS. */
 const byUrgency = (a: ImageVuln, b: ImageVuln) =>
-  Number(b.kev) - Number(a.kev) || RANK[b.severity] - RANK[a.severity] || Number(!!b.fixedIn) - Number(!!a.fixedIn) || a.id.localeCompare(b.id);
+  Number(b.kev) - Number(a.kev) ||
+  byLikely(a, b) ||
+  RANK[b.severity] - RANK[a.severity] ||
+  Number(!!b.fixedIn) - Number(!!a.fixedIn) ||
+  byEpss(a, b) ||
+  a.id.localeCompare(b.id);
 
-function cleanSource(url: string): string | null {
+/**
+ * A repository's address reduced to its host and path ("https://github.com/org/name"): a source URL can carry a token
+ * (https://x-access-token:…@github.com/…), which is never kept. Null for anything that doesn't read like one.
+ */
+export function cleanSource(url: string): string | null {
   const m = /^(?:https?:\/\/|git@|ssh:\/\/git@)(?:[^@/\s]+@)?([\w.-]+)[/:]([\w./-]+?)(?:\.git)?\/?$/.exec(url.trim());
   return m ? `https://${m[1].toLowerCase()}/${m[2]}` : null;
 }

@@ -22,14 +22,17 @@ import {
   COMPONENT_KIND_LABEL,
   csvOf,
   dateOnly,
+  EXPLOIT_SOURCES,
   IMAGE_STATUSES,
   IMAGE_USE_LABEL,
+  LIKELIHOOD_FILTERS,
   num,
   plural,
   REGISTRY_LABEL,
   setParams,
   STATUS_LABEL,
   useLocation,
+  VULN_SORTS,
   withScope,
   type ComponentRow,
   type ImageBrief,
@@ -47,6 +50,7 @@ import { useScanStatusPart, useScopedApi, useShell } from "../shell.tsx";
 import { GapLine, ListCard, NoRows, Page, PageState, ProviderIcon, Row, SeverityBadge, Stat } from "../components/ui.tsx";
 import { SearchBox } from "../components/search.tsx";
 import { ExploitedBadges, VulnSeverity } from "../components/dependencies.tsx";
+import { EPSS_HINT, EpssCredit, Likelihood } from "../components/exploitation.tsx";
 import {
   BuiltBy,
   fullRef,
@@ -76,7 +80,7 @@ const ENDPOINT: Record<Tab, string> = { images: "list", running: "workloads", vu
 const TAB_FILTERS: Record<Tab, string[]> = {
   images: ["q", "use", "has", "registry", "builder"],
   running: ["q", "reach", "has"],
-  vulnerabilities: ["q", "status", "severity", "use", "layer", "from", "image"],
+  vulnerabilities: ["q", "status", "likely", "severity", "use", "layer", "from", "image"],
   components: ["q", "kind", "vulnerable", "eol", "type", "use", "image"],
 };
 const FILTERS = [...new Set(Object.values(TAB_FILTERS).flat())];
@@ -97,6 +101,9 @@ const HAS = {
   unscanned: "Not scanned",
 };
 const SEVERITY_FILTERS = { critical: "Critical", high: "High or worse", medium: "Medium or worse", low: "Low or worse" };
+/** The orders the vulnerabilities can be listed in, besides the usual one: an order, not a filter, so it isn't among `TAB_FILTERS`. */
+const { urgency: USUAL_ORDER, ...OTHER_ORDERS } = VULN_SORTS;
+const exploitNames = (v: Pick<ImageVulnRow, "exploits">) => v.exploits.map((x) => EXPLOIT_SOURCES[x].label).join("; ");
 const EMPTY: Record<Tab, string> = {
   images: "No images in this view's registries.",
   running:
@@ -136,6 +143,8 @@ const VULN_PACKAGE_COLUMNS = (v: ImageVulnRow): FullListColumn<VulnPackage>[] =>
   { label: "Vulnerability", value: () => v.id, csvOnly: true },
   { label: "Severity", value: () => v.severity, csvOnly: true },
   { label: "Known exploited", value: () => (v.kev ? "yes" : "no"), csvOnly: true },
+  { label: "EPSS", value: () => (v.epss == null ? "" : String(v.epss)), csvOnly: true },
+  { label: "Public exploit", value: () => exploitNames(v), csvOnly: true },
 ];
 
 const FINDING_COLUMNS: FullListColumn<ImageRow["findings"][number]>[] = [
@@ -238,6 +247,7 @@ export function ImagesPage() {
 
   const query = new URLSearchParams();
   for (const k of TAB_FILTERS[tab]) if (params.has(k)) query.set(k, params.get(k)!);
+  if (tab === "vulnerabilities" && params.has("sort")) query.set("sort", params.get("sort")!);
   const filterQuery = query.toString();
   const list = useScopedApi<ImageList<AnyRow>>(
     data?.summary ? `/api/images/${ENDPOINT[tab]}?${filterQuery}&offset=${(page - 1) * PER_PAGE}&limit=${PER_PAGE}` : null,
@@ -358,10 +368,12 @@ export function ImagesPage() {
       <>
         {search("CVE, advisory or package")}
         {select("status", "Any status", IMAGE_STATUSES)}
+        {select("likely", "Any chance of exploitation", LIKELIHOOD_FILTERS, "sm:w-60")}
         {select("severity", "Any severity", SEVERITY_FILTERS)}
         {select("use", "In any image", IN_IMAGES, "sm:w-60")}
         {select("layer", "Any kind of package", { os: "Operating system packages", app: "Application packages" }, "sm:w-60")}
         {select("from", "Base image or not", { base: "Came with the base image", added: "Added by the image's own build" }, "sm:w-64")}
+        {select("sort", USUAL_ORDER, OTHER_ORDERS, "sm:w-52")}
       </>
     ),
     components: (
@@ -466,6 +478,9 @@ export function ImagesPage() {
                 "severity",
                 "cvss",
                 "known exploited",
+                "epss",
+                "epss percentile",
+                "public exploit",
                 "package",
                 "version",
                 "fixed in",
@@ -480,6 +495,9 @@ export function ImagesPage() {
                   v.severity,
                   v.cvss ?? "",
                   v.kev ? "yes" : "",
+                  v.epss ?? "",
+                  v.percentile ?? "",
+                  exploitNames(v),
                   p.name,
                   p.version,
                   p.fixedIn ?? "",
@@ -635,6 +653,8 @@ export function ImagesPage() {
             s.dbUpdated && `vulnerability data from ${new Date(s.dbUpdated).toLocaleDateString()}`,
             // An image is pulled once; after that a scan only checks its stored packages against the newer database.
             s.pulled != null && `last scan pulled ${num(s.pulled)} and checked ${num(s.checked ?? 0)} without pulling`,
+            // Old builds nothing uses keep what the last database said until the background has matched them against this one.
+            s.behind > 0 && `${plural(s.behind, "older build")} ${inBackground ? "being checked in the background" : "checked with the next scan"}`,
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -666,6 +686,8 @@ export function ImagesPage() {
               {tab === "images" && " · most exposed first"}
               {tab === "running" && s.workloadsUnscanned > 0 && ` · ${num(s.workloadsUnscanned)} run an image Keelson didn't scan`}
               {tab === "components" && " · vulnerable and unsupported first"}
+              {tab === "vulnerabilities" &&
+                ` · ${(VULN_SORTS[params.get("sort") as keyof typeof VULN_SORTS] ?? USUAL_ORDER).replace(/^./, (c) => c.toLowerCase())}`}
             </span>
             {total > PER_PAGE && (
               <Pagination page={page} setPage={(p: number) => setParams({ page: p === 1 ? null : String(p) })} perPage={PER_PAGE} totalCount={total} />
@@ -685,7 +707,10 @@ export function ImagesPage() {
             ) : tab === "running" ? (
               <WorkloadsTable rows={rows as (WorkloadRow & { key: string })[]} selection={selection} />
             ) : tab === "vulnerabilities" ? (
-              <VulnerabilitiesTable rows={rows as ImageVulnRow[]} selection={selection} lists={lists} />
+              <>
+                <VulnerabilitiesTable rows={rows as ImageVulnRow[]} selection={selection} lists={lists} />
+                <EpssCredit className="border-t border-kumo-line px-4 py-2" />
+              </>
             ) : (
               <ComponentsTable rows={rows as ComponentRow[]} selection={selection} lists={lists} />
             )}
@@ -942,6 +967,9 @@ const VulnerabilitiesTable = memo(function VulnerabilitiesTable({ rows, selectio
           </Table.Head>
           <Table.Head sticky="left">Vulnerability</Table.Head>
           <Table.Head className="whitespace-nowrap">Severity</Table.Head>
+          <Table.Head className="whitespace-nowrap">
+            <span title={EPSS_HINT}>EPSS</span>
+          </Table.Head>
           <Table.Head className="whitespace-nowrap">Components</Table.Head>
           <Table.Head className="whitespace-nowrap">Images</Table.Head>
         </Table.Row>
@@ -975,6 +1003,9 @@ const VulnerabilitiesTable = memo(function VulnerabilitiesTable({ rows, selectio
                 <VulnSeverity severity={v.severity} />
                 {v.cvss != null && <span className="text-xs tabular-nums text-kumo-subtle">CVSS {v.cvss.toFixed(1)}</span>}
               </span>
+            </Table.Cell>
+            <Table.Cell className="align-top">
+              <Likelihood v={v} />
             </Table.Cell>
             <Table.Cell className="align-top text-sm">
               <ul className="flex flex-col gap-0.5">

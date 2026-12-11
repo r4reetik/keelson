@@ -6,7 +6,7 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { mapStructure, mapView, thingsOf } from "../src/server/map.ts";
+import { findingNames, guardedThings, mapStructure, mapView, thingsOf } from "../src/server/map.ts";
 import { pathText, reachGraph, reachOf, routeText, type RouteMap } from "../src/shared/reach.ts";
 import { layoutRoutes, ROUTE_SIZE, routeColumnX } from "../src/shared/route-layout.ts";
 import type { EntityScan } from "../src/server/locate.ts";
@@ -25,7 +25,7 @@ import {
 } from "../src/shared/map-layout.ts";
 import type { MapEdge, MapNode, MapResponse, MapSource, MapView } from "../src/shared/map.ts";
 import { emptyCounts, totalScored } from "../src/shared/severity.ts";
-import type { Finding, ProjectRow, RepoRow, ResourceRow } from "../src/shared/api.ts";
+import { namedById, type Finding, type ProjectRow, type RepoRow, type ResourceRow } from "../src/shared/api.ts";
 import type { WorkloadRow } from "../src/shared/images.ts";
 import { makeApp } from "./helpers/app.ts";
 import { installMockCloudflare, MOCK_ACCOUNT, MOCK_ACCOUNT_2, MOCK_TOKEN, MOCK_TOKEN_2 } from "../dev/mock/cloudflare.ts";
@@ -903,6 +903,89 @@ describe("how a thing is reached, and where it leads", () => {
     assert.deepEqual(s.images.get("img1"), [checkout.id]);
     assert.equal(s.addresses.get("10.0.1.5"), checkout.id);
     assert.equal(s.addresses.get(WEB_IP), by(v, "web-1").id);
+  });
+
+  test("findings are placed by looking their resource up, with the answers of asking every thing about every finding", () => {
+    // The fixture's things, some matched by their ID alone, and some guarded by a security group.
+    const marked: EntityScan = {
+      ...aws,
+      snap: {
+        ...aws.snap,
+        resources: {
+          regions: [],
+          emptyRegions: 0,
+          skippedRegions: [],
+          rows: [
+            row({ region: "eu-west-1", kind: "ECS service", group: "Compute", id: "main/web", name: "web", byId: true, guardedBy: ["sg-1", "sg-2"] }),
+            row({ region: "eu-west-1", kind: "EC2 instance", group: "Compute", id: "i-0ccc", name: "web", byId: true, guardedBy: ["sg-1"] }),
+            row({ region: "eu-west-1", kind: "DynamoDB table", group: "Databases", id: "orders", name: "orders data", guardedBy: ["sg-2"] }),
+            row({ region: "eu-west-1", kind: "Lambda function", group: "Compute", id: "web (old)", name: "web (old)" }),
+          ],
+        },
+      },
+    };
+    const s = mapStructure({ scans: scans.map((x) => (x === aws ? marked : x)), workloads, buildersOf: () => [] });
+
+    // Every way a resource can be written around a thing's ID, its name and its guards, and some that only look like one.
+    const words = new Set(["", " ", "(", ")", "()", "a (b) (c)", "web (sg-1)", "sg-1", "sg-1 (web)", "x (sg-2) y", "sg-1x", "(sg-1", "web (sg-1) (sg-2)"]);
+    const around = (a: string, b: string) => [
+      a,
+      `${a} (${b})`,
+      `${b} (${a})`,
+      `x (${a}) y`,
+      `(${a})`,
+      `${a} (`,
+      `${a} x`,
+      `x ${a}`,
+      `${a}-x`,
+      `x-${a}`,
+      ` ${a}`,
+      `${a} `,
+      a.toUpperCase(),
+    ];
+    for (const { match } of s.drafts) {
+      if (!match) continue;
+      if (match.by === "host") for (const w of [match.host, match.host.toUpperCase(), `${match.host} CNAME`, `x.${match.host}`, `${match.host}.`]) words.add(w);
+      if (match.by === "resource") for (const w of [...around(match.id, match.name), ...around(match.name, match.id)]) words.add(w);
+    }
+    const placed = s.drafts.flatMap((d) => (d.match && d.match.by !== "host" ? [d.match] : []));
+    const accounts = [...new Set(placed.map((m) => m.accountId)), "nobody"];
+    const zones = [...new Set(placed.flatMap((m) => (m.zone ? [m.zone] : []))), null, "nowhere"];
+    const asked: Finding[] = [];
+    for (const accountId of accounts)
+      for (const zone of zones)
+        for (const resource of words) asked.push(finding({ checkId: `T-${asked.length}`, accountId, zone, resource, severity: "high" }));
+
+    // Each thing's own count, as the map shows it.
+    const v = mapView(s, NOBODY, asked);
+    let named = 0;
+    for (const d of s.drafts) {
+      const mine = asked.filter((f) => findingNames(d.match, f));
+      assert.equal(v.nodes.find((n) => n.id === d.node.id)!.findings.high, mine.length, `${d.node.kind} ${d.node.name}`);
+      named += mine.length;
+    }
+    assert.ok(named > 500 && s.drafts.filter((d) => d.match).length > 15, `${named} placed`);
+
+    // Each finding's things, as attack paths and a finding's own page ask: the ones it names first, in the map's order.
+    let guarded = 0;
+    for (const f of asked) {
+      const mine = s.drafts.filter((d) => findingNames(d.match, f)).map((d) => d.node.id);
+      assert.deepEqual(thingsOf(s, f).slice(0, mine.length), mine, `${f.accountId} ${f.zone} "${f.resource}"`);
+      // And what a rule it names guards, in its own account and place.
+      const behind = s.drafts
+        .filter(
+          (d) =>
+            d.match?.by === "resource" &&
+            d.match.zone != null &&
+            d.match.accountId === f.accountId &&
+            d.match.zone === (f.zone ?? "Global") &&
+            (d.guardedBy ?? []).some((g) => namedById(f.resource, g)),
+        )
+        .map((d) => d.node.id);
+      assert.deepEqual(guardedThings(s, f), behind, `guards: "${f.resource}"`);
+      guarded += behind.length;
+    }
+    assert.ok(guarded >= 10, `${guarded} guarded`);
   });
 
   test("a finding that names an address is about what holds it, in any account; a private one only in its own", () => {

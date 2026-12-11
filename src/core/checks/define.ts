@@ -16,7 +16,7 @@
 
 import type { Category } from "../categories.ts";
 import type { ProviderId } from "../../shared/providers.ts";
-import type { DetectorId } from "../../shared/detectors.ts";
+import type { AlsoReported, DetectorId } from "../../shared/detectors.ts";
 import type { SourceKey } from "../sources.ts";
 import type { Confidence, Covers, EngineOptions, Evidence, Inventory, Result, Severity } from "../types.ts";
 import { dash, orgDomains, type Dash } from "./helpers.ts";
@@ -57,6 +57,11 @@ export interface EvalInput {
   /** A detector's finding (`reportedBy` on the check): its own title, and which of Keelson's checks it confirms. */
   title?: string;
   covers?: Covers;
+  /**
+   * On a failure of one of Keelson's own checks: who else reports the same problem, when the check itself read their
+   * report (zizmor's audit of the same workflow file). A platform's detector is matched in summarize() instead, by `covers`.
+   */
+  alsoReported?: AlsoReported[];
 }
 
 export interface CheckContext {
@@ -128,7 +133,7 @@ export class Evaluator {
   #add(
     checkId: string,
     meta: CheckMeta<string> | undefined,
-    { zone = null, resource, pass, severity, detail = "", evidence = null, link = null, confidence, title, covers }: EvalInput,
+    { zone = null, resource, pass, severity, detail = "", evidence = null, link = null, confidence, title, covers, alsoReported }: EvalInput,
   ): void {
     if (!meta) throw new Error(`Check ${checkId} isn't declared in its module`);
     this.#counts.set(checkId, (this.#counts.get(checkId) || 0) + 1);
@@ -149,6 +154,7 @@ export class Evaluator {
       evidence,
       link,
       ...(confidence ? { confidence } : {}),
+      ...(!pass && !meta.reportedBy && alsoReported?.length ? { alsoReported: [...alsoReported] } : {}),
     });
   }
 }

@@ -74,11 +74,11 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Google Workspace | [Supply chain](#google-workspace-supply-chain) | 2 |
 | Google Workspace | [Monitoring](#google-workspace-monitoring) | 1 |
 | GitHub | [Identity & access](#github-identity--access) | 9 |
-| GitHub | [Deployments](#github-deployments) | 7 |
-| GitHub | [Secrets](#github-secrets) | 4 |
+| GitHub | [Deployments](#github-deployments) | 11 |
+| GitHub | [Secrets](#github-secrets) | 7 |
 | GitHub | [TLS & HTTPS](#github-tls--https) | 3 |
 | GitHub | [Platform](#github-platform) | 4 |
-| GitHub | [Supply chain](#github-supply-chain) | 10 |
+| GitHub | [Supply chain](#github-supply-chain) | 13 |
 | GitHub | [Change risk](#github-change-risk) | 5 |
 | GitLab | [Identity & access](#gitlab-identity--access) | 4 |
 | GitLab | [Secrets](#gitlab-secrets) | 3 |
@@ -87,9 +87,9 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | GitLab | [Change risk](#gitlab-change-risk) | 4 |
 | Gitea | [Attack surface](#gitea-attack-surface) | 2 |
 | Gitea | [Identity & access](#gitea-identity--access) | 5 |
-| Gitea | [Deployments](#gitea-deployments) | 2 |
-| Gitea | [Secrets](#gitea-secrets) | 1 |
-| Gitea | [Supply chain](#gitea-supply-chain) | 6 |
+| Gitea | [Deployments](#gitea-deployments) | 5 |
+| Gitea | [Secrets](#gitea-secrets) | 4 |
+| Gitea | [Supply chain](#gitea-supply-chain) | 9 |
 | Gitea | [Change risk](#gitea-change-risk) | 4 |
 | Internet | [Attack surface](#internet-attack-surface) | 8 |
 | Internet | [TLS & HTTPS](#internet-tls--https) | 1 |
@@ -6020,6 +6020,48 @@ A ${{ }} expression in a run script, or in a github-script step's script, is rep
 
 Pass the value through an environment variable and use it as one in the script: set env: TITLE: ${{ github.event.issue.title }} on the step, then write "$TITLE" (or process.env.TITLE in github-script), never ${{ … }} inside the script itself.
 
+#### GAC-008: Workflow that outsiders can start writes to GITHUB_ENV or GITHUB_PATH
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-environment-variable)
+
+A line written to the GITHUB_ENV file sets an environment variable for every later step of the job, and one written to GITHUB_PATH puts a folder first on its PATH. This job starts on an event someone without write access can cause, so a value they influence (a branch name, a file of their pull request, an artifact, a field of the event) can set a variable such as LD_PRELOAD, NODE_OPTIONS or BASH_ENV, and the next step then runs their code with what the job holds. zizmor, which found the write, can't tell where the value comes from, and GitHub Actions doesn't either: check what is written.
+
+**How to fix**
+
+1. Pass values between steps as step outputs (write to GITHUB_OUTPUT, read ${{ steps.<id>.outputs.<name> }}), which can't change how later steps run.
+2. If a variable must be set, write only a value the workflow makes itself, never one taken from the event, the pull request's files or a downloaded artifact.
+3. Or let the job run only for people with write access.
+
+#### GAC-009: Workflow turns the retired set-env and add-path commands back on
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#environment-files)
+
+ACTIONS_ALLOW_UNSECURE_COMMANDS lets anything a step prints set environment variables or the PATH for the steps after it (::set-env and ::add-path). Those commands were retired in 2020 because a step that prints text someone else controls, such as an issue's title, a commit message or a test's output, could then run code in the job, with its secrets and token.
+
+**How to fix**
+
+Remove ACTIONS_ALLOW_UNSECURE_COMMANDS, and where a step still prints ::set-env or ::add-path, write to the GITHUB_ENV and GITHUB_PATH files instead.
+
+#### GAC-010: Workflow trusts a bot by github.actor, which someone else can be
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/code-security/tutorials/secure-your-dependencies/automate-dependabot-with-actions)
+
+A condition such as github.actor == 'dependabot[bot]' is meant to let a job run only for the bot's own pull requests, usually to approve or merge them. github.actor is whoever caused the latest event, not who wrote the pull request: someone can open a pull request from a fork and then have the bot act on it (asking Dependabot to recreate or rebase it), and the job runs on their code as if it were the bot's. It is reported where the workflow starts on an event that runs with the repository's secrets and token for someone without write access (pull_request_target, workflow_run, a comment); on pull_request alone a fork's run holds nothing worth the trick.
+
+**How to fix**
+
+Check who opened the pull request instead of who caused the event: github.event.pull_request.user.login == 'dependabot[bot]'.
+
+#### GAC-011: Workflow condition is always true, or matches more than it lists
+
+**Severity:** Medium · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#contains)
+
+Two mistakes make an `if:` let through what it was written to stop. A condition written as a block of text with ${{ }} inside it is a string that isn't empty, so it is always true. And contains('refs/heads/main refs/heads/release', github.ref) searches inside one string, so a branch whose name is any part of it passes too, and whoever names a branch chooses that. The step or job behind the condition (a deploy, a publish, a merge) then runs when it shouldn't.
+
+**How to fix**
+
+Write the condition on one line, without a block scalar around ${{ }}, and compare against a list rather than a string: contains(fromJSON('["refs/heads/main", "refs/heads/release"]'), github.ref).
+
 ### GitHub: Secrets
 
 #### GSC-001: Public repository doesn't scan for leaked secrets
@@ -6052,6 +6094,37 @@ GitHub found a credential in the code or its history. Anyone who can read the re
 
 1. Revoke or rotate the credential where it was issued. Deleting the commit doesn't help: the value stays in clones and forks.
 2. Close the alert in the repository's Security → Secret scanning as Revoked.
+
+#### GAC-013: Workflow uploads an artifact that can hold the checkout's token
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/tutorials/store-and-share-data)
+
+actions/checkout saves the job's token in the repository's .git/config unless persist-credentials is false. A later step uploads a folder that includes .git as an artifact, and whoever can download the run's artifacts (anyone, for a public repository) can read the token and use it while the run is still going.
+
+**How to fix**
+
+Set persist-credentials: false on actions/checkout, and upload only the files the artifact is for, not the whole workspace.
+
+#### GAC-014: Workflow holds a container registry password in clear text
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idcontainercredentials)
+
+A job's container, or one of its services, signs in to a registry with a password written in the workflow file. Everyone who can read the repository can read it, and it stays in the history after it is removed.
+
+**How to fix**
+
+1. Change the password or revoke the token at the registry: it has been readable since it was committed.
+2. Store the new one as a secret and write password: ${{ secrets.REGISTRY_PASSWORD }}.
+
+#### GAC-015: Workflow uses part of a secret that logs won't mask
+
+**Severity:** Medium · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/concepts/security/secrets)
+
+GitHub Actions masks a secret's whole value in logs. fromJSON(secrets.X).field takes one field out of a secret that holds JSON, and that field's value was never registered as a secret, so a step that prints it shows it in the log, to everyone who can read the run.
+
+**How to fix**
+
+Store each value as a secret of its own. Where the JSON secret must stay, mask the field before using it (::add-mask::).
 
 #### GIM-004: Credential stored inside an image
 
@@ -6150,6 +6223,37 @@ A package the repository depends on has a published vulnerability rated critical
 **How to fix**
 
 Open the repository's Security → Dependabot alerts, update the packages, or dismiss an alert with the reason when the vulnerable code isn't reachable.
+
+#### GAC-012: Workflow's build cache can be filled by someone outside
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching)
+
+GitHub Actions caches saved on the default branch are restored by every workflow of the repository. A job that someone without write access can start and that saves a cache lets them put files of their choosing into it, and a workflow that builds and publishes a release then restores those files and ships them.
+
+**How to fix**
+
+1. Don't save a cache in jobs that pull requests, comments or issues from outside can start.
+2. Don't restore one in workflows that publish: turn the setup action's cache off there (package-manager-cache: false, or cache: false), or use actions/cache/restore with lookup-only.
+
+#### GAC-016: Workflow uses an action named almost like a well-known one
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions)
+
+The action's owner or name is a character or two from a widely used action's (action/checkout for actions/checkout). A name like that is either a typo that fails, or a look-alike someone registered so that the typo runs their code with the job's secrets and token.
+
+**How to fix**
+
+Check the name against the action that was meant and correct it. If it really is another action, check who publishes it and pin it to a commit.
+
+#### GAC-017: Workflow uses an action from an archived repository
+
+**Severity:** Low · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [GitHub docs](https://docs.github.com/en/actions/reference/security/secure-use#using-third-party-actions)
+
+The action's repository is archived: nobody maintains it, so a vulnerability found in it or in what it downloads won't be fixed, and it still runs with the job's secrets and token. zizmor carries the list of archived actions it knows; nothing is asked of GitHub.
+
+**How to fix**
+
+Replace it with a maintained action, or with the commands it ran. Until then, pin it to a commit.
 
 #### GDP-001: Dependency has a vulnerability attackers are exploiting
 
@@ -6663,6 +6767,38 @@ A ${{ }} expression in a run script, or in a github-script step's script, is rep
 
 Pass the value through an environment variable and use it as one in the script: set env: TITLE: ${{ github.event.issue.title }} on the step, then write "$TITLE" (or process.env.TITLE in github-script), never ${{ … }} inside the script itself.
 
+#### TEA-003: Workflow that outsiders can start writes to GITHUB_ENV or GITHUB_PATH
+
+**Severity:** Medium · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+A line written to the GITHUB_ENV file sets an environment variable for every later step of the job, and one written to GITHUB_PATH puts a folder first on its PATH. This job starts on an event someone without write access can cause, so a value they influence (a branch name, a file of their pull request, an artifact, a field of the event) can set a variable such as LD_PRELOAD, NODE_OPTIONS or BASH_ENV, and the next step then runs their code with what the job holds. zizmor, which found the write, can't tell where the value comes from, and Gitea Actions doesn't either: check what is written.
+
+**How to fix**
+
+1. Pass values between steps as step outputs (write to GITHUB_OUTPUT, read ${{ steps.<id>.outputs.<name> }}), which can't change how later steps run.
+2. If a variable must be set, write only a value the workflow makes itself, never one taken from the event, the pull request's files or a downloaded artifact.
+3. Or let the job run only for people with write access.
+
+#### TEA-004: Workflow turns the retired set-env and add-path commands back on
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+ACTIONS_ALLOW_UNSECURE_COMMANDS lets anything a step prints set environment variables or the PATH for the steps after it (::set-env and ::add-path). Those commands were retired in 2020 because a step that prints text someone else controls, such as an issue's title, a commit message or a test's output, could then run code in the job, with its secrets and token.
+
+**How to fix**
+
+Remove ACTIONS_ALLOW_UNSECURE_COMMANDS, and where a step still prints ::set-env or ::add-path, write to the GITHUB_ENV and GITHUB_PATH files instead.
+
+#### TEA-005: Workflow condition is always true, or matches more than it lists
+
+**Severity:** Medium · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+Two mistakes make an `if:` let through what it was written to stop. A condition written as a block of text with ${{ }} inside it is a string that isn't empty, so it is always true. And contains('refs/heads/main refs/heads/release', github.ref) searches inside one string, so a branch whose name is any part of it passes too, and whoever names a branch chooses that. The step or job behind the condition (a deploy, a publish, a merge) then runs when it shouldn't.
+
+**How to fix**
+
+Write the condition on one line, without a block scalar around ${{ }}, and compare against a list rather than a string: contains(fromJSON('["refs/heads/main", "refs/heads/release"]'), github.ref).
+
 ### Gitea: Secrets
 
 #### TEH-001: Webhook delivers over plain HTTP
@@ -6676,6 +6812,37 @@ Each delivery carries commit messages, branch names, people's names and email ad
 1. Open the webhook under the organization's or the repository's Settings → Webhooks.
 2. Change its Target URL to https://.
 3. Set a Secret, and have the receiver check the signature.
+
+#### TEA-007: Workflow uploads an artifact that can hold the checkout's token
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+actions/checkout saves the job's token in the repository's .git/config unless persist-credentials is false. A later step uploads a folder that includes .git as an artifact, and whoever can download the run's artifacts (anyone, for a public repository) can read the token and use it while the run is still going.
+
+**How to fix**
+
+Set persist-credentials: false on actions/checkout, and upload only the files the artifact is for, not the whole workspace.
+
+#### TEA-008: Workflow holds a container registry password in clear text
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+A job's container, or one of its services, signs in to a registry with a password written in the workflow file. Everyone who can read the repository can read it, and it stays in the history after it is removed.
+
+**How to fix**
+
+1. Change the password or revoke the token at the registry: it has been readable since it was committed.
+2. Store the new one as a secret and write password: ${{ secrets.REGISTRY_PASSWORD }}.
+
+#### TEA-009: Workflow uses part of a secret that logs won't mask
+
+**Severity:** Medium · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/secrets)
+
+Gitea Actions masks a secret's whole value in logs. fromJSON(secrets.X).field takes one field out of a secret that holds JSON, and that field's value was never registered as a secret, so a step that prints it shows it in the log, to everyone who can read the run.
+
+**How to fix**
+
+Store each value as a secret of its own. Where the JSON secret must stay, mask the field before using it (::add-mask::).
 
 ### Gitea: Supply chain
 
@@ -6744,6 +6911,37 @@ The package's license (such as GPL or AGPL) requires software that includes it t
 **How to fix**
 
 Check with whoever looks after licensing whether this use is allowed: it depends on how the software is distributed or offered. Otherwise replace the package with one under a permissive license. Mark the finding as accepted when the use is cleared.
+
+#### TEA-006: Workflow's build cache can be filled by someone outside
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+Gitea Actions caches saved on the default branch are restored by every workflow of the repository. A job that someone without write access can start and that saves a cache lets them put files of their choosing into it, and a workflow that builds and publishes a release then restores those files and ships them.
+
+**How to fix**
+
+1. Don't save a cache in jobs that pull requests, comments or issues from outside can start.
+2. Don't restore one in workflows that publish: turn the setup action's cache off there (package-manager-cache: false, or cache: false), or use actions/cache/restore with lookup-only.
+
+#### TEA-010: Workflow uses an action named almost like a well-known one
+
+**Severity:** High · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+The action's owner or name is a character or two from a widely used action's (action/checkout for actions/checkout). A name like that is either a typo that fails, or a look-alike someone registered so that the typo runs their code with the job's secrets and token.
+
+**How to fix**
+
+Check the name against the action that was meant and correct it. If it really is another action, check who publishes it and pin it to a commit.
+
+#### TEA-011: Workflow uses an action from an archived repository
+
+**Severity:** Low · **Reads:** Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code), Risky patterns in workflows and composite actions (zizmor) · [Gitea docs](https://docs.gitea.com/usage/actions/overview)
+
+The action's repository is archived: nobody maintains it, so a vulnerability found in it or in what it downloads won't be fixed, and it still runs with the job's secrets and token. zizmor carries the list of archived actions it knows; nothing is asked of GitHub.
+
+**How to fix**
+
+Replace it with a maintained action, or with the commands it ran. Until then, pin it to a commit.
 
 ### Gitea: Change risk
 

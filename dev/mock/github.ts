@@ -11,7 +11,9 @@
 
 import { createHash, createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
 import { installMockAnchore } from "./anchore.ts";
+import { installMockZizmor, type MockZizmorOptions } from "./zizmor.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
+import { attestationManifest, digestOf, minStatement } from "./provenance.ts";
 
 const DAY = 86_400_000;
 const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * DAY).toISOString();
@@ -39,6 +41,8 @@ interface MockOptions {
   anchore?: Parameters<typeof installMockAnchore>[0];
   /** Options for the mock Trivy (dev/mock/trivy.ts), installed with the API. */
   trivy?: MockTrivyOptions;
+  /** Options for the mock zizmor (dev/mock/zizmor.ts), installed with the API. */
+  zizmor?: MockZizmorOptions;
   /** Permissions the installation was granted, instead of the usual ones. */
   granted?: Record<string, string>;
 }
@@ -387,6 +391,84 @@ const FILES: Record<string, Record<string, string>> = {
       `          GH_TOKEN: ${E("github.token")}`,
       "",
     ].join("\n"),
+    // The next four hold what zizmor (dev/mock/zizmor.ts) finds beyond Keelson's own reading of workflows.
+    // Labels a pull request by its title, on the event that runs with the repository's token: the title ends up in
+    // GITHUB_ENV, and the job saves a cache every other workflow restores.
+    ".github/workflows/pr-labels.yml": [
+      "name: pr labels",
+      "on:",
+      "  pull_request_target:",
+      "    types: [opened, edited]",
+      "permissions:",
+      "  pull-requests: write",
+      "jobs:",
+      "  label:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - uses: mock-actions/cache@0123456789abcdef0123456789abcdef01234567 # v3",
+      "      - name: Read the title",
+      '        run: echo "TITLE=$(gh pr view "$PR" --json title -q .title)" >> "$GITHUB_ENV"',
+      "        env:",
+      `          PR: ${E("github.event.pull_request.number")}`,
+      `          GH_TOKEN: ${E("github.token")}`,
+      "      - run: node scripts/label.js",
+      "",
+    ].join("\n"),
+    // Merges Dependabot's pull requests, taking github.actor's word for whose they are.
+    ".github/workflows/automerge.yml": [
+      "name: automerge",
+      "on: pull_request_target",
+      "permissions:",
+      "  contents: write",
+      "  pull-requests: write",
+      "jobs:",
+      "  merge:",
+      "    if: github.actor == 'dependabot[bot]'",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      '      - run: gh pr merge --auto --squash "$PR_URL"',
+      "        env:",
+      `          PR_URL: ${E("github.event.pull_request.html_url")}`,
+      `          GH_TOKEN: ${E("github.token")}`,
+      "",
+    ].join("\n"),
+    // Publishes a release from a build container it signs in to with a password in the file. The password is made up.
+    ".github/workflows/publish.yml": [
+      "name: publish",
+      "on:",
+      "  release:",
+      "    types: [published]",
+      "jobs:",
+      "  package:",
+      "    runs-on: ubuntu-latest",
+      "    container:",
+      "      image: registry.mock.example/build/node:20",
+      "      credentials:",
+      "        username: ci",
+      "        password: mock-registry-password",
+      "    steps:",
+      "      - uses: actions/checkout@v4",
+      "      - uses: action/checkout@v4",
+      "      - uses: mock-actions/cache@0123456789abcdef0123456789abcdef01234567 # v3",
+      "      - if: contains('refs/tags/v1 refs/tags/v2', github.ref)",
+      "        run: npm publish",
+      "        env:",
+      `          NODE_AUTH_TOKEN: ${E("fromJSON(secrets.PUBLISH).npm")}`,
+      "",
+    ].join("\n"),
+    // A composite action the workflows share, which turns the retired set-env command back on.
+    ".github/actions/setup/action.yml": [
+      "name: setup",
+      "description: Sets up the build",
+      "runs:",
+      "  using: composite",
+      "  steps:",
+      '      - run: echo "::set-env name=NODE_ENV::production"',
+      "        shell: bash",
+      "        env:",
+      "          ACTIONS_ALLOW_UNSECURE_COMMANDS: true",
+      "",
+    ].join("\n"),
   },
   api: {
     "go.mod": "module example.com/mock/api\n\ngo 1.22\n\nrequire (\n\tmock.example/httpkit v1.2.0\n\tmock.example/log v0.3.0 // indirect\n)\n",
@@ -442,6 +524,21 @@ export const MOCK_GHCR_DIGEST = {
 };
 /** ghcr.io's anonymous pull token for the public package: anyone gets one, and it is not the App's. */
 export const MOCK_GHCR_TOKEN = "mock-ghcr-anonymous-pull-token";
+/**
+ * The web package's build attestation, as `mode=min` writes it: the checkout it was built in (its remote in the SSH
+ * form, with changes not committed) and the image the build pulled.
+ */
+export const MOCK_GHCR_PROVENANCE = {
+  repo: "mock-org/web",
+  revision: "89abcdef0123456789abcdef0123456789abcdef",
+  images: [{ purl: "node@22-alpine", digest: `sha256:${"2e".repeat(32)}` }],
+  subject: MOCK_GHCR_DIGEST.webAmd64,
+};
+const GHCR_STATEMENT = minStatement(MOCK_GHCR_PROVENANCE);
+export const MOCK_GHCR_STATEMENT_LAYER = digestOf(GHCR_STATEMENT);
+/** Where ghcr.io sends the reader of a layer: GitHub's storage, by a link signed in its query. */
+export const MOCK_GHCR_STORAGE = "pkg-containers.githubusercontent.com";
+const STORAGE_SIGNATURE = "mock-signed-blob-link";
 const version = (id: number, name: string, days: number, tags: string[]) => ({
   id,
   name,
@@ -486,14 +583,32 @@ const bulkVersions = (name: string): unknown[] | null => {
   );
 };
 
-/** ghcr.io as Keelson reads it: an anonymous pull token for a public package, and its manifests by digest. GET only. */
+/**
+ * ghcr.io as Keelson reads it: an anonymous pull token for a public package, its manifests by digest, and the one layer
+ * that holds its build attestation's provenance, which it serves by sending the reader on to GitHub's storage. GET only.
+ */
 function ghcr(url: URL, init?: RequestInit): Response {
   const json = (body: unknown, status = 200, type = "application/json") => new Response(JSON.stringify(body), { status, headers: { "content-type": type } });
   const denied = () => json({ errors: [{ code: "DENIED", message: "requested access to the resource is denied" }] }, 401);
   if ((init?.method || "GET") !== "GET") return json({ errors: [{ code: "UNSUPPORTED" }] }, 405);
+  // GitHub's storage takes the signed link as it is: a pull token sent along would be a credential on another host.
+  if (url.hostname === MOCK_GHCR_STORAGE) {
+    if (new Headers(init?.headers).get("authorization")) return json({ message: "Only one auth mechanism allowed" }, 400);
+    return url.pathname === `/blobs/${MOCK_GHCR_STATEMENT_LAYER}` && url.searchParams.get("sig") === STORAGE_SIGNATURE
+      ? new Response(GHCR_STATEMENT, { headers: { "content-type": "application/octet-stream" } })
+      : json({ message: "Not found" }, 404);
+  }
   if (url.pathname === "/token") return url.searchParams.get("scope") === "repository:mock-org/web:pull" ? json({ token: MOCK_GHCR_TOKEN }) : denied();
+  const blob = /^\/v2\/mock-org\/web\/blobs\/(sha256:[a-f0-9]{64})$/.exec(url.pathname);
+  if (blob) {
+    if (new Headers(init?.headers).get("authorization") !== `Bearer ${MOCK_GHCR_TOKEN}`) return denied();
+    if (blob[1] !== MOCK_GHCR_STATEMENT_LAYER) return json({ errors: [{ code: "BLOB_UNKNOWN" }] }, 404);
+    return new Response(null, { status: 307, headers: { location: `https://${MOCK_GHCR_STORAGE}/blobs/${blob[1]}?sig=${STORAGE_SIGNATURE}` } });
+  }
   const m = /^\/v2\/mock-org\/web\/manifests\/(sha256:[a-f0-9]{64})$/.exec(url.pathname);
   if (!m || new Headers(init?.headers).get("authorization") !== `Bearer ${MOCK_GHCR_TOKEN}`) return denied();
+  if (m[1] === MOCK_GHCR_DIGEST.webAttestation)
+    return json(attestationManifest(GHCR_STATEMENT, "https://slsa.dev/provenance/v0.2"), 200, "application/vnd.oci.image.manifest.v1+json");
   const single = { schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config: {}, layers: [] };
   if (m[1] === MOCK_DIGEST.ghcrWeb)
     return json(
@@ -558,10 +673,11 @@ export function installMockGithub(o: MockOptions = {}): () => void {
   const real = globalThis.fetch;
   const restoreAnchore = installMockAnchore(o.anchore);
   const restoreTrivy = installMockTrivy(o.trivy);
+  const restoreZizmor = installMockZizmor(o.zizmor);
   const granted = o.granted ?? GRANTED;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-    if (url.hostname === "ghcr.io") {
+    if (url.hostname === "ghcr.io" || url.hostname === MOCK_GHCR_STORAGE) {
       o.onRequest?.(url, init);
       return ghcr(url, init);
     }
@@ -678,5 +794,6 @@ export function installMockGithub(o: MockOptions = {}): () => void {
     globalThis.fetch = real;
     restoreAnchore();
     restoreTrivy();
+    restoreZizmor();
   };
 }

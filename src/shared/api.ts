@@ -15,6 +15,7 @@ import type { AttackChain, AttackRating, IdentityReach } from "./attack.ts";
 import type { SignInOptions, UserIdentity } from "./sso.ts";
 import type { GithubOidcJob } from "./workflows.ts";
 import type { HostVulnLink } from "./hosts.ts";
+import type { ExploitFileRow } from "./exploitation.ts";
 import type { AlsoReported, FindingSource, NotReported } from "./detectors.ts";
 
 export type Confidence = "confirmed" | "likely";
@@ -732,6 +733,11 @@ export interface ScannerDatabase {
 export interface ScannersResponse {
   install: InstallKind;
   scanners: ScannerRow[];
+  /**
+   * The public files that say which vulnerabilities are exploited or likely to be: CISA's list, FIRST's EPSS scores and
+   * the public exploit collections, each as Keelson holds it.
+   */
+  exploitation: ExploitFileRow[];
 }
 
 export interface ScanStatus {
@@ -755,6 +761,8 @@ export interface ScanStatus {
     accountId: string | null;
     done: number;
     total: number;
+    /** The image it is on was read before: its stored packages are matched against a newer database, and nothing is pulled. */
+    checking: boolean;
     /** Accounts with images to read after this one. */
     queued: number;
     /** One of those accounts is in the current view. */

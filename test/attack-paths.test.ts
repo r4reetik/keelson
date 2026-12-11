@@ -11,12 +11,16 @@ import type { AwsIdentityPower } from "../src/providers/aws/types.ts";
 import {
   attackTitle,
   FOOTHOLD_CHECKS,
+  FOOTHOLD_VULNS,
+  footholdHref,
+  footholdStrength,
   identityLevel,
   impactsOf,
   rateAttack,
   worthAPath,
   type AttackChain,
   type AttackPathsResponse,
+  type FindingPathsResponse,
   type Foothold,
   type FootholdKind,
   type IdentityReach,
@@ -27,6 +31,7 @@ import type { OverviewData } from "../src/shared/api.ts";
 import { makeApp } from "./helpers/app.ts";
 import { installMockCloudflare, MOCK_ACCOUNT, MOCK_ACCOUNT_2, MOCK_TOKEN_2 } from "../dev/mock/cloudflare.ts";
 import { installMockAws, MOCK_AWS_TASK_TOKEN, MOCK_AWS_TOKEN } from "../dev/mock/aws.ts";
+import { MOCK_IMAGE_ENV_SECRET, MOCK_IMAGE_FILE_SECRET, MOCK_KEV } from "../dev/mock/trivy.ts";
 import { seedAccount, seedAws } from "../dev/mock/accounts.ts";
 import { seedKnownAddresses } from "../dev/mock/addresses.ts";
 
@@ -125,6 +130,8 @@ describe("rating a path", () => {
     severity: "critical",
     confidence: "confirmed",
     on: null,
+    resource: "web",
+    detail: "",
     ...o,
   });
   const secrets: IdentityReach = {
@@ -153,6 +160,26 @@ describe("rating a path", () => {
     assert.equal(worthAPath([hold("exploited")], null), true);
     assert.equal(worthAPath([], secrets), false);
     assert.equal(worthAPath([hold("credential")], named), true);
+  });
+
+  test("a public exploit for a vulnerability the scan confirmed makes the way in sure; an unconfirmed one stays as it was", () => {
+    const exploit = { id: "CVE-2026-91010", exploits: ["nuclei" as const] };
+    // Critical or high vulnerabilities with a fix: the finding is high at most, so the way in counted 1 until now.
+    const fixable = (o: Partial<Foothold> = {}) => hold("vulnerable", { checkId: "AIM-002", severity: "high", ...o });
+    assert.equal(footholdStrength(fixable()), 1);
+    assert.equal(footholdStrength(fixable({ exploit })), 2);
+    assert.equal(rateAttack(true, [fixable()], secrets).rating, "high");
+    assert.equal(rateAttack(true, [fixable({ exploit })], secrets).rating, "critical", "anyone can use a public exploit");
+    assert.equal(rateAttack(false, [fixable({ exploit })], secrets).rating, "high", "only some addresses reach it");
+    assert.equal(rateAttack(true, [fixable({ exploit, confidence: "likely" })], secrets).rating, "high", "the scan only thinks the vulnerability is there");
+    assert.equal(rateAttack(true, [fixable({ exploit, confidence: "likely" })], secrets).confidence, "likely");
+    assert.equal(rateAttack(true, [hold("exploited", { exploit, confidence: "likely" })], secrets).rating, "high", "as for one attackers exploit");
+    assert.equal(rateAttack(true, [hold("remote", { exploit })], secrets).rating, "high", "an exploit is for a vulnerability, not a port");
+    assert.equal(rateAttack(true, [fixable({ exploit: null })], secrets).rating, "high");
+    // Sure enough to be a path with no role behind it, as a known exploited vulnerability is.
+    assert.equal(worthAPath([fixable()], null), false);
+    assert.equal(worthAPath([fixable({ exploit })], null), true);
+    assert.equal(rateAttack(true, [fixable({ exploit })], null).rating, "medium");
   });
 
   test("a title says who, what, the way in and as whom", () => {
@@ -218,6 +245,64 @@ describe("GET /api/attack-paths", () => {
         web.steps.map((s) => s.role),
         ["source", "name", "step", "thing", "identity", "impact"],
       );
+
+      // A way in that is a vulnerability says which, in the image the service runs: the ones of its kind, the worst
+      // first, with the package and the version that fixes each, and where the app lists them.
+      const exploited = web.footholds.find((f) => f.checkId === "AIM-001")!;
+      assert.equal(exploited.resource, "web");
+      assert.match(exploited.detail, new RegExp(MOCK_KEV));
+      assert.equal(exploited.found?.length, 1, JSON.stringify(exploited.found));
+      const inImage = exploited.found![0];
+      assert.match(inImage.name, /^web[:@]/);
+      assert.equal(inImage.scope, null, "the image's account is in view");
+      assert.deepEqual(
+        [inImage.total, inImage.vulns.map((v) => `${v.id} ${v.pkg} ${v.version} ${v.fixedIn} ${v.kev}`)],
+        [1, [`${MOCK_KEV} mock-openssl 1.1.1d-0 1.1.1n-0 true`]],
+        "only the vulnerability attackers are exploiting",
+      );
+      assert.equal(
+        footholdHref(exploited),
+        `/images?tab=vulnerabilities&status=exploited&image=${encodeURIComponent(inImage.image!)}`,
+        "the badge leads to those vulnerabilities in that image",
+      );
+      const listed = await t.json(`/api/images/vulnerabilities?scope=all&status=exploited&image=${encodeURIComponent(inImage.image!)}`);
+      assert.deepEqual(
+        listed.rows.map((v: { id: string }) => v.id),
+        inImage.vulns.map((v) => v.id),
+        "and the Images page lists the same ones there",
+      );
+      const fixable = web.footholds.find((f) => f.checkId === "AIM-002")!;
+      const withFix = fixable.found![0];
+      assert.equal(withFix.image, inImage.image);
+      assert.ok(withFix.total >= 2 && withFix.vulns.length === Math.min(withFix.total, FOOTHOLD_VULNS));
+      assert.ok(
+        withFix.vulns.every((v) => v.fixedIn && (v.severity === "critical" || v.severity === "high")),
+        "critical and high ones with a fix, none without",
+      );
+      assert.equal(withFix.vulns[0].id, MOCK_KEV, "a known exploited one first");
+      assert.match(footholdHref(fixable), /status=fixable&severity=high&image=/);
+      const onFixable = await t.json(`/api/images/vulnerabilities?scope=all&status=fixable&severity=high&image=${encodeURIComponent(withFix.image!)}`);
+      assert.equal(onFixable.total, withFix.total, "as many as the Images page lists under the same filters");
+      // The chain's badge stands for the path's ways in of its kind, by their places in the list.
+      const thing = web.steps.find((s) => s.role === "thing")!;
+      assert.deepEqual(
+        thing.footholds.map((b) => [b.kind, b.label, b.of.map((n) => web.footholds[n].checkId)]),
+        [
+          ["exploited", "Exploited vulnerability", ["AIM-001"]],
+          ["vulnerable", "Vulnerability with a fix", ["AIM-002"]],
+          ...thing.footholds.slice(2).map((b) => [b.kind, b.label, b.of.map((n) => web.footholds[n].checkId)]),
+        ],
+      );
+      assert.ok(
+        r.paths.every((p) => p.steps.every((s) => s.footholds.every((b) => b.of.length && b.of.every((n) => p.footholds[n]?.kind === b.kind)))),
+        "every badge names ways in of its own kind",
+      );
+      // A way in that isn't a vulnerability says what its finding found, and leads to the finding.
+      const remote = r.paths.flatMap((p) => p.footholds).find((f) => f.kind === "remote")!;
+      assert.ok(remote.detail && !remote.found?.length);
+      assert.equal(footholdHref(remote), `/findings/${remote.fingerprint}`);
+      // A view of the service's account alone still names the image; nothing of another entity is ever joined.
+      assert.ok(!text.includes(MOCK_IMAGE_FILE_SECRET) && !text.includes(MOCK_IMAGE_ENV_SECRET), "a path names vulnerabilities, never what an image holds");
       assert.ok(web.platforms.includes("cloudflare") && web.platforms.includes("aws"), "the name is in Cloudflare, the rest in AWS");
       assert.match(web.why, /web-alb/);
 
@@ -251,6 +336,24 @@ describe("GET /api/attack-paths", () => {
       assert.equal(((await limited.json("/api/attack-paths?scope=all")) as AttackPathsResponse).all, 0);
       const kev = web.footholds.find((f) => f.checkId === "AIM-001")!.fingerprint;
       assert.equal((await limited.call(`/api/attack-paths/finding?fp=${kev}`)).status, 404, "another entity's finding is unknown to them");
+
+      // The other way round: an image's page asks which paths it is a way in on, from any view.
+      const through = (await t.json(`/api/attack-paths/image?id=${encodeURIComponent(inImage.image!)}`)) as FindingPathsResponse;
+      assert.ok(
+        through.paths.some((p) => p.key === web.key),
+        "the service that runs it",
+      );
+      assert.ok(
+        through.paths.every((p) => p.footholds.some((f) => f.found?.some((x) => x.image === inImage.image))),
+        "only paths a finding about this image is a way in on",
+      );
+      assert.ok(
+        through.paths.flatMap((p) => p.footholds.flatMap((f) => f.found ?? [])).every((x) => !x.image || x.scope === `e:${own}`),
+        "linked with the entity's view, whatever view the page is opened from",
+      );
+      assert.equal((await limited.call(`/api/attack-paths/image?id=${encodeURIComponent(inImage.image!)}`)).status, 404, "nor is its image");
+      assert.equal((await t.call("/api/attack-paths/image?id=nothing")).status, 404);
+      assert.deepEqual(await t.json(`/api/attack-paths/image?id=${encodeURIComponent(`${inImage.image!.split("~")[0]}~no/such@image`)}`), { paths: [] });
       assert.equal((await t.as("viewer").call("/api/attack-paths?scope=all")).status, 200, "every role reads them");
     } finally {
       done();

@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { Badge, Link, Table, Tooltip } from "@cloudflare/kumo";
 import { ArrowRightIcon, ArrowSquareOutIcon, FireIcon, ShieldCheckIcon } from "@phosphor-icons/react";
 import {
+  epssText,
   plural,
   type ActionsEvidence,
   type DependencyEvidence,
@@ -24,8 +25,8 @@ export const VulnSeverity = ({ severity }: { severity: string }) => (
   <SeverityBadge severity={(["critical", "high", "medium", "low"].includes(severity) ? severity : "info") as Severity} />
 );
 
-/** "34%", or "<1%" for the long tail: EPSS as people read it. */
-export const epssText = (epss: number | null) => (epss == null ? "—" : epss < 0.01 ? "<1%" : `${Math.round(epss * 100)}%`);
+/** "34%", or "<1%" for the long tail: EPSS as people read it. One rule for every list that shows it. */
+export { epssText } from "../lib.ts";
 
 /** Known to be exploited, and used by ransomware: the two facts that should jump out. */
 export function ExploitedBadges({ kev, ransomware }: { kev: boolean; ransomware?: boolean }) {

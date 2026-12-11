@@ -98,16 +98,24 @@ describe("the image, the only way Keelson ships", () => {
 
   test("the image carries every scanner, checked against its published sums for both platforms", () => {
     const dockerfile = read("Dockerfile");
-    for (const tool of ["SYFT", "GRYPE", "GRANT", "TRIVY", "AMASS"]) {
+    for (const tool of ["SYFT", "GRYPE", "GRANT", "TRIVY", "AMASS", "ZIZMOR"]) {
       assert.match(dockerfile, new RegExp(`${tool}_VERSION=\\d+\\.\\d+\\.\\d+ `), `${tool}'s version is pinned`);
       for (const arch of ["AMD64", "ARM64"]) assert.match(dockerfile, new RegExp(`${tool}_${arch}=[0-9a-f]{64}`), `${tool} has a sum for ${arch}`);
-      const fetch = new RegExp(`fetch ${tool.toLowerCase()} "https://github\\.com/[^"]+/v\\$${tool}_VERSION/[^"]+" "\\$${tool}_AMD64" "\\$${tool}_ARM64"`);
+      // zizmor's GitHub releases are built for glibc; its musl binary is the one its release publishes to PyPI.
+      const from =
+        tool === "ZIZMOR"
+          ? 'https://files\\.pythonhosted\\.org/packages/py3/z/zizmor/zizmor-\\$ZIZMOR_VERSION-py3-none-musllinux_[^"]+\\.whl'
+          : `https://github\\.com/[^"]+/v\\$${tool}_VERSION/[^"]+`;
+      const fetch = new RegExp(`fetch ${tool.toLowerCase()} "${from}" "\\$${tool}_AMD64" "\\$${tool}_ARM64"`);
       assert.match(dockerfile, fetch, `${tool} is fetched at its pinned version and checked`);
     }
     assert.match(dockerfile, /sha256sum -c -/);
+    // One download step for all of them, and each archive is checked before it is unpacked, whatever kind it is.
+    assert.equal(dockerfile.match(/wget /g)?.length, 1);
+    assert.ok(dockerfile.indexOf("sha256sum -c -") < dockerfile.indexOf("unzip -q") && dockerfile.indexOf("sha256sum -c -") < dockerfile.indexOf("tar -xzf"));
     assert.ok(dockerfile.includes("COPY --from=scanners /out/ /usr/local/bin/"));
     assert.ok(dockerfile.includes("syft version >/dev/null && grype version >/dev/null && grant version >/dev/null"));
-    assert.ok(dockerfile.includes("trivy --version >/dev/null && test -x /usr/local/bin/amass"));
+    assert.ok(dockerfile.includes("trivy --version >/dev/null && test -x /usr/local/bin/amass && zizmor --version >/dev/null"));
   });
 
   test("runtime dependencies are plain JavaScript, since the image's build stage runs on the build machine's platform", () => {

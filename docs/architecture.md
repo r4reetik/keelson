@@ -141,6 +141,35 @@ tools, which the Docker image includes and a clone needs installed (`src/core/an
 The tools never get Keelson's environment: each runs with the PATH, a temporary home (in the data folder's `tmp/`, `src/core/temp.ts`), proxy settings and its own
 settings only. The mock (`dev/mock/anchore.ts`) replaces them in tests and the mock dev server.
 
+### Workflows: Keelson's own reading, and zizmor's
+
+The workflow files fetched in step 2 are judged twice, from the same temporary folder and without another request.
+
+Keelson's own reader (`src/core/workflows.ts`) reduces each file to facts (its events, permissions, jobs, the names of
+the secrets it uses, where it takes in a pull request's code or an outsider's text), and the workflow checks
+(`src/core/workflow-checks.ts`) report a job someone outside the organization can start that runs their code or puts
+their text in a script, rated by what the job holds.
+
+[zizmor](https://github.com/zizmorcore/zizmor) (`src/core/zizmor.ts`: `KEELSON_ZIZMOR`, or `zizmor` on the PATH; in
+the Docker image) reads the same workflow files and the repository's composite actions (`action.yml`). It runs with
+`--offline` and `--no-config`, so it asks GitHub nothing, is never given a token, and a `zizmor.yml` in the
+repository can't turn its audits off; an ignore comment in a workflow is honoured. Its JSON holds the lines of the
+file each finding is about, so it is reduced as it is read (`reduceZizmor`) to the audit, zizmor's severity and
+confidence, the file and the line, for the audits Keelson uses (`src/shared/zizmor.ts`). The reduced audit is kept
+with the repository's SBOM (`sbom:<repo>`) and made again only when a picked file changes or zizmor's version does.
+When zizmor can't read one file (a workflow that isn't valid), each file is audited on its own, and the one it
+couldn't read is left out: nothing passes on a file that wasn't audited.
+
+`src/core/zizmor-checks.ts` turns the audits that find a way in or a leak into checks, one finding per file and
+check, each judged with what Keelson knows and zizmor doesn't: whether the repository is public, and for the audits
+that only matter when an outsider can start the job, what Keelson's own reader says about that job. What zizmor
+rates informational or reports with low confidence is no finding, with the exceptions that file's header names.
+Three audits (`dangerous-triggers`, `unsafe-checkout`, `template-injection`) say what Keelson's own workflow checks
+say: they are shown on those findings ("zizmor reports this too") and are never findings of their own. Gitea Actions
+runs the same workflow format, so Gitea's repositories get the same checks under their own IDs, for the folder Gitea
+runs. A missing zizmor is the `zizmor` coverage gap: its checks are skipped, and Keelson's own workflow checks still
+run. The mock (`dev/mock/zizmor.ts`) replaces it in tests and the mock dev server.
+
 ## Container images: from the repository to what runs
 
 AWS, Alibaba Cloud and GitHub scans also look at container images (`src/core/images.ts`, shared by the three),
@@ -154,7 +183,13 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    projects, and every Artifact Registry repository and image. A list that fails is a coverage gap, never a smaller
    registry. An image pushed as an index (several platforms, or with build attestations) appears in ECR and in
    GitHub's registry as the index and each of its parts; the index's manifest is read (`ecr:BatchGetImage`, or from
-   ghcr.io with its anonymous pull token, kept by digest) and its parts folded into it, with the platforms it has. It also lists the workloads that run images and publishes them to
+   ghcr.io with its anonymous pull token, kept by digest) and its parts folded into it, with the platforms it has.
+   Where an index has a build attestation, its provenance statement is read too (`src/core/provenance.ts`): the
+   attestation's manifest, then the one layer that holds SLSA provenance, through the link ECR signs for it
+   (`ecr:GetDownloadUrlForLayer`, fetched without the access key) or from ghcr.io. It is reduced as it is read to the
+   source repository (host and path), the commit and the images the build pulled, and kept by the index's digest
+   (`imgprov:` in `provider_cache`), so each is read once. Nothing else of the statement is kept: no build argument,
+   no environment, no Dockerfile. It also lists the workloads that run images and publishes them to
    the entity (`awsWorkloads`, `alibabaWorkloads`): ECS services with their task definitions' images, Elastic
    Container Instance groups, Function Compute functions built from an image. Each workload says how the internet
    reaches it: an internet-facing load balancer whose rules forward to it, or a public address with a port its
@@ -184,11 +219,16 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    registries its database comes from too.
    An image is pulled once: one named by its digest never changes. After the pull Trivy writes its own bill of
    materials for the packages it read (`trivy convert`), which Keelson keeps beside the result (`imgsbom:…`), and
-   every later scan gives that to `trivy sbom` to match against the current database. That contacts nothing, takes
-   a fraction of a second, and is done for every image whatever is left of the 30 minutes. Only an image named by a
-   tag alone is asked for again, after 20 hours, since the tag may have moved.
+   after a newer database that is given to `trivy sbom` to match against it. That contacts nothing and takes a
+   fraction of a second. The scan does it for every image in use and each repository's latest, whatever is left of
+   the 30 minutes; an old build nothing uses keeps the last database's answer until the background has matched it,
+   after which the account is scanned once more. Only an image named by a tag alone is asked for again, after 20
+   hours, since the tag may have moved.
 4. **What is kept.** `reduceReport` keeps each package, each vulnerability (with whether it is on CISA's list of
-   known exploited vulnerabilities, read by `src/core/kev.ts` once a day), the operating system and whether it is
+   known exploited vulnerabilities, read by `src/core/kev.ts` once a day, and how likely it is to be exploited: FIRST's
+   EPSS score and percentile, and whether Metasploit has a module or nuclei-templates a template for it, read by
+   `src/core/exploit-data.ts` once a day from each project's own file, checked before use, and joined again on every
+   scan, so a stored image follows the next publication without a pull), the operating system and whether it is
    past its end of life, the user, the build date and the source repository, revision and base image labels. From
    the build history it tells the layers the base image brought from the ones the image's own build added, and
    marks each package and vulnerability with which it is in. The runtime an official image is built around is
@@ -198,13 +238,17 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    are scanned in memory with the shared patterns and only the kind is kept. The result is cached per image
    (`img:<registry>/<repository>@<digest>` in `provider_cache`); the snapshot holds a summary of each, and one
    compact index per account (`imgindex`, `src/core/image-index.ts`) says which package and which vulnerability is
-   in which image, as flat arrays of numbers.
+   in which image, as flat arrays of numbers, stored packed. The server reads it once per scan of the account and
+   answers every list across images, and what an attack path says of an image, from it.
 5. **Checks.** `src/core/image-checks.ts` defines four checks once, instantiated per platform (`AIM-`, `LIM-`,
    `GIM-`): a known exploited vulnerability, critical or high vulnerabilities with a fix, an operating system or
    runtime past its end of life, and a stored credential. A finding is one per image repository, whatever the tag. Vulnerability findings
    are only for images in use, rated by exposure: internet-facing, running inside the network, or pulled lately.
 6. **The page.** `src/server/images.ts` joins, inside one entity, each image with the workloads that run it, the
-   hostnames that point at their load balancers, the repository that builds it and its findings. The view is built
+   hostnames that point at their load balancers, the repository that builds it and its findings. The builder is the
+   repository the image's build attestation names, then its source label, the GitHub package's repository or a
+   workflow that pushes an image of its name, and only when none says, the one repository with the image
+   repository's own name. The view is built
    once per set of scans and kept until one changes; every list (`/api/images/list`, `/workloads`,
    `/vulnerabilities`, `/components`) is filtered and paged on the server, and the lists across images read the
    compact indexes rather than each image's full result. An image's page (`/api/images/detail`) says what the image
@@ -212,7 +256,8 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    the dependencies of the repository that builds it (`fixPlaces`). `/api/images/sbom` writes its software bill of
    materials (CycloneDX 1.6 or SPDX 2.3, `src/server/image-sbom.ts`) from the stored result.
 
-The mock (`dev/mock/trivy.ts`) replaces Trivy, CISA's list and the support dates in tests and the mock dev server.
+The mock (`dev/mock/trivy.ts`) replaces Trivy, CISA's list and the support dates in tests and the mock dev server;
+the mock registries hold an image with a build attestation each (`dev/mock/provenance.ts`).
 
 ## Keeping the databases current
 
@@ -231,6 +276,10 @@ has downloaded is out, and downloads it as soon as it is. Nothing large moves un
   downloaded for is remembered, so a registry date that is off never makes it download the same database every round.
 - **CISA's list of known exploited vulnerabilities**: a conditional request (`If-None-Match`, `If-Modified-Since`),
   which CISA answers with 304 until the catalog changes.
+- **FIRST's EPSS scores, Metasploit's module metadata and nuclei-templates' list of CVE templates**: a conditional
+  request each, for the files a scan has read. A file that changed is read and checked like the first time (every row
+  parses, and it holds at least what a whole copy does); one that fails the check, or can't be had, leaves the last
+  good copy in use and is asked for again an hour later. `KEELSON_EXPLOIT_DATA=off` turns all three off.
 
 A database no scan has downloaded yet is left to the first scan that needs it, so a Keelson that scans no code or
 images downloads nothing. Trivy's Java index (about 1 GB, an index of JAR files rather than vulnerabilities) and

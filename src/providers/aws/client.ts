@@ -80,7 +80,18 @@ export const READ_ACTIONS: Record<string, readonly string[]> = {
   // GetAuthorizationToken changes nothing: it returns a registry login, valid for 12 hours, that can do what the key's
   // user can (pull, with the policy Keelson asks for). Trivy pulls images with it, so it never gets the access key.
   // BatchGetImage returns an image's manifest (which layers and, for an index, which platforms it has), never its layers.
-  ecr: ["DescribeRepositories", "GetRepositoryPolicy", "GetRegistryScanningConfiguration", "DescribeImages", "GetAuthorizationToken", "BatchGetImage"],
+  // GetDownloadUrlForLayer returns a link to one layer, valid for a short while. Keelson asks for it only for the layer
+  // of a build attestation that holds its provenance statement (./images.ts), never for a layer of an image. Both are
+  // among the three pull actions Trivy already needs (AWS_IMAGE_ACTIONS), so no permission is added.
+  ecr: [
+    "DescribeRepositories",
+    "GetRepositoryPolicy",
+    "GetRegistryScanningConfiguration",
+    "DescribeImages",
+    "GetAuthorizationToken",
+    "BatchGetImage",
+    "GetDownloadUrlForLayer",
+  ],
   ecs: ["ListClusters", "ListServices", "DescribeServices", "DescribeTaskDefinition"],
   dynamodb: ["ListTables", "DescribeContinuousBackups"],
   "cognito-idp": ["ListUserPools", "DescribeUserPool"],

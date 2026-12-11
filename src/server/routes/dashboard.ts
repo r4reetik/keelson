@@ -155,6 +155,7 @@ export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContex
               accountId: seen.has(b.accountId) ? b.accountId : null,
               done: b.done,
               total: b.total,
+              checking: b.checking,
               queued: b.queued.filter((id) => seen.has(id)).length,
               inScope: reading.some((id) => inScope.has(id)),
             }

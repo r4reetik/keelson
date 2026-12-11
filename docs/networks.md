@@ -65,7 +65,8 @@ Under **Which network each platform uses**, each platform is set to one of:
 - **A network** from the list.
 
 **Default** itself is this machine's own connection until you choose a network for it. Besides the platforms set
-to Default, it carries what Keelson reads for itself: CISA's catalog, support dates, AWS's address ranges, the
+to Default, it carries what Keelson reads for itself: CISA's catalog, FIRST's EPSS scores and the lists of CVEs
+Metasploit and nuclei-templates cover, support dates, AWS's address ranges, the
 scanners' vulnerability databases, update checks and alerts.
 
 A platform's network applies to every request of its scans, to adding an account (verifying the credential, listing

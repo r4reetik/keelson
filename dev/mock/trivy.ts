@@ -1,5 +1,6 @@
 // A stand-in for Aqua's Trivy and for CISA's list of known exploited
-// vulnerabilities, so image scanning runs end to end in tests and
+// vulnerabilities (with ./exploit-data.ts, which answers FIRST's EPSS scores and
+// the public exploit lists), so image scanning runs end to end in tests and
 // `npm run dev -- --mock` without the real tool, its database or any registry.
 // It answers for a few fictional images with documents shaped like Trivy 0.76's
 // JSON report (checked against a real run), including the parts Keelson must
@@ -15,6 +16,7 @@ import { eol } from "../../src/core/eol.ts";
 import { mockBuilt, mockDatabaseCheck, mockDatabases, mockDatabaseUpdate } from "./anchore.ts";
 import { lastError } from "../../src/core/anchore.ts";
 import { kev } from "../../src/core/kev.ts";
+import { installMockExploitData } from "./exploit-data.ts";
 import { trivy, trivyDbCheck, TrivyError, trivyFailure, type RegistryLogin } from "../../src/core/trivy.ts";
 
 export interface MockTrivyOptions {
@@ -527,6 +529,10 @@ export function installMockTrivy(o: MockTrivyOptions = {}): () => void {
       if (current.noKev) throw new Error("CISA's catalog answered 503");
       return "same";
     };
+    const realKevStatus = kev.status;
+    kev.status = async () => (current.noKev ? null : { count: 1, readAt: new Date().toISOString() });
+    // FIRST's EPSS scores and the public exploit lists, which scans join onto the vulnerabilities they find.
+    const withoutExploitData = installMockExploitData();
     const realEol = eol.load;
     // Support dates as endoflife.date gives them: Node.js 18 ended, 22 has not and has a newer patch release.
     eol.load = async () => ({
@@ -539,6 +545,8 @@ export function installMockTrivy(o: MockTrivyOptions = {}): () => void {
       Object.assign(trivy, real);
       kev.load = realKev;
       kev.refresh = realKevRefresh;
+      kev.status = realKevStatus;
+      withoutExploitData();
       eol.load = realEol;
     };
   }

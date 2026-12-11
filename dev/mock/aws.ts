@@ -19,6 +19,7 @@ import { installMockKubernetes, kubeAnswer, MOCK_EKS, MOCK_EKS_CA_DATA, mockKube
 import { EXISTS, LAME, mockDoh, NXDOMAIN, type MockDoh } from "./dns.ts";
 import { lookupPacing } from "../../src/providers/aws/changes.ts";
 import { mockAwsRanges } from "./ranges.ts";
+import { attestationManifest, digestOf, maxStatement } from "./provenance.ts";
 
 const DAY = 86_400_000;
 const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
@@ -493,6 +494,22 @@ export const mockAws = {
    */
   registry: null as { repositories: number; images: number } | null,
 };
+/**
+ * The web image's build attestation: what BuildKit says built it, with everything `mode=max` records. Its build pulled
+ * an official Node.js image, which the image itself doesn't name in a label.
+ */
+export const MOCK_AWS_PROVENANCE = {
+  repo: "mock-org/web",
+  revision: "0123456789abcdef0123456789abcdef01234567",
+  images: [{ purl: "node@18-buster-slim", digest: `sha256:${"1e".repeat(32)}` }],
+  subject: MOCK_DIGEST.webArm,
+};
+const WEB_STATEMENT = maxStatement(MOCK_AWS_PROVENANCE);
+/** The layer that holds the statement: the only one ECR is ever asked a download link for. */
+export const MOCK_AWS_STATEMENT_LAYER = digestOf(WEB_STATEMENT);
+/** The signature in the link ECR hands out for it: the link is fetched as it is, with nothing of Keelson's added. */
+const LAYER_SIGNATURE = "mock-presigned-layer-signature";
+const LAYER_HOST = /^prod-[a-z0-9-]+-starport-layer-bucket\.s3\.[a-z0-9-]+\.amazonaws\.com$/;
 const LB_IP = "198.51.100.60";
 /** The public database's address: Shodan has seen PostgreSQL answering there (dev/mock/internet.ts). */
 export const MOCK_AWS_DB_IP = "198.51.100.70";
@@ -1607,6 +1624,17 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
     }
     // An index's manifest: which images it lists and for which platform. Never a layer.
     case "ecr:BatchGetImage":
+      // The attestation's own manifest names its layers: an SBOM and the provenance statement.
+      if ((body.imageIds as { imageDigest: string }[]).some((i) => i.imageDigest === MOCK_DIGEST.webAttestation))
+        return {
+          images: [
+            {
+              imageId: { imageDigest: MOCK_DIGEST.webAttestation },
+              imageManifestMediaType: "application/vnd.oci.image.manifest.v1+json",
+              imageManifest: JSON.stringify(attestationManifest(WEB_STATEMENT, "https://slsa.dev/provenance/v1")),
+            },
+          ],
+        };
       return {
         images: (body.imageIds as { imageDigest: string }[])
           .filter((i) => i.imageDigest === MOCK_DIGEST.web)
@@ -1628,6 +1656,14 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
             }),
           })),
       };
+    // A link to one layer in ECR's own storage, signed in its query. Only the provenance statement's is given here.
+    case "ecr:GetDownloadUrlForLayer":
+      return body.repositoryName === "web" && body.layerDigest === MOCK_AWS_STATEMENT_LAYER
+        ? {
+            layerDigest: body.layerDigest,
+            downloadUrl: `https://prod-${region}-starport-layer-bucket.s3.${region}.amazonaws.com/mock/${body.layerDigest}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=${LAYER_SIGNATURE}`,
+          }
+        : notFound("LayersNotFoundException");
     // A registry login, as ECR hands it out: "AWS:<password>" in base64. It is not the access key.
     case "ecr:GetAuthorizationToken":
       return {
@@ -2243,6 +2279,14 @@ export function installMockAws(o: MockOptions = {}): () => void {
     if (url.hostname === "ip-ranges.amazonaws.com") return json(mockAwsRanges());
     const auth = String(new Headers(init?.headers).get("authorization") ?? "");
     const method = init?.method || "GET";
+    // ECR's layer storage, by the link ECR signed: the signature is in the address, and S3 refuses a request that also
+    // carries an Authorization header.
+    if (LAYER_HOST.test(url.hostname)) {
+      if (method !== "GET" || auth) return fail(400, "InvalidArgument", "Only one auth mechanism allowed");
+      if (url.searchParams.get("X-Amz-Signature") !== LAYER_SIGNATURE || url.pathname !== `/mock/${MOCK_AWS_STATEMENT_LAYER}`)
+        return fail(403, "SignatureDoesNotMatch", "The request signature we calculated does not match the signature you provided.");
+      return new Response(WEB_STATEMENT, { headers: { "content-type": "application/octet-stream" } });
+    }
     // A certificate's session (IAM Roles Anywhere) and a web identity's (STS) are asked for without an access key.
     if (url.hostname.startsWith("rolesanywhere.")) return createSession(url, init);
     if (url.hostname.startsWith("sts.") && method === "POST")

@@ -13,6 +13,11 @@
 // list. Grype runs on every scan, once over the unique packages of every
 // repository, so a vulnerability published today is found in code that didn't
 // change.
+//
+// While the files are in that folder, zizmor audits the workflows and composite
+// actions among them (../zizmor.ts), on platforms that run them. What it found is
+// reduced at once and kept with the SBOM, so a repository is audited again only
+// when its files change or zizmor itself does.
 
 import { createHash } from "node:crypto";
 import { notInstalled } from "../../shared/tools.ts";
@@ -26,6 +31,8 @@ import type { ActionUse, DepPackage, DepUsage, DepVuln, RepoDependencies } from 
 import { imageBuilds, type BuildRef } from "./builds.ts";
 import { readWorkflows, WORKFLOW_FORMAT } from "../workflows.ts";
 import type { WorkflowFacts } from "../../shared/workflows.ts";
+import { auditFiles, zizmor, ZizmorError } from "../zizmor.ts";
+import { ACTION_FILE, type ZizmorScan } from "../../shared/zizmor.ts";
 import { CI_FILE, ecosystemOfType, findParts, isWorkflowDir, MAX_FILE_BYTES, MAX_FILES, wanted, WORKFLOW_FILE, type Part } from "./manifests.ts";
 
 /** A raw API or tool payload, read field by field. */
@@ -42,8 +49,10 @@ export interface CodeHost {
   /** One GET under the platform's API. Rejects with an error that has a `status`. */
   raw(path: string): Promise<Json>;
   /** Records whether a source was readable, as the platform's client does for its own sources. */
-  note(source: "manifests" | "syft" | "grype" | "grant", ok: boolean, err?: unknown): void;
+  note(source: "manifests" | "syft" | "grype" | "grant" | "zizmor", ok: boolean, err?: unknown): void;
   coverage: { get(key: "repos"): { ok: boolean } | undefined };
+  /** False for a platform that doesn't run Actions workflows (GitLab): zizmor then isn't run, and "zizmor" is never noted. */
+  actions?: boolean;
 }
 
 /** A repository whose dependencies are read. */
@@ -68,6 +77,7 @@ type HostError = { status?: number };
 const FORMAT = 2;
 const REPO_CONCURRENCY = 6;
 const BLOB_CONCURRENCY = 6;
+/** Syft and zizmor runs at once, across repositories. */
 const SYFT_CONCURRENCY = 3;
 /** Packages per Grype run; more are split into several runs. */
 const GRYPE_BATCH = 20_000;
@@ -92,6 +102,8 @@ interface Cached {
   /** What the workflows do that the workflow checks judge (never their text), and the reading's format. Absent on entries cached before. */
   workflows?: WorkflowFacts[];
   workflowFormat?: number;
+  /** What zizmor found in the workflow and action files, reduced (never their text). Absent until a zizmor that is installed has audited them. */
+  zizmor?: ZizmorScan;
   /** npm packages the lock file marks as development only ("name@version"). */
   devPackages: string[];
   languages: Record<string, number> | null;
@@ -139,13 +151,17 @@ export async function collectDependencies(
   else client.note("syft", true);
   if (!grypeBin) client.note("grype", false, new AnchoreError(notInstalled("Grype")));
   if (!grantBin) client.note("grant", false, new AnchoreError(notInstalled("Grant")));
+  // zizmor, where the platform runs workflows. Cached audits count as read; a repository it fails on now marks it unreadable.
+  const zizmorBin = client.actions === false ? null : zizmor.path();
+  const audit: Auditor | null = zizmorBin ? { bin: zizmorBin, version: await zizmor.version(zizmorBin) } : null;
+  if (client.actions !== false) client.note("zizmor", !!audit, audit ? undefined : new ZizmorError(notInstalled("zizmor")));
 
   // 1. Each repository's file list, and its SBOM: the cached one when no manifest or lock file changed.
   const cached = new Map<string, Cached>();
   let done = 0;
   const syftQueue = new Limit(SYFT_CONCURRENCY);
   await pool(targets, REPO_CONCURRENCY, async (r) => {
-    const c = await readRepo(client, r, cache, syftBin, syft, syftQueue);
+    const c = await readRepo(client, r, cache, syftBin, syft, syftQueue, audit);
     if (c) cached.set(r.name, c);
     onProgress({ phase: "Reading dependency manifests", done: ++done, total: targets.length });
   });
@@ -194,6 +210,60 @@ export async function collectDependencies(
   return { repos: out, tools: { syft, grype, grant }, dbBuilt };
 }
 
+/** The zizmor a scan runs, when one is installed. */
+interface Auditor {
+  bin: string;
+  version: string | null;
+}
+
+/** Writes fetched files into a folder, as the repository lays them out. */
+async function writeFiles(dir: string, contents: Map<string, string>): Promise<void> {
+  for (const [path, text] of contents) {
+    const file = join(dir, ...path.split("/"));
+    // GitHub's paths never climb out, but a folder written from someone else's data is checked anyway.
+    if (!file.startsWith(dir + "/")) continue;
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, text);
+  }
+}
+
+/** A path zizmor is given by name: plain segments from the folder's root, so it can only be a file written there. */
+const plainPath = (p: string) => p.split("/").every((seg) => seg && seg !== "." && seg !== "..");
+
+/**
+ * zizmor's audit of the workflow and action files in `dir`, reduced. Undefined when zizmor failed: the source is then
+ * unreadable for this scan, nothing is cached of it, and the next scan audits the repository again.
+ */
+async function auditIn(client: CodeHost, audit: Auditor, dir: string, paths: Iterable<string>, queue: Limit): Promise<ZizmorScan | undefined> {
+  const files = [...paths].filter((p) => (WORKFLOW_FILE.test(p) || ACTION_FILE.test(p)) && plainPath(p));
+  try {
+    const found = await queue.run(() => auditFiles(audit.bin, dir, files));
+    client.note("zizmor", true);
+    return { version: audit.version, ...found };
+  } catch (e) {
+    client.note("zizmor", false, e);
+    return undefined;
+  }
+}
+
+/** The same, for files fetched for it alone: written to a folder of their own, which is deleted right after. */
+async function auditFetched(client: CodeHost, audit: Auditor, contents: Map<string, string>, queue: Limit): Promise<ZizmorScan | undefined> {
+  if (!contents.size) return emptyAudit(audit);
+  const dir = await tempFolder("sbom");
+  try {
+    await writeFiles(dir, contents);
+    return await auditIn(client, audit, dir, contents.keys(), queue);
+  } catch (e) {
+    client.note("zizmor", false, e);
+    return undefined;
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** An audit of a repository with no workflow or action file: nothing audited, nothing found. */
+const emptyAudit = (audit: Auditor): ZizmorScan => ({ version: audit.version, files: [], findings: [] });
+
 /** One repository's file list, and its SBOM: cached, or made now. Null when its files couldn't be listed. */
 async function readRepo(
   client: CodeHost,
@@ -202,6 +272,7 @@ async function readRepo(
   syftBin: string | null,
   syft: string | null,
   syftQueue: Limit,
+  audit: Auditor | null,
 ): Promise<Cached | null> {
   const base = `/repos/${client.org}/${encodeURIComponent(r.name)}`;
   const listed = await listFiles(client, base, r.defaultBranch);
@@ -213,12 +284,15 @@ async function readRepo(
     .slice(0, 32);
   const prev = cache.get<Cached>(`sbom:${r.name}`);
   if (prev?.format === FORMAT && prev.key === key) {
-    if (prev.builds && prev.workflowFormat === WORKFLOW_FORMAT) return prev;
-    // Cached before Keelson read which images workflows push, or what they do: only the workflows are fetched again, not the SBOM remade.
+    // zizmor has audited these files, unless it was installed or replaced by another version since.
+    const audited = !audit || (!!prev.zizmor && prev.zizmor.version === audit.version);
+    if (prev.builds && prev.workflowFormat === WORKFLOW_FORMAT && audited) return prev;
+    // Cached before Keelson read which images workflows push or what they do, or before this zizmor audited them: only the
+    // workflows (and the composite actions zizmor audits with them) are fetched again, not the SBOM remade.
     const workflows = new Map<string, string>();
     let unread = false;
     await pool(
-      files.filter((f) => WORKFLOW_FILE.test(f.path)),
+      files.filter((f) => WORKFLOW_FILE.test(f.path) || (!audited && ACTION_FILE.test(f.path))),
       BLOB_CONCURRENCY,
       async (f) => {
         try {
@@ -229,12 +303,16 @@ async function readRepo(
       },
     );
     if (unread) return prev;
-    const filled = {
+    const filled: Cached = {
       ...prev,
       builds: imageBuilds(workflows, `${client.org}/${r.name}`),
       workflows: readWorkflows(workflows),
       workflowFormat: WORKFLOW_FORMAT,
     };
+    if (audit && !audited) {
+      const found = await auditFetched(client, audit, workflows, syftQueue);
+      if (found) filled.zizmor = found;
+    }
     cache.put(`sbom:${r.name}`, filled);
     return filled;
   }
@@ -260,24 +338,28 @@ async function readRepo(
   const languages = await client.raw(`${base}/languages`).catch(() => null);
   let sbom: Json | null = null;
   let error: string | undefined;
+  // What zizmor found; nothing to audit is an empty audit, and a file that couldn't be fetched leaves it for the next scan.
+  let audited: ZizmorScan | undefined = audit && !contents.size && !missed ? emptyAudit(audit) : undefined;
   // Nothing to read is an empty SBOM, not a missing one.
   if (syftBin && !contents.size && !missed)
     sbom = { artifacts: [], artifactRelationships: [], schema: null, descriptor: { name: "syft", version: syft ?? "" } };
-  if (syftBin && contents.size) {
+  if ((syftBin || audit) && contents.size) {
     const dir = await tempFolder("sbom");
     try {
-      for (const [path, text] of contents) {
-        const file = join(dir, ...path.split("/"));
-        // GitHub's paths never climb out, but a folder written from someone else's data is checked anyway.
-        if (!file.startsWith(dir + "/")) continue;
-        await mkdir(dirname(file), { recursive: true });
-        await writeFile(file, text);
+      let written = false;
+      try {
+        await writeFiles(dir, contents);
+        written = true;
+        if (syftBin) {
+          sbom = trim(report(await syftQueue.run(() => anchore.syft(syftBin, dir)), "Syft", "artifacts"));
+          client.note("syft", true);
+        }
+      } catch (e) {
+        error = (e as Error).message;
+        client.note(syftBin ? "syft" : "zizmor", false, e);
       }
-      sbom = trim(report(await syftQueue.run(() => anchore.syft(syftBin, dir)), "Syft", "artifacts"));
-      client.note("syft", true);
-    } catch (e) {
-      error = (e as Error).message;
-      client.note("syft", false, e);
+      // The same folder, before it is deleted: zizmor reads the workflows and composite actions among the files.
+      if (audit && written && !missed) audited = await auditIn(client, audit, dir, contents.keys(), syftQueue);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
@@ -293,6 +375,7 @@ async function readRepo(
     builds,
     workflows,
     workflowFormat: WORKFLOW_FORMAT,
+    ...(audited ? { zizmor: audited } : {}),
     devPackages,
     languages: languages && typeof languages === "object" ? languages : null,
     partial: partial || listed.partial || missed,
@@ -630,6 +713,7 @@ function dependenciesOf(repo: string, c: Cached, vulns: Map<string, DepVuln[]>, 
     builds: c.builds ?? [],
     // Only a reading in the current format is judged: an older one waits for the next scan to read the workflows again.
     ...(c.workflows && c.workflowFormat === WORKFLOW_FORMAT ? { workflows: c.workflows } : {}),
+    ...(c.zizmor ? { zizmor: c.zizmor } : {}),
     partial: c.partial,
   };
   if (!c.sbom) return { ...base, packages: null };
@@ -847,7 +931,8 @@ export function saveDependencyViews(deps: DependencyInventory | null, unreadable
   for (const d of deps.repos) {
     seen.add(d.repo);
     // What workflows do is for the checks, not the repository's page: it names secrets and roles a viewer needn't see.
-    const { workflows: _, ...shown } = d;
+    // zizmor's audit is for the checks too, and shows as their findings.
+    const { workflows: _, zizmor: __, ...shown } = d;
     cache.put(`deps:${d.repo}`, { dependencies: shown, tools: deps.tools, dbBuilt: deps.dbBuilt, unreadable });
   }
   const kept = new Set(cache.keys("sbom:").map((k) => k.slice(5)));

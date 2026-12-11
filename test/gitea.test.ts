@@ -159,6 +159,9 @@ describe("a scan", () => {
     );
     assert.deepEqual(failed(out), [
       "TEA-001 web/.gitea/workflows/test-on-comment.yml",
+      // What zizmor found in the release workflow; nothing of .github/workflows/legacy.yml, which Gitea doesn't run here.
+      "TEA-005 web/.gitea/workflows/release.yml",
+      "TEA-008 web/.gitea/workflows/release.yml",
       "TEB-001 infra:main",
       "TEB-001 web:main",
       "TEB-002 docs:main",
@@ -239,12 +242,14 @@ describe("a scan", () => {
     mock({ onRequest: (url) => /\/git\/blobs\//.test(url.pathname) && blobs.push(url.pathname), anchore: { onSyft: (files) => given.push(files) } });
     const repo = freshRepo();
     const out = await scan(repo);
-    // Seven dependency files and workflows across three repositories; the source files beside them were listed and left alone.
-    assert.equal(blobs.length, 7);
+    // Nine dependency files and workflows across three repositories; the source files beside them were listed and left alone.
+    assert.equal(blobs.length, 9);
     const fetched = given.flat().sort();
     assert.deepEqual(fetched, [
       ".gitea/workflows/ci.yml",
+      ".gitea/workflows/release.yml",
       ".gitea/workflows/test-on-comment.yml",
+      ".github/workflows/legacy.yml",
       "go.mod",
       "go.sum",
       "package-lock.json",
@@ -255,8 +260,9 @@ describe("a scan", () => {
     const cache = repo.cache.for(MOCK_GITEA_ACCOUNT);
     const stored = JSON.stringify(cache.keys("").map((k) => cache.get(k)));
     assert.ok(!stored.includes(MOCK_GITEA_SOURCE_CONTENT));
-    // What a workflow does is kept, never its text.
+    // What a workflow does is kept, never its text: not from Keelson's own reading, and not from what zizmor prints about it.
     assert.ok(stored.includes("REGISTRY_PASSWORD") && !stored.includes("make test") && !stored.includes("git fetch origin"));
+    assert.ok(stored.includes("hardcoded-container-credentials") && !stored.includes("make release") && !stored.includes("mock-registry-password"));
 
     const by = (id: string) => out.evaluation.findings.find((f) => f.checkId === id && !f.pass)!;
     assert.equal(by("TED-001").severity, "critical");

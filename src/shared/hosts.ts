@@ -9,10 +9,12 @@
 // vulnerability IDs, never anything else read from the server.
 
 import type { ProviderId } from "./providers.ts";
+import type { MaybeExploitation } from "./exploitation.ts";
 
 export type HostVulnSeverity = "critical" | "high" | "medium" | "low" | "unknown";
 
-export interface HostVuln {
+/** How likely it is to be exploited (FIRST's EPSS, public exploits) is joined by the scan, as `kev` is, and absent when not known. */
+export interface HostVuln extends MaybeExploitation {
   /** The CVE when there is one, else the advisory's own ID. */
   id: string;
   /** The same vulnerability's other IDs (the distribution's advisory, a GitHub advisory). */

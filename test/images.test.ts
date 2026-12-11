@@ -18,10 +18,28 @@ import {
   MOCK_ALIBABA_TOKEN,
   mockAlibaba,
 } from "../dev/mock/alibaba.ts";
-import { installMockAws, MOCK_AWS_ACCOUNT, MOCK_AWS_REGISTRY_PASSWORD, MOCK_AWS_TOKEN, mockAws } from "../dev/mock/aws.ts";
+import {
+  installMockAws,
+  MOCK_AWS_ACCOUNT,
+  MOCK_AWS_PROVENANCE,
+  MOCK_AWS_REGISTRY_PASSWORD,
+  MOCK_AWS_STATEMENT_LAYER,
+  MOCK_AWS_TOKEN,
+  mockAws,
+} from "../dev/mock/aws.ts";
 import { mockKube } from "../dev/mock/kubernetes.ts";
 import { installMockCloudflare } from "../dev/mock/cloudflare.ts";
-import { installMockGithub, MOCK_GHCR_DIGEST, MOCK_GHCR_TOKEN, MOCK_GITHUB_ACCOUNT, mockGithub } from "../dev/mock/github.ts";
+import {
+  installMockGithub,
+  MOCK_GHCR_DIGEST,
+  MOCK_GHCR_PROVENANCE,
+  MOCK_GHCR_STATEMENT_LAYER,
+  MOCK_GHCR_STORAGE,
+  MOCK_GHCR_TOKEN,
+  MOCK_GITHUB_ACCOUNT,
+  mockGithub,
+} from "../dev/mock/github.ts";
+import { attestationManifest, digestOf, maxStatement, minStatement, MOCK_PROVENANCE_SECRETS, MOCK_SBOM_LAYER } from "../dev/mock/provenance.ts";
 import { seedAccount, seedAlibaba, seedAws, seedGithub } from "../dev/mock/accounts.ts";
 import {
   MOCK_DIGEST,
@@ -35,25 +53,30 @@ import {
 } from "../dev/mock/trivy.ts";
 import { lastError, scannerCpus, shortChain } from "../src/core/anchore.ts";
 import { supportOf } from "../src/core/eol.ts";
-import { buildersOf, imageCheckMeta } from "../src/core/image-checks.ts";
+import { buildersFor, buildersOf, imageCheckMeta } from "../src/core/image-checks.ts";
 import {
   baseLayerCount,
   imageCacheKey,
+  ImageFinder,
   INDEX_KEY,
   inScanOrder,
   parseReport,
   pickImages,
   readInScan,
   reduceReport,
+  runningIn,
   runtimesIn,
   sbomCacheKey,
   scanImages,
+  WorkloadIndex,
   type ImageTarget,
   type RegistryImage,
 } from "../src/core/images.ts";
+import { attestationOf, indexParts, MAX_STATEMENT_BYTES, PROVENANCE_FORMAT, PROVENANCE_KEY, provenanceFrom, reduceProvenance } from "../src/core/provenance.ts";
 import { trivy, trivyFailure, trivyLimits, TrivyError } from "../src/core/trivy.ts";
 import { imageBuilds } from "../src/core/sbom/builds.ts";
-import { Abandoned, fixPlaces, imagesView, inSlices, SLICE_MS, vulnPage } from "../src/server/images.ts";
+import { groupsOf, HAS_WIDTH, HIT_WIDTH, IndexBuilder, INDEX_FORMAT, packIndex, readIndex, type StoredIndex } from "../src/core/image-index.ts";
+import { Abandoned, fixPlaces, forgetImages, imagesView, inSlices, SLICE_MS, vulnPage } from "../src/server/images.ts";
 import type { RepoDependencies } from "../src/shared/dependencies.ts";
 import {
   buildMatches,
@@ -64,7 +87,9 @@ import {
   type ComponentRow,
   type ImageEntry,
   type ImageList,
+  type ImageProvenance,
   type ImageRow,
+  type ImageBuildLink,
   type ImageScan,
   type ImagesResponse,
   type ImagesSnapshot,
@@ -593,6 +618,377 @@ test("nothing names the builder: one repository of the entity with the image rep
   assert.deepEqual(said, [{ repo: "example/billing", how: "label", workflow: null }]);
 });
 
+test("a build attestation is reduced to the source repository, the commit and the images the build pulled, and nothing else of it", async () => {
+  const d = (c: string) => `sha256:${c.repeat(64)}`;
+  const build = {
+    repo: "example/shop",
+    revision: "a".repeat(40),
+    images: [
+      { purl: "node@22-alpine", digest: d("1") },
+      { purl: "ghcr.io/example/base@1.2", digest: d("2") },
+    ],
+    subject: d("3"),
+  };
+  const kept: ImageProvenance = {
+    source: "https://github.com/example/shop",
+    revision: "a".repeat(40),
+    images: [
+      { name: "docker.io/library/node:22-alpine", digest: d("1") },
+      { name: "ghcr.io/example/base:1.2", digest: d("2") },
+    ],
+  };
+  // Everything `mode=max` records is in the statement, and none of it is in what is kept.
+  const max = maxStatement(build);
+  assert.deepEqual(reduceProvenance(JSON.parse(max)), kept, "SLSA v1, with the remote's token cut and BuildKit's own tools left out");
+  for (const secret of Object.values(MOCK_PROVENANCE_SECRETS)) {
+    assert.ok(max.includes(secret), `the statement holds ${secret}`);
+    assert.ok(!JSON.stringify(reduceProvenance(JSON.parse(max))).includes(secret), `never kept: ${secret}`);
+  }
+  assert.deepEqual(Object.keys(reduceProvenance(JSON.parse(max))!).sort(), ["images", "revision", "source"]);
+  assert.deepEqual(
+    reduceProvenance(JSON.parse(minStatement(build))),
+    kept,
+    "SLSA v0.2: a remote in its SSH form, and a checkout with changes is still that commit",
+  );
+
+  // A build straight from a git address has no checkout: the address is its context, and the commit the context's digest.
+  const fromGit = (config: unknown, deps: unknown[] = []) =>
+    reduceProvenance({
+      predicateType: "https://slsa.dev/provenance/v1",
+      predicate: { buildDefinition: { externalParameters: { configSource: config }, resolvedDependencies: deps } },
+    });
+  assert.deepEqual(fromGit({ uri: "https://github.com/example/shop.git#refs/tags/v1.2.0", digest: { sha1: "b".repeat(40) }, path: "Dockerfile" }), {
+    source: "https://github.com/example/shop",
+    revision: "b".repeat(40),
+    images: [],
+  });
+  assert.equal(fromGit({ uri: `https://github.com/example/shop.git#${"c".repeat(40)}:docker` })?.revision, "c".repeat(40), "or the commit the address names");
+  assert.equal(fromGit({ uri: "https://github.com/example/shop.git#main" })?.revision, null, "a branch is not a commit");
+  assert.equal(fromGit({ uri: "https://downloads.example/context.tar.gz" }), null, "an archive names no repository");
+  // An image named by its digest alone, a custom frontend, a download that looks like an image, and a commit that isn't one.
+  const odd = reduceProvenance({
+    predicateType: "https://slsa.dev/provenance/v0.2",
+    predicate: {
+      materials: [
+        { uri: `pkg:docker/alpine?digest=${d("4")}` },
+        { uri: "pkg:docker/example/frontend@1", digest: { sha256: "5".repeat(64) } },
+        { uri: "pkg:npm/left-pad@1.0.0", digest: { sha256: "6".repeat(64) } },
+        { uri: "pkg:docker/not an image@1" },
+        { uri: "pkg:docker/alpine@3.20?platform=linux%2Famd64", digest: { sha256: "not-a-digest" } },
+      ],
+      invocation: { parameters: { args: { source: "example/frontend:1" } } },
+      metadata: { "https://mobyproject.org/buildkit@v1#metadata": { vcs: { source: "https://gitlab.example/team/shop?private_token=abc", revision: "main" } } },
+    },
+  });
+  assert.deepEqual(odd, {
+    source: "https://gitlab.example/team/shop",
+    revision: null,
+    images: [
+      { name: "docker.io/library/alpine", digest: d("4") },
+      { name: "docker.io/library/alpine:3.20", digest: null },
+    ],
+  });
+  assert.equal(reduceProvenance({ predicateType: "https://spdx.dev/Document", predicate: { name: "sbom" } }), null, "an SBOM is not provenance");
+  assert.equal(reduceProvenance({ predicateType: "https://slsa.dev/provenance/v1", predicate: { buildDefinition: {} } }), null, "nothing to keep");
+  const many = Array.from({ length: 40 }, (_, n) => ({ uri: `pkg:docker/example/stage-${n}@1` }));
+  assert.equal(
+    reduceProvenance({ predicateType: "https://slsa.dev/provenance/v0.2", predicate: { materials: many } })!.images.length,
+    8,
+    "a bounded number of images",
+  );
+
+  // Of an attestation's layers only the provenance statement is asked for, never the SBOM beside it.
+  const manifest = attestationManifest(max, "https://slsa.dev/provenance/v1");
+  const asked: string[] = [];
+  const read = (text: string) => async (layer: { digest: string }) => {
+    asked.push(layer.digest);
+    return new Uint8Array(Buffer.from(text));
+  };
+  assert.deepEqual(await provenanceFrom(manifest, read(max)), kept);
+  assert.deepEqual(asked, [digestOf(max)]);
+  assert.ok(!asked.includes(MOCK_SBOM_LAYER));
+  assert.equal(await provenanceFrom(manifest, read(minStatement(build))), null, "bytes that aren't the statement the manifest names say nothing");
+  asked.length = 0;
+  const layers = manifest.layers as { size: number; annotations: Record<string, string> }[];
+  assert.equal(await provenanceFrom({ ...manifest, layers: [layers[0]] }, read(max)), null, "an attestation with only an SBOM");
+  assert.equal(
+    await provenanceFrom({ ...manifest, layers: [{ ...layers[1], size: MAX_STATEMENT_BYTES + 1 }] }, read(max)),
+    null,
+    "a statement too large to read",
+  );
+  assert.equal(await provenanceFrom({ ...manifest, layers: [{ ...layers[1], size: undefined }] }, read(max)), null, "or one that doesn't say its size");
+  assert.deepEqual(asked, [], "none of which is asked for");
+  await assert.rejects(
+    provenanceFrom(manifest, async () => {
+      throw new Error("refused");
+    }),
+    /refused/,
+    "a layer that couldn't be had is not an answer: the next scan asks again",
+  );
+  // A signed statement is read through its envelope.
+  const envelope = JSON.stringify({ payloadType: "application/vnd.in-toto+json", payload: Buffer.from(max).toString("base64"), signatures: [] });
+  assert.deepEqual(await provenanceFrom(attestationManifest(envelope, "https://slsa.dev/provenance/v1"), read(envelope)), kept);
+
+  // An index names one attestation per platform: the one about the image Trivy scans is read.
+  const parts = indexParts([
+    { digest: d("7"), platform: { os: "linux", architecture: "arm64" } },
+    { digest: d("8"), platform: { os: "linux", architecture: "amd64" } },
+    {
+      digest: d("9"),
+      platform: { os: "unknown", architecture: "unknown" },
+      annotations: { "vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": d("7") },
+    },
+    {
+      digest: d("a"),
+      platform: { os: "unknown", architecture: "unknown" },
+      annotations: { "vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": d("8") },
+    },
+  ]);
+  assert.equal(attestationOf(parts), d("a"));
+  assert.equal(attestationOf(parts.slice(0, 3)), d("9"), "else the one there is");
+  assert.equal(attestationOf(parts.slice(0, 2)), null);
+  assert.deepEqual(
+    parts.filter((p) => p.platform).map((p) => p.platform),
+    ["linux/arm64", "linux/amd64"],
+  );
+});
+
+test("the build attestation names an image's builder before its label, and before a guess by its name", () => {
+  const image = (repository: string, source: string | null) =>
+    ({
+      repository,
+      registry: "111122223333.dkr.ecr.eu-west-1.amazonaws.com",
+      linkedRepo: null,
+      summary: null,
+      ...(source ? { provenance: { source, revision: null, images: [] } } : {}),
+    }) as unknown as ImageEntry;
+  const repos = ["example/payments", "example/platform"];
+  assert.deepEqual(buildersOf(image("payments", null), null, [], repos), [{ repo: "example/payments", how: "name", workflow: null }]);
+  assert.deepEqual(
+    buildersOf(image("payments", "https://github.com/Example/Platform"), null, [], repos),
+    [{ repo: "example/platform", how: "attestation", workflow: null }],
+    "built from a monorepo: the name would have named the wrong repository",
+  );
+  assert.deepEqual(
+    buildersOf(image("payments", "https://github.com/example/platform"), { source: "https://github.com/example/base-images" }, [], repos),
+    [
+      { repo: "example/platform", how: "attestation", workflow: null },
+      { repo: "example/base-images", how: "label", workflow: null },
+    ],
+    "a label can be one the base image carried: the attestation is about this build, and comes first",
+  );
+  assert.deepEqual(
+    buildersOf(image("payments", "https://github.com/example/platform"), { source: "https://github.com/example/platform" }, [], repos),
+    [{ repo: "example/platform", how: "attestation", workflow: null }],
+    "when both say the same, it is listed once",
+  );
+  assert.deepEqual(
+    buildersOf(image("payments", "https://gitlab.example/team/platform"), null, [], repos),
+    [{ repo: "example/payments", how: "name", workflow: null }],
+    "a source that isn't on GitHub names no repository Keelson can link",
+  );
+});
+
+test("many images are matched to workloads, references and builders by name once, with the answers of asking each in turn", () => {
+  const ECR = "111122223333.dkr.ecr.eu-west-1.amazonaws.com";
+  const d = (c: string) => `sha256:${c.repeat(64)}`;
+  const entry = (registry: string, repository: string, digest: string | null, tags: string[]) =>
+    ({ registry, repository, digest, tags, linkedRepo: null, summary: null }) as unknown as ImageEntry;
+  const images = [
+    entry(ECR, "web", d("a"), ["1.4.2", "latest"]),
+    entry(ECR, "web", d("b"), ["1.4.1"]),
+    entry(ECR, "web", d("c"), []),
+    entry(ECR, "team/web", d("a"), ["latest"]),
+    entry("docker.io", "library/nginx", d("d"), ["1.27", "latest"]),
+    entry("ghcr.io", "example/web", d("e"), ["main"]),
+    entry("ghcr.io", "example/web", null, ["edge"]),
+  ];
+  const containers = [
+    `${ECR}/web:1.4.2`,
+    `${ECR}/web`,
+    `${ECR}/web@${d("c")}`,
+    `${ECR}/web:1.4.1@${d("b")}`,
+    `${ECR}/web:gone`,
+    `${ECR}/web@${d("f")}`,
+    `${ECR}/team/web:latest`,
+    // One registry under its several names.
+    "nginx",
+    "nginx:1.27",
+    "docker.io/library/nginx:latest",
+    `index.docker.io/library/nginx@${d("d")}`,
+    "registry-1.docker.io/library/nginx:1.26",
+    "ghcr.io/example/web:main",
+    "ghcr.io/example/web:edge",
+    "ghcr.io/example/other:main",
+    "not an image reference",
+    "",
+  ];
+  const workloads = containers.map(
+    (image, n) =>
+      ({
+        kind: "Service",
+        name: `w${n}`,
+        containers: [{ name: "app", image }, ...(n % 3 ? [] : [{ name: "side", image: containers[(n + 5) % containers.length] }])],
+      }) as unknown as WorkloadLink,
+  );
+  const index = new WorkloadIndex(workloads);
+  const said = (uses: ReturnType<typeof runningIn>) => uses.map((u) => `${u.workload.name}/${u.container} ${u.image}`);
+  let running = 0;
+  for (const i of images) {
+    const plain = said(runningIn(i, workloads));
+    assert.deepEqual(said(index.running(i)), plain, `${i.repository} ${i.digest}`);
+    assert.deepEqual(said(runningIn(i, index)), plain);
+    running += plain.length;
+  }
+  assert.ok(running >= 14, `the workloads do run these images: ${running}`);
+  assert.deepEqual(said(index.running(entry(ECR, "nothing", null, ["latest"]))), []);
+
+  const finder = new ImageFinder(images.slice(0, 5));
+  for (const i of images.slice(5)) finder.add(i);
+  let found = 0;
+  for (const c of containers) {
+    const ref = parseImageRef(c);
+    if (!ref) continue;
+    const plain = images.find((i) => runsImage(ref, i));
+    assert.equal(finder.find(ref), plain, c);
+    if (plain) found++;
+  }
+  assert.ok(found >= 10);
+  assert.equal(new ImageFinder<ImageEntry>().find(parseImageRef("nginx")!), undefined);
+
+  // Who builds each: the workflows that push an image of its name are looked up by repository, the registry still decides.
+  const builds = [
+    { repo: "example/web", registry: ECR, repository: "web", workflow: "build.yml" },
+    { repo: "example/site", registry: null, kind: "ghcr", repository: "example/web", workflow: "site.yml" },
+    { repo: "example/elsewhere", registry: "registry.example.com", repository: "web", workflow: "x.yml" },
+    { repo: "example/any", registry: null, kind: null, repository: "team/web", workflow: null },
+  ] as unknown as ImageBuildLink[];
+  const repos = ["example/web", "example/nginx", "other/nginx"];
+  const all = buildersFor(builds, repos);
+  for (const i of images) {
+    const plain = builds.filter((b) => buildMatches(b, i)).map((b) => b.repo);
+    const got = all(i, null);
+    assert.deepEqual(got, buildersOf(i, null, builds, repos));
+    if (plain.length)
+      assert.deepEqual(
+        got.map((b) => [b.repo, b.how]),
+        plain.map((r) => [r, "workflow"]),
+        i.repository,
+      );
+    else assert.ok(got.every((b) => b.how === "name"));
+  }
+  assert.deepEqual(
+    all(images[0], null).map((b) => b.repo),
+    ["example/web"],
+    "not the workflow that pushes web to another registry",
+  );
+  assert.deepEqual(all(images[4], null), [], "two repositories are called nginx");
+});
+
+test("an index's numbers are packed for the cache and read back, grouped without a lookup per entry, and never trusted when damaged", () => {
+  const scan = (packages: [string, string, boolean?][], vulns: [string, string, string, string | null, boolean?][]) =>
+    ({
+      layers: ["sha256:l1"],
+      packages: packages.map(([name, version, base]) => ({ name, version, type: "deb", layer: "os", licenses: [], base: !!base })),
+      vulns: vulns.map(([id, pkg, version, fixedIn, kev]) => ({
+        id,
+        pkg,
+        version,
+        type: "deb",
+        layer: "os",
+        severity: "high",
+        cvss: 7.5,
+        kev: !!kev,
+        title: id,
+        url: null,
+        fixedIn,
+        base: false,
+      })),
+    }) as unknown as ImageScan;
+  const b = new IndexBuilder();
+  b.add(
+    "img:a",
+    scan(
+      [
+        ["openssl", "1.1.1d", true],
+        ["zlib", "1.2.11"],
+        ["zlib", "1.2.11"],
+      ],
+      [
+        ["CVE-1", "openssl", "1.1.1d", "1.1.1n", true],
+        ["CVE-2", "zlib", "1.2.11", null],
+      ],
+    ),
+  );
+  b.add(
+    "img:b",
+    scan(
+      [["zlib", "1.2.11"]],
+      [
+        ["CVE-2", "zlib", "1.2.11", null],
+        ["CVE-3", "curl", "7.58.0", "7.58.9"],
+      ],
+    ),
+  );
+  b.add("img:c", scan([], []));
+  const index = b.done();
+  assert.equal(index.format, INDEX_FORMAT);
+  assert.deepEqual(index.keys, ["img:a", "img:b", "img:c"]);
+  assert.deepEqual(
+    index.packages.map((p) => p.name),
+    ["openssl", "zlib", "curl"],
+    "a package two lock files list is in an image once, and one only a vulnerability names is in it too",
+  );
+  assert.deepEqual([...index.has], [0, 0, 1, 0, 1, 0, 1, 1, 0, 1, 2, 0]);
+  assert.equal(index.hits.length, 4 * HIT_WIDTH);
+  assert.ok(index.vulns[0].kev && !index.vulns[1].kev);
+
+  // The cache holds the numbers as one string each, a fraction of the digits a list of them takes.
+  const stored = packIndex(index);
+  assert.ok(typeof stored.has === "string" && typeof stored.hits === "string");
+  assert.equal(Buffer.from(stored.has as string, "base64").readUInt32LE(4 * 7), 1, "little-endian, whatever the machine");
+  const back = readIndex(JSON.parse(JSON.stringify(stored)))!;
+  assert.deepEqual([...back.has], [...index.has]);
+  assert.deepEqual([...back.hits], [...index.hits]);
+  assert.deepEqual({ ...back, has: null, hits: null }, { ...index, has: null, hits: null });
+  // One written before the numbers were packed is read as it is.
+  const old = readIndex({ ...index, format: 1, has: [...index.has], hits: [...index.hits] })!;
+  assert.deepEqual([[...old.has], [...old.hits], old.format], [[...index.has], [...index.hits], 1]);
+
+  // By package and by vulnerability: each group's entries, in the order listed.
+  const entries = (list: Uint32Array, width: number, field: number, groups: number) => {
+    const { start, at } = groupsOf(list, width, field, groups);
+    return Array.from({ length: groups }, (_, g) => [...at.subarray(start[g], start[g + 1])]);
+  };
+  const plain = (list: Uint32Array, width: number, field: number, groups: number) =>
+    Array.from({ length: groups }, (_, g) => Array.from({ length: list.length / width }, (_, n) => n * width).filter((n) => list[n + field] === g));
+  for (const [list, width, field, groups] of [
+    [index.has, HAS_WIDTH, 1, index.packages.length],
+    [index.has, HAS_WIDTH, 0, index.keys.length],
+    [index.hits, HIT_WIDTH, 2, index.vulns.length],
+    [index.hits, HIT_WIDTH, 0, index.keys.length],
+    [index.hits, HIT_WIDTH, 1, index.packages.length],
+    [new Uint32Array(0), HIT_WIDTH, 2, 3],
+  ] as const)
+    assert.deepEqual(entries(list, width, field, groups), plain(list, width, field, groups));
+  assert.deepEqual(entries(index.hits, HIT_WIDTH, 2, index.vulns.length), [[0], [5, 10], [15]], "CVE-2 is in two images");
+  assert.deepEqual(entries(index.hits, HIT_WIDTH, 0, index.keys.length)[2], [], "an image with nothing in it");
+
+  // Anything that doesn't add up is made again, not read: a number outside its list would name another image's package.
+  const bad = (change: Partial<StoredIndex>) => readIndex({ ...stored, ...change });
+  assert.equal(bad({ format: 99 }), null);
+  assert.equal(bad({ has: [0, 0] }), null, "not whole entries");
+  assert.equal(bad({ has: [3, 0, 0] }), null, "an image the index doesn't list");
+  assert.equal(bad({ has: [0, 3, 0] }), null);
+  assert.equal(bad({ hits: [0, 0, 3, 0, 0] }), null, "a vulnerability it doesn't list");
+  assert.equal(bad({ hits: [0, 0, 0, 9, 0] }), null);
+  assert.equal(bad({ hits: "AAAA" }), null, "bytes that aren't whole numbers");
+  assert.equal(bad({ hits: 7 as unknown as string }), null);
+  assert.equal(bad({ keys: null as unknown as string[] }), null);
+  assert.equal(readIndex(null), null);
+  assert.ok(bad({ has: [], hits: "" }), "an empty index is an index");
+});
+
 test("a scan asks for an arm64-only image by its own platform, and forgets what turns out not to be an image", async () => {
   const { installMockTrivy } = await import("../dev/mock/trivy.ts");
   const asked: string[] = [];
@@ -971,6 +1367,179 @@ test("a scan always reads what runs and each repository's latest image, and hand
   }
 });
 
+test("after a newer database a scan matches the images in use and each repository's latest again, and leaves old builds to the background, which pulls none", async () => {
+  const { installMockTrivy } = await import("../dev/mock/trivy.ts");
+  const short = (ref: string) =>
+    ref
+      .split("/")
+      .pop()!
+      .replace(/@sha256:(..).*/, "@$1");
+  const pulled: string[] = [];
+  const matched: string[] = [];
+  const options: MockTrivyOptions = { db: "2026-11-01T00:00:00Z", onImage: (ref) => pulled.push(short(ref)), onMatch: (name) => matched.push(short(name)) };
+  const restore = installMockTrivy(options);
+  try {
+    const store = new Map<string, unknown>();
+    const cache = {
+      get: <T>(k: string) => (store.has(k) ? (structuredClone(store.get(k)) as T) : null),
+      put: (k: string, v: unknown) => void store.set(k, structuredClone(v)),
+      keys: (prefix: string) => [...store.keys()].filter((k) => k.startsWith(prefix)),
+      delete: (k: string) => void store.delete(k),
+    };
+    const target = (repository: string, digest: string, tag: string, priority: number, more: Partial<ImageTarget>): ImageTarget => ({
+      registry: ECR,
+      repository,
+      region: "eu-west-1",
+      digest,
+      tags: [tag],
+      pushedAt: null,
+      pulledAt: null,
+      public: false,
+      own: true,
+      why: [],
+      priority,
+      latest: false,
+      login: async () => ({ username: "AWS", password: "x" }),
+      ...more,
+    });
+    // Two old builds nothing uses, the image a service runs, and a repository's latest nothing runs.
+    const old = target("web", MOCK_DIGEST.webOld, "1.4.1", 20, { background: true });
+    const older = target("api", MOCK_DIGEST.api, "2026.10.1", 10, { background: true });
+    const running = target("web", MOCK_DIGEST.web, "1.4.2", 120, { latest: true });
+    const targets = [old, running, older, target("tools", MOCK_DIGEST.tools, "latest", 40, { latest: true })];
+    const start = Date.parse("2026-11-01T06:00:00Z");
+    const day = 86_400_000;
+    const scan = (now: number) => scanImages(targets, { repositories: 3, cache, toolDir: null, onProgress: () => {}, note: () => {}, now });
+    const reset = () => [pulled, matched].forEach((l) => l.splice(0));
+
+    // Everything is read once: what matters by the scan, the old builds by the background.
+    const first = await scan(start);
+    assert.deepEqual([first.later?.total, first.later?.checks, first.snapshot.behind], [2, 0, 0], "a build never read is to pull, not to check");
+    await first.later!.run({ stop: () => false, now: () => start });
+    assert.deepEqual(pulled, ["web@a1", "tools@c3", "web@a0", "api@b2"]);
+    const same = await scan(start + 3600_000);
+    assert.deepEqual([same.later, same.snapshot.checked, same.snapshot.behind, matched], [null, 4, 0, []], "the same database has nothing to match anywhere");
+
+    // A newer database knows a new vulnerability in the running image and one in an old build.
+    reset();
+    options.db = "2026-11-04T00:00:00Z";
+    options.published = [
+      {
+        image: /web@sha256:a1/,
+        vuln: { id: "CVE-2026-99001", pkg: "mock-libc@2.28-10", severity: "CRITICAL", fix: "2.28-11", title: "Published after the scan." },
+      },
+      {
+        image: /web@sha256:a0/,
+        vuln: { id: "CVE-2026-99002", pkg: "mock-zlib@1.2.11-1", severity: "HIGH", fix: "1.2.11-2", title: "Published after the build." },
+      },
+    ];
+    const third = await scan(start + 3 * day);
+    assert.deepEqual([pulled, matched], [[], ["web@a1", "tools@c3"]], "the scan's own Trivy runs are for what is in use and each repository's latest");
+    assert.deepEqual([third.snapshot.pulled, third.snapshot.checked, third.snapshot.waiting, third.snapshot.behind], [0, 2, 0, 2]);
+    assert.ok(cache.get<ImageScan>(imageCacheKey(running))!.vulns.some((v) => v.id === "CVE-2026-99001"));
+    // An old build keeps what the last database said of it, and is still listed and read by the checks.
+    const before = cache.get<ImageScan>(imageCacheKey(old))!;
+    assert.equal(before.dbUpdated, "2026-11-01T00:00:00Z");
+    assert.ok(!before.vulns.some((v) => v.id === "CVE-2026-99002"));
+    assert.ok(third.snapshot.images.every((i) => i.summary));
+    assert.ok(third.scans.get(imageCacheKey(old)));
+    assert.deepEqual([third.later?.total, third.later?.checks], [2, 2]);
+
+    // The background matches one, gives way to a scan that was asked for, and goes on later. It pulls nothing.
+    reset();
+    let asked = 0;
+    assert.deepEqual(await third.later!.run({ stop: () => asked++ > 0, now: () => start + 3 * day }), { finished: false, read: 1 });
+    assert.deepEqual([pulled, matched], [[], ["web@a0"]]);
+    const after = cache.get<ImageScan>(imageCacheKey(old))!;
+    assert.deepEqual(
+      [after.dbUpdated, after.scannedAt, after.vulns.some((v) => v.id === "CVE-2026-99002"), after.vulns.find((v) => v.id === MOCK_KEV)?.kev],
+      ["2026-11-04T00:00:00Z", before.scannedAt, true, true],
+      "matched against the newer database, read once, with CISA's list applied",
+    );
+    assert.deepEqual(await third.later!.run({ stop: () => false }), { finished: true, read: 2 });
+    assert.deepEqual([pulled, matched], [[], ["web@a0", "api@b2"]]);
+
+    // The scan that follows has nothing to match: every image is the current database's.
+    reset();
+    const fourth = await scan(start + 3 * day + 3600_000);
+    assert.deepEqual([pulled, matched, fourth.later, fourth.snapshot.checked, fourth.snapshot.behind], [[], [], null, 4, 0]);
+    assert.ok(
+      fourth.scans.get(imageCacheKey(old))!.vulns.some((v) => v.id === "CVE-2026-99002"),
+      "and the checks read what the background found",
+    );
+
+    // An old build whose bill of materials is gone, or that Trivy can no longer match, is pulled by the background instead.
+    reset();
+    options.db = "2026-11-07T00:00:00Z";
+    store.delete(sbomCacheKey(imageCacheKey(older)));
+    const fifth = await scan(start + 6 * day);
+    assert.deepEqual([fifth.snapshot.behind, fifth.snapshot.waiting, fifth.later?.checks, fifth.later?.total], [1, 1, 1, 2]);
+    options.matchFails = true;
+    await fifth.later!.run({ stop: () => false });
+    assert.deepEqual([matched.slice(2), pulled], [["web@a0"], ["web@a0", "api@b2"]]);
+
+    // A database that doesn't say when it was built can't tell a matched image from one that is behind: the scan matches
+    // every image itself, as before, or the scan after the background would find the old builds behind again.
+    reset();
+    options.matchFails = false;
+    const realVersion = trivy.version;
+    trivy.version = async () => ({ version: "0.0.0-mock", dbUpdated: null, dbSchema: 2 });
+    try {
+      const sixth = await scan(start + 7 * day);
+      assert.deepEqual([sixth.snapshot.behind, sixth.later, matched.length], [0, null, 4]);
+    } finally {
+      trivy.version = realVersion;
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("a scan over thousands of stored images gives the server a turn every few milliseconds", async () => {
+  const { pacer } = await import("../src/core/images.ts");
+  // The longest the loop kept a timer waiting: a loop that never gives way keeps it for its whole length.
+  const worstGap = async (work: () => Promise<void>): Promise<number> => {
+    let last = performance.now();
+    let worst = 0;
+    const probe = setInterval(() => {
+      const now = performance.now();
+      worst = Math.max(worst, now - last);
+      last = now;
+    }, 1);
+    await new Promise((r) => setTimeout(r, 5));
+    worst = 0;
+    last = performance.now();
+    await work();
+    await new Promise((r) => setTimeout(r, 5));
+    clearInterval(probe);
+    return worst;
+  };
+  const busy = (ms: number) => {
+    const until = performance.now() + ms;
+    while (performance.now() < until);
+  };
+  const breathe = pacer(5);
+  // Each time it gives way it asks for a turn after whatever else is waiting.
+  const realImmediate = globalThis.setImmediate;
+  let turns = 0;
+  globalThis.setImmediate = ((fn: () => void) => {
+    turns++;
+    return realImmediate(fn);
+  }) as typeof setImmediate;
+  try {
+    const gap = await worstGap(async () => {
+      for (let i = 0; i < 150; i++) {
+        await breathe();
+        busy(1);
+      }
+    });
+    assert.ok(gap < 100, `150 ms of work never kept the server waiting for long (${gap.toFixed(0)} ms)`);
+    assert.ok(turns >= 8 && turns <= 40, `it gave way now and then, not at every step (${turns} times)`);
+  } finally {
+    globalThis.setImmediate = realImmediate;
+  }
+});
+
 describe("image scans against the mocked platforms", () => {
   let restore: () => void = () => {};
   const pulls: { ref: string; login: string | null; platform: string | null }[] = [];
@@ -1053,7 +1622,9 @@ describe("image scans against the mocked platforms", () => {
       for (const secret of [MOCK_IMAGE_ENV_SECRET, MOCK_IMAGE_FILE_SECRET, MOCK_IMAGE_BUILD_SECRET, MOCK_IMAGE_LABEL, MOCK_AWS_REGISTRY_PASSWORD])
         assert.ok(!stored.includes(secret), `never stored: ${secret}`);
       assert.equal(cached.length, 6);
-      const index = t.repo.cache.get<{ keys: string[]; has: number[]; hits: number[] }>(MOCK_AWS_ACCOUNT, INDEX_KEY)!;
+      const packed = t.repo.cache.get<StoredIndex>(MOCK_AWS_ACCOUNT, INDEX_KEY)!;
+      assert.ok(typeof packed.has === "string" && typeof packed.hits === "string", "its lists of numbers are stored packed, not as JSON numbers");
+      const index = readIndex(packed)!;
       assert.equal(index.keys.length, 6, "what is in which image is kept in one compact index for the lists across images");
       assert.ok(index.has.length % 3 === 0 && index.hits.length % 5 === 0 && index.hits.length > 0);
 
@@ -1118,7 +1689,7 @@ describe("image scans against the mocked platforms", () => {
       await reading;
       const status = await t.json("/api/scan/status?scope=all");
       assert.equal(status.running, false);
-      assert.deepEqual(status.background, { accountId: MOCK_AWS_ACCOUNT, done: 0, total: 2, queued: 0, inScope: true });
+      assert.deepEqual(status.background, { accountId: MOCK_AWS_ACCOUNT, done: 0, total: 2, checking: false, queued: 0, inScope: true });
       assert.equal((await t.json(`/api/scan/status?scope=a:${other.id}`)).background.inScope, false, "another view isn't told its images are being read");
       const outsider = t.limitedAs("viewer", [other.entityId]);
       assert.equal((await outsider.json("/api/scan/status?scope=all")).background, null, "someone who can't see the account isn't told of it at all");
@@ -1149,6 +1720,72 @@ describe("image scans against the mocked platforms", () => {
       mockTrivy.beforeImage = null;
       mockAws.oldBuildPulled = false;
       trivyLimits.totalSeconds = limit;
+      t.cleanup();
+    }
+  });
+
+  test("after a newer database old builds are checked in the background, the status says so, and the account is scanned once more", async () => {
+    const { mockBuilt } = await import("../dev/mock/anchore.ts");
+    const built = mockBuilt.trivy;
+    const match = trivy.match;
+    let release = () => {};
+    const held = new Promise<void>((done) => {
+      release = done;
+    });
+    let reached = () => {};
+    const checking = new Promise<void>((done) => {
+      reached = done;
+    });
+    const matched: string[] = [];
+    // The old builds' matches wait, so the status can be asked for while the background is on one.
+    trivy.match = async (bin, sbom, toolDir) => {
+      const old = [MOCK_DIGEST.webOld, MOCK_DIGEST.webLeftover].find((d) => sbom.includes(d));
+      matched.push(old ? "old" : "in use");
+      if (old) {
+        reached();
+        await held;
+      }
+      return match(bin, sbom, toolDir);
+    };
+    // Everything is read once: the scan, the background's pulls, and the scan that follows them.
+    const t = await entity("aws");
+    try {
+      const before = t.repo.scans.latest(MOCK_AWS_ACCOUNT)!;
+      assert.deepEqual([before.snap.images!.waiting, before.snap.images!.behind, matched], [0, 0, []]);
+      const scansBefore = ((await t.json("/api/scans?scope=all")).scans as unknown[]).length;
+      pulls.length = 0;
+
+      mockBuilt.trivy = "2027-01-02T00:00:00.000Z";
+      await t.scanner.start("test", [MOCK_AWS_ACCOUNT]).done;
+      const scan = t.repo.scans.latest(MOCK_AWS_ACCOUNT)!;
+      assert.equal(scan.snap.images!.behind, 2, "the old tag and the untagged leftover keep the last database's answer");
+      assert.equal(scan.snap.images!.waiting, 0);
+      assert.ok(scan.snap.images!.checked! > 0 && !matched.slice(0, scan.snap.images!.checked!).includes("old"), "the scan matched what is in use itself");
+      assert.equal((await t.json("/api/images?scope=all")).summary.behind, 2);
+
+      await checking;
+      const status = await t.json("/api/scan/status?scope=all");
+      assert.equal(status.running, false);
+      assert.deepEqual(status.background, { accountId: MOCK_AWS_ACCOUNT, done: 0, total: 2, checking: true, queued: 0, inScope: true });
+
+      release();
+      await t.scanner.idle();
+      const scans = (await t.json("/api/scans?scope=all")).scans as { trigger: string; status: string }[];
+      assert.deepEqual(
+        scans.slice(0, scans.length - scansBefore).map((s) => `${s.trigger} ${s.status}`),
+        ["images done", "test done"],
+        "one more scan, once the background has checked them",
+      );
+      const after = t.repo.scans.latest(MOCK_AWS_ACCOUNT)!;
+      assert.deepEqual([after.snap.images!.behind, after.snap.images!.waiting, after.snap.images!.pulled], [0, 0, 0]);
+      assert.equal(matched.filter((m) => m === "old").length, 2, "each old build was matched once, by the background");
+      assert.deepEqual(pulls, [], "and nothing was pulled for any of it");
+      assert.equal(t.scanner.background, null);
+    } finally {
+      release();
+      await t.scanner.idle();
+      trivy.match = match;
+      mockBuilt.trivy = built;
       t.cleanup();
     }
   });
@@ -1330,6 +1967,162 @@ describe("image scans against the mocked platforms", () => {
     }
   });
 
+  test("an index's build attestation is read on ECR: it names the builder, the commit and what the build pulled, and nothing else of it is stored", async () => {
+    restore();
+    const links: string[] = [];
+    const manifests: string[] = [];
+    const storage: { host: string; method: string; auth: string; signed: boolean }[] = [];
+    mockKube.workloads = false;
+    const off = installMockAws({
+      onRequest: (u, init) => {
+        const target = new Headers(init?.headers).get("x-amz-target") ?? "";
+        const body = typeof init?.body === "string" && init.body.startsWith("{") ? JSON.parse(init.body) : {};
+        if (target.endsWith(".GetDownloadUrlForLayer")) links.push(String(body.layerDigest));
+        if (target.endsWith(".BatchGetImage")) manifests.push(...(body.imageIds as { imageDigest: string }[]).map((i) => i.imageDigest));
+        if (u.hostname.includes("starport-layer-bucket"))
+          storage.push({
+            host: u.hostname,
+            method: init?.method ?? "GET",
+            auth: new Headers(init?.headers).get("authorization") ?? "",
+            signed: !!u.searchParams.get("X-Amz-Signature"),
+          });
+      },
+    });
+    const t = makeApp({ background: true });
+    try {
+      seedAws(t.repo, t.vault, { entity: "Mock Group" });
+      await t.scanner.start("test").done;
+      await t.scanner.idle();
+      const kept: ImageProvenance = {
+        source: `https://github.com/${MOCK_AWS_PROVENANCE.repo}`,
+        revision: MOCK_AWS_PROVENANCE.revision,
+        images: [{ name: "docker.io/library/node:18-buster-slim", digest: MOCK_AWS_PROVENANCE.images[0].digest }],
+      };
+      const scan = t.repo.scans.latest(MOCK_AWS_ACCOUNT)!;
+      const images = scan.snap.images!.images;
+      assert.deepEqual(images.find((i) => i.digest === MOCK_DIGEST.web)!.provenance, kept);
+      assert.deepEqual(
+        images.filter((i) => i.provenance).map((i) => i.digest),
+        [MOCK_DIGEST.web],
+        "the builds pushed without an attestation have none",
+      );
+      // Read once, through the link ECR signs for that one layer, which is fetched without the access key.
+      assert.deepEqual(links, [MOCK_AWS_STATEMENT_LAYER], "the only layer ECR is asked a link for, in two scans, is the provenance statement");
+      assert.equal(manifests.filter((d) => d === MOCK_DIGEST.webAttestation).length, 1, "and its manifest is read once: it is named by a digest");
+      assert.deepEqual(storage, [{ host: `prod-eu-west-1-starport-layer-bucket.s3.eu-west-1.amazonaws.com`, method: "GET", auth: "", signed: true }]);
+      const cache = (prefix: string) => t.repo.cache.keys(MOCK_AWS_ACCOUNT, prefix).map((k) => [k, t.repo.cache.get(MOCK_AWS_ACCOUNT, k)]);
+      assert.deepEqual(cache(PROVENANCE_KEY), [[`${PROVENANCE_KEY}${ECR}/web@${MOCK_DIGEST.web}`, { format: PROVENANCE_FORMAT, provenance: kept }]]);
+      const stored = JSON.stringify({ snap: scan.snap, cache: cache(""), findings: t.repo.findings.forScan(scan.id, t.repo.settings.get().slaDays) });
+      for (const secret of [
+        ...Object.values(MOCK_PROVENANCE_SECRETS),
+        "x-access-token",
+        "release-assets.mock.example",
+        "buildkit-syft-scanner",
+        MOCK_SBOM_LAYER,
+      ])
+        assert.ok(!stored.includes(secret), `never stored: ${secret}`);
+
+      const web = (await imagesOf(t)).find((i) => i.repository === "web" && i.tags.includes("latest"))!;
+      assert.deepEqual(
+        web.builtBy.map((b) => `${b.repo} ${b.how} ${b.revision}`),
+        [`mock-org/web attestation ${MOCK_AWS_PROVENANCE.revision}`],
+      );
+      const detail = await t.json(`/api/images/detail?scope=all&id=${encodeURIComponent(web.id)}`);
+      assert.deepEqual([detail.base.names, detail.base.from], [["docker.io/library/node:18-buster-slim"], "attestation"]);
+      const built = (await findings(t)).find((f) => f.resource === "web" && f.checkId === "AIM-001")!.evidence!.chain!.find((s) => s.label === "Built by")!;
+      assert.equal(built.value, "mock-org/web (the image's build attestation)");
+    } finally {
+      t.cleanup();
+      off();
+    }
+
+    // Without the permission for the layer nothing is read and nothing fails: the label still names the builder.
+    const denied = installMockAws({ denyActions: ["GetDownloadUrlForLayer"] });
+    const d = makeApp({ background: true });
+    try {
+      seedAws(d.repo, d.vault, { entity: "Mock Group" });
+      await d.scanner.start("test").done;
+      await d.scanner.idle();
+      const scan = d.repo.scans.latest(MOCK_AWS_ACCOUNT)!;
+      assert.equal(scan.status, "done");
+      assert.ok(scan.snap.images!.images.every((i) => !i.provenance));
+      assert.deepEqual(d.repo.cache.keys(MOCK_AWS_ACCOUNT, PROVENANCE_KEY), [], "what couldn't be read isn't kept as an answer: the next scan asks again");
+      assert.deepEqual(
+        scan.snap.coverage!.filter((c) => !c.ok).map((c) => c.key),
+        [],
+        "no coverage gap of its own",
+      );
+      const web = (await imagesOf(d)).find((i) => i.repository === "web" && i.tags.includes("latest"))!;
+      assert.deepEqual(
+        web.builtBy.map((b) => `${b.repo} ${b.how}`),
+        ["mock-org/web label"],
+      );
+    } finally {
+      d.cleanup();
+      denied();
+      mockKube.workloads = true;
+      install();
+    }
+  });
+
+  test("a public package's build attestation is read on ghcr.io with its anonymous pull token, and its layer from GitHub's storage with none", async () => {
+    const asked: { host: string; path: string; method: string; auth: string }[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+      if (url.hostname === "ghcr.io" || url.hostname === MOCK_GHCR_STORAGE)
+        asked.push({ host: url.hostname, path: url.pathname, method: init?.method ?? "GET", auth: new Headers(init?.headers).get("authorization") ?? "" });
+      return real(input, init);
+    }) as typeof fetch;
+    const t = await entity("github");
+    try {
+      const kept: ImageProvenance = {
+        source: `https://github.com/${MOCK_GHCR_PROVENANCE.repo}`,
+        revision: MOCK_GHCR_PROVENANCE.revision,
+        images: [{ name: "docker.io/library/node:22-alpine", digest: MOCK_GHCR_PROVENANCE.images[0].digest }],
+      };
+      const scan = t.repo.scans.latest(MOCK_GITHUB_ACCOUNT)!;
+      const images = scan.snap.images!.images;
+      assert.deepEqual(
+        images.find((i) => i.digest === MOCK_DIGEST.ghcrWeb)!.provenance,
+        kept,
+        "the remote's SSH form and a checkout with changes read as the repository and its commit",
+      );
+      assert.deepEqual(
+        images.filter((i) => i.provenance).map((i) => i.digest),
+        [MOCK_DIGEST.ghcrWeb],
+        "an older build without one, and a private package, have none",
+      );
+      assert.ok(asked.every((a) => a.method === "GET"));
+      assert.deepEqual(
+        asked.filter((a) => a.path.includes("/blobs/")).map((a) => `${a.host} ${a.path.split("/").pop()} ${a.auth ? "token" : "no token"}`),
+        [`ghcr.io ${MOCK_GHCR_STATEMENT_LAYER} token`, `${MOCK_GHCR_STORAGE} ${MOCK_GHCR_STATEMENT_LAYER} no token`],
+        "one layer, the provenance statement: asked of ghcr.io with its anonymous token, fetched from GitHub's storage without it",
+      );
+      assert.ok(
+        asked.every((a) => a.auth === "" || a.auth === `Bearer ${MOCK_GHCR_TOKEN}`),
+        "never the App's token",
+      );
+      const cache = t.repo.cache.keys(MOCK_GITHUB_ACCOUNT, "").map((k) => [k, t.repo.cache.get(MOCK_GITHUB_ACCOUNT, k)]);
+      const stored = JSON.stringify({ snap: scan.snap, cache });
+      assert.ok(
+        !stored.includes("git@github.com") && !stored.includes("-dirty") && !stored.includes("buildkit-syft-scanner") && !stored.includes(MOCK_SBOM_LAYER),
+      );
+      const web = (await imagesOf(t)).find((i) => i.repository === "mock-org/web" && i.tags.includes("latest"))!;
+      assert.deepEqual(
+        web.builtBy.map((b) => `${b.repo} ${b.how} ${b.revision}`),
+        [`mock-org/web attestation ${MOCK_GHCR_PROVENANCE.revision}`],
+        "before the repository GitHub links the package to, which says the same",
+      );
+      const read = asked.length;
+      await t.scanner.start("again", [MOCK_GITHUB_ACCOUNT]).done;
+      assert.equal(asked.length, read, "an attestation is read once: it is named by a digest and never changes");
+    } finally {
+      globalThis.fetch = real;
+      t.cleanup();
+    }
+  });
+
   test("a Container Registry instance Keelson can't connect to is a gap that says the instance has an allowlist", async () => {
     restore();
     install({ unreachable: [/\.cr\.aliyuncs\.com/] });
@@ -1384,8 +2177,10 @@ describe("image scans against the mocked platforms", () => {
       assert.ok(web.workloads[0].byTag, "the service names a tag, which can move");
       assert.deepEqual(
         web.builtBy.map((b) => `${b.repo} ${b.how} ${b.accountId}`),
-        [`mock-org/web label ${MOCK_GITHUB_ACCOUNT}`],
+        [`mock-org/web attestation ${MOCK_GITHUB_ACCOUNT}`],
+        "its build attestation says so, and its label agrees",
       );
+      assert.equal(web.builtBy[0].revision, MOCK_AWS_PROVENANCE.revision, "with the commit it was built from");
       assert.deepEqual(
         by("aws", "api").builtBy.map((b) => `${b.repo} ${b.how} ${b.workflow}`),
         ["mock-org/api workflow .github/workflows/release.yml"],
@@ -1576,9 +2371,19 @@ describe("image scans against the mocked platforms", () => {
       assert.deepEqual((picked.rows as ImageVulnRow[]).map((v) => `${v.id} ${v.images.length}`).sort(), ["CVE-2026-90003 3", `${MOCK_KEV} 5`]);
       assert.equal((await t.call(`/api/images/list?scope=all&${Array.from({ length: 201 }, (_, i) => `key=${i}`).join("&")}`)).status, 400);
 
-      // What an image is built on: what it says itself, another image whose layers it starts with, or its repository's Dockerfiles.
-      assert.deepEqual(detail.base.names, ["node:20-alpine", "gcr.io/distroless/nodejs20"]);
-      assert.equal(detail.base.from, "dockerfile");
+      // What an image is built on: what it says itself, what its build attestation says the build pulled, another image
+      // whose layers it starts with, or its repository's Dockerfiles.
+      assert.deepEqual(detail.base.names, ["docker.io/library/node:18-buster-slim"]);
+      assert.equal(detail.base.from, "attestation");
+      const earlier = list.find((i) => i.provider === "aws" && i.repository === "web" && i.tags.includes("1.4.1"))!;
+      const old = await t.json(`/api/images/detail?scope=all&id=${encodeURIComponent(earlier.id)}`);
+      assert.deepEqual(
+        old.image.builtBy.map((b: { repo: string; how: string }) => `${b.repo} ${b.how}`),
+        ["mock-org/web workflow"],
+        "a build pushed without an attestation",
+      );
+      assert.deepEqual(old.base.names, ["node:20-alpine", "gcr.io/distroless/nodejs20"]);
+      assert.equal(old.base.from, "dockerfile");
       assert.deepEqual([detail.base.layers, detail.base.baseLayers, detail.base.packages], [3, 2, 3]);
       assert.equal(detail.base.vulns.critical, 1);
       assert.deepEqual(detail.scan.runtimes, [{ name: "Node.js", version: "18.20.8", eol: true, until: "2025-04-30", latest: null }]);
@@ -1623,10 +2428,28 @@ describe("image scans against the mocked platforms", () => {
       );
 
       // An account scanned before the index was kept gets one made when a list is first asked for.
+      const kept = readIndex(t.repo.cache.get<StoredIndex>(MOCK_AWS_ACCOUNT, INDEX_KEY))!;
+      const listed = async () => [await t.json("/api/images/components?scope=all&limit=200"), await t.json("/api/images/vulnerabilities?scope=all&limit=200")];
+      const before = await listed();
       t.repo.cache.delete(MOCK_AWS_ACCOUNT, INDEX_KEY);
       await t.scanner.start("once more", [MOCK_GITHUB_ACCOUNT]).done;
+      assert.equal((await t.json("/api/images/components?scope=all&limit=1")).total, everything.total, "an index is read once per scan of its account");
+      assert.equal(t.repo.cache.get(MOCK_AWS_ACCOUNT, INDEX_KEY), null, "so another account's scan doesn't send the server back to the cache");
+      forgetImages(t.repo);
       assert.equal((await t.json("/api/images/components?scope=all&limit=1")).total, everything.total);
       assert.ok(t.repo.cache.get(MOCK_AWS_ACCOUNT, INDEX_KEY), "and keeps it");
+      assert.deepEqual(await listed(), before, "the index the server makes says what the scan's did");
+
+      // An index an earlier version stored, its numbers as plain JSON, is still read, and not made again.
+      t.repo.cache.put(MOCK_AWS_ACCOUNT, INDEX_KEY, { ...kept, format: 1, has: [...kept.has], hits: [...kept.hits] });
+      forgetImages(t.repo);
+      assert.deepEqual(await listed(), before);
+      assert.equal(t.repo.cache.get<StoredIndex>(MOCK_AWS_ACCOUNT, INDEX_KEY)!.format, 1);
+      // One whose numbers point outside its own lists is not trusted: the server makes it again.
+      t.repo.cache.put(MOCK_AWS_ACCOUNT, INDEX_KEY, { ...kept, format: 1, has: [...kept.has], hits: [0, 0, 999_999, 0, 0] });
+      forgetImages(t.repo);
+      assert.deepEqual(await listed(), before);
+      assert.equal(t.repo.cache.get<StoredIndex>(MOCK_AWS_ACCOUNT, INDEX_KEY)!.format, INDEX_FORMAT);
       const csv = await (await t.call("/api/images/vulnerabilities.csv?scope=all&status=exploited")).text();
       assert.equal(csv.split("\r\n").length, 6, "a header and one line per image the vulnerability is in");
       assert.match(csv, /"internet","ECS service web","mock-org\/web"/);
@@ -1661,13 +2484,15 @@ describe("image scans against the mocked platforms", () => {
       const web = list.find((i) => i.provider === "aws" && i.repository === "web")!;
       assert.deepEqual(
         web.builtBy.map((b) => `${b.repo} ${b.how} ${b.accountId}`),
-        ["mock-org/web label null"],
-        "the image's own label is all that names its repository",
+        ["mock-org/web attestation null"],
+        "the image's own build attestation and label are all that name its repository",
       );
       assert.ok(!list.find((i) => i.repository === "api")!.builtBy.length, "the other entity's workflows and repository names aren't read for it");
       const detail = await t.json(`/api/images/detail?scope=all&id=${encodeURIComponent(web.id)}`);
       assert.equal(detail.places.app, 2, "nor are the other entity's dependencies");
-      assert.deepEqual(detail.base.names, [], "or its Dockerfiles");
+      assert.equal(detail.base.from, "attestation", "what it is built on comes from its own build attestation");
+      const earlier = list.find((i) => i.provider === "aws" && i.repository === "web" && i.tags.includes("1.4.1"))!;
+      assert.ok(!earlier.builtBy.length, "a build without one isn't matched to the other entity's repository by its name or its workflows");
       assert.deepEqual(
         (await t.json(`/api/images/built-by?account=${MOCK_GITHUB_ACCOUNT}&repo=web`)).images.map((i: { provider: string }) => i.provider),
         ["github", "github"],

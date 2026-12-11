@@ -1,5 +1,6 @@
 // Scan records: lifecycle, history for trends, and retention.
 
+import { getHeapStatistics } from "node:v8";
 import type { Store } from "./db.ts";
 import { deleteOrphans } from "./findings.ts";
 import type { ScanRecord, ScanSummaryRecord } from "./rows.ts";
@@ -15,8 +16,27 @@ export interface DoneScan extends ScanRecord {
   snap: Partial<ScanSnapshot>;
 }
 
+/**
+ * How much of the accounts' latest snapshots stays parsed in memory, in characters of their stored text (a parsed
+ * snapshot takes a few times that), and whether a kept snapshot is frozen so that changing one in place throws.
+ */
+export const scanSnapshots = {
+  // A sixteenth of what the process may use at most, and never over 128 million characters.
+  budget: Math.min(128_000_000, Math.floor(getHeapStatistics().heap_size_limit / 16)),
+  freeze: false,
+};
+
+function deepFreeze(value: unknown): void {
+  if (typeof value !== "object" || value === null || Object.isFrozen(value)) return;
+  Object.freeze(value);
+  for (const v of Array.isArray(value) ? value : Object.values(value)) deepFreeze(v);
+}
+
 export class ScanRepo {
   readonly #s: Store;
+  /** Each account's latest snapshot as it was last read, the one used longest ago first. */
+  readonly #latest = new Map<string, { id: number; text: string | null; snap: Partial<ScanSnapshot>; size: number }>();
+  #kept = 0;
   constructor(store: Store) {
     this.#s = store;
   }
@@ -115,10 +135,56 @@ export class ScanRepo {
     });
   }
 
-  /** The account's latest completed scan, with its snapshot. */
+  /**
+   * The account's latest completed scan, with its snapshot. The snapshot, which nothing changes once its scan is
+   * done, is kept as text and parsed until the account's next scan, and shared by everyone who asks, so it must be
+   * read and never changed in place (`scanSnapshots.freeze` makes a change throw, and the tests run with it). Nearly
+   * every page reads the latest scan of every account in view, and parsing a large account's snapshot again for each
+   * request took longer than the rest of the request. The scan's other columns are read every time.
+   */
   latest(accountId: string): DoneScan | null {
-    const r = this.#s.get<ScanRecord>("SELECT * FROM scans WHERE account_id = ? AND status = 'done' ORDER BY id DESC LIMIT 1", accountId);
-    return r ? { ...r, finished_at: r.finished_at!, snap: JSON.parse(r.snapshot || "{}") } : null;
+    const row = this.#s.get<Omit<ScanRecord, "snapshot">>(
+      `SELECT ${SUMMARY_COLUMNS}, category_totals FROM scans WHERE account_id = ? AND status = 'done' ORDER BY id DESC LIMIT 1`,
+      accountId,
+    );
+    let had = this.#latest.get(accountId);
+    if (had && had.id !== row?.id) {
+      this.#drop(accountId);
+      had = undefined;
+    }
+    if (!row) return null;
+    if (had) {
+      // Used last, dropped last.
+      this.#latest.delete(accountId);
+      this.#latest.set(accountId, had);
+      return { ...row, finished_at: row.finished_at!, snapshot: had.text, snap: had.snap };
+    }
+    const text = this.#s.get<{ snapshot: string | null }>("SELECT snapshot FROM scans WHERE id = ?", row.id)?.snapshot ?? null;
+    const snap = JSON.parse(text || "{}") as Partial<ScanSnapshot>;
+    const size = text?.length ?? 0;
+    // One too large for what is kept is parsed each time, as before.
+    if (size <= scanSnapshots.budget) {
+      if (scanSnapshots.freeze) deepFreeze(snap);
+      this.#latest.set(accountId, { id: row.id, text, snap, size });
+      this.#kept += size;
+      for (const [other, e] of this.#latest) {
+        if (this.#kept <= scanSnapshots.budget) break;
+        if (other !== accountId) this.#drop(other, e);
+      }
+    }
+    return { ...row, finished_at: row.finished_at!, snapshot: text, snap };
+  }
+
+  /** Drops the snapshots kept in memory: for whoever rewrites a done scan's snapshot behind the store, as a test does. */
+  forget(): void {
+    this.#latest.clear();
+    this.#kept = 0;
+  }
+
+  #drop(accountId: string, e = this.#latest.get(accountId)): void {
+    if (!e) return;
+    this.#latest.delete(accountId);
+    this.#kept -= e.size;
   }
 
   /** The latest completed scan without its snapshot: cheap enough for status polling. */

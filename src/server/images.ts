@@ -14,16 +14,36 @@
 // the machine Keelson runs on, slow. The lists across images (vulnerabilities,
 // components) are read from each account's compact index (src/core/image-index.ts),
 // never from every image's full result. Triage is joined on every request.
+//
+// A registry that keeps every build holds thousands of images, and its index
+// millions of entries. Three rules keep that quick:
+// - An account's index is read once per scan of the account and shared by every
+//   view, with what is worked out from it (its entries by package and by
+//   vulnerability, each package's vulnerabilities).
+// - A list goes through the index's numbers only: by package or by vulnerability,
+//   never with a text key or a set per entry.
+// - A row of a list keeps how many images it is in, and names them only when it
+//   is shown (`rows()`), since a page shows fifty rows of tens of thousands.
 
 import type { Repo } from "../store/repo.ts";
 import { displayName, type Account, type Scope } from "../store/repo.ts";
 import { coverage, scanMeta, type AccountScan } from "./scope.ts";
-import { buildersOf } from "../core/image-checks.ts";
-import { IndexBuilder, INDEX_FORMAT, type ImageIndex } from "../core/image-index.ts";
-import { INDEX_KEY, runningIn, upgradeScan, usageOf } from "../core/images.ts";
+import { buildersFor } from "../core/image-checks.ts";
+import { groupsOf, HAS_WIDTH, HIT_WIDTH, IndexBuilder, packIndex, readIndex, type Groups, type ImageIndex, type StoredIndex } from "../core/image-index.ts";
+import { ImageFinder, INDEX_KEY, upgradeScan, usageOf, WorkloadIndex } from "../core/images.ts";
 import { ecosystemOfType } from "../core/sbom/manifests.ts";
 import type { Coverage, DnsHostRecord, ProviderLinks, ScanMeta } from "../shared/api.ts";
 import type { RepoDependencies } from "../shared/dependencies.ts";
+import {
+  byEpss,
+  byLikely,
+  EXPLOIT_SOURCES,
+  matchesLikelihood,
+  mergeExploitation,
+  type Exploitation,
+  type LikelihoodFilter,
+  type VulnSort,
+} from "../shared/exploitation.ts";
 import {
   countVulns,
   imageName,
@@ -31,7 +51,6 @@ import {
   NO_VULNS,
   parseImageRef,
   registryKind,
-  runsImage,
   usageRank,
   type ComponentKind,
   type ComponentRow,
@@ -80,16 +99,41 @@ interface Scanned {
   repoNames?: Map<string, string>;
 }
 
-/** An account's index with each of its images resolved to the row shown for it (null for one the view doesn't list). */
+/** What an index says of one package's vulnerabilities: the same wherever that version is found. */
+interface PackageVulns {
+  vulns: VulnCounts;
+  worst: VulnSeverity | null;
+  kev: boolean;
+  /** The version that fixes them all. */
+  fixedIn: string | null;
+}
+
+/**
+ * An account's index as its cache holds it, read once for a scan of the account and shared by every view until the
+ * next, with what is worked out from it the first time a list needs it.
+ */
+interface Loaded {
+  scanId: number;
+  index: ImageIndex;
+  /** Each package's key, and its name in lowercase: a search reads them for every package on every key typed. */
+  pkgKeys?: string[];
+  names?: string[];
+  /** The packages-in-images entries by package, and the vulnerability entries by vulnerability. */
+  hasByPackage?: Groups;
+  hitsByVuln?: Groups;
+  /** The vulnerability entries by image, for one image's own vulnerabilities. */
+  hitsByImage?: Groups;
+  packageVulns?: (PackageVulns | undefined)[];
+}
+
+/** An account's index with each of its images resolved to the row a view shows for it (null for one the view doesn't list). */
 interface Part {
   accountId: string;
+  loaded: Loaded;
   index: ImageIndex;
   rows: (ImageRow | null)[];
-  /** Each package's vulnerabilities and the version that fixes them all, worked out the first time components are listed. */
-  vulnsOf?: Map<number, { ids: Set<number>; fixedIn: string | null }>;
-  /** Each package's name in lowercase and its key, made once: a search reads them for every package on every key typed. */
-  names?: string[];
-  pkgKeys?: string[];
+  /** Each row's place in the index, made the first time one image is asked about. */
+  places?: Map<string, number>;
 }
 
 /** The fields of a finding that don't change with triage. */
@@ -107,6 +151,9 @@ interface View {
   findings: Map<string, FindingRef[]>;
   /** The indexes, read the first time a list across images is asked for. */
   parts: Part[] | null;
+  /** The images that were read, by account, and each account's part as it is first asked for. */
+  scanned?: Map<string, ImageRow[]>;
+  partBy?: Map<string, Part>;
   /** Filtered lists by their filters, the one used last at the end. */
   results: Map<string, unknown[]>;
   /** Lists being made now, shared by every request that asks for one meanwhile. */
@@ -116,7 +163,19 @@ interface View {
 /** The sources image scanning depends on, on any platform: their gaps are shown on the page. */
 const SOURCES = new Set(["ecr", "ecrImages", "ecs", "imagePull", "registryNetwork", "trivy", "kev", "packages", "registries", "containerGroups", "manifests"]);
 
-const views = new Map<string, View>();
+/** What is kept for one store: its views, and its accounts' indexes. Never shared between stores. */
+interface Kept {
+  views: Map<string, View>;
+  indexes: Map<string, Loaded>;
+}
+const keptBy = new WeakMap<Repo, Kept>();
+function keptFor(repo: Repo): Kept {
+  let k = keptBy.get(repo);
+  if (!k) keptBy.set(repo, (k = { views: new Map(), indexes: new Map() }));
+  return k;
+}
+/** Drops what is kept for a store, so the next request reads its accounts' indexes from their caches again. For tests. */
+export const forgetImages = (repo: Repo): void => void keptBy.delete(repo);
 const host = (s: string) => s.toLowerCase().replace(/\.$/, "");
 
 /** Hostnames in the entity's DNS that reach each load balancer name, directly or through other names of the entity (three hops). */
@@ -155,12 +214,21 @@ function joinEntity(scanned: Scanned[], now: number): { images: ImageRow[]; work
   );
   const spelled = new Map(scanned.flatMap((s) => [...(s.repoNames ?? [])]));
   const hostsOf = hostsByTarget(scanned.flatMap((s) => DNS_LISTS.flatMap((k) => s.links[k] ?? [])));
-  const reach = (w: WorkloadLink) => [...new Set(w.loadBalancers.flatMap(hostsOf))].slice(0, 10);
+  // A workload's hostnames are asked for once for the workload's own row and once for every image it runs.
+  const reached = new Map<WorkloadLink, string[]>();
+  const reach = (w: WorkloadLink) => {
+    let hosts = reached.get(w);
+    if (!hosts) reached.set(w, (hosts = [...new Set(w.loadBalancers.flatMap(hostsOf))].slice(0, 10)));
+    return hosts;
+  };
+  // Every workload's image references and every build are read once, not once per image: see `WorkloadIndex`.
+  const running = new WorkloadIndex(workloads);
+  const builtBy = buildersFor(builds, repos);
 
   const images: ImageRow[] = [];
   for (const s of scanned)
     for (const e of s.images?.images ?? []) {
-      const uses = runningIn(e, workloads);
+      const uses = running.running(e);
       const refs = uses
         .map(
           (u): ImageWorkloadRef => ({
@@ -190,26 +258,27 @@ function joinEntity(scanned: Scanned[], now: number): { images: ImageRow[]; work
         use: usageOf(e, uses, now),
         workloads: refs,
         workloadCount: refs.length,
-        builtBy: buildersOf(e, e.summary, builds, repos).map(
+        builtBy: builtBy(e, e.summary).map(
           (b): ImageBuildRef => ({
             repo: b.repo,
             ...(spelled.has(b.repo) ? { name: spelled.get(b.repo) } : {}),
             accountId: orgAccount.get(b.repo.split("/")[0]) ?? null,
             how: b.how,
             workflow: b.workflow,
-            revision: b.how === "label" ? (e.summary?.revision ?? null) : null,
+            revision: b.how === "attestation" ? (e.provenance?.revision ?? null) : b.how === "label" ? (e.summary?.revision ?? null) : null,
           }),
         ),
         findings: [],
       });
     }
 
+  const listed = new ImageFinder(images);
   const rows: WorkloadRow[] = workloads.map((w) => ({
     ...w,
     hosts: reach(w),
     containers: w.containers.map((c) => {
       const ref = parseImageRef(c.image);
-      const image = ref ? images.find((i) => runsImage(ref, i)) : undefined;
+      const image = ref ? listed.find(ref) : undefined;
       return {
         name: c.name,
         image: c.image,
@@ -234,8 +303,12 @@ function findingRefs(repo: Repo, account: Account, scanId: number, into: Map<str
   for (const f of repo.findings.forScan(scanId, repo.settings.get().slaDays)) {
     if (!/^[A-Z]IM-\d{3}$/.test(f.checkId)) continue;
     const named = (f.evidence as { image?: { images?: { registry: string; repository: string }[] } } | null)?.image?.images ?? [];
-    for (const key of new Set(named.map((i) => `${account.id}|${imageName(i)}`)))
-      into.set(key, [...(into.get(key) ?? []), { fingerprint: f.fingerprint, checkId: f.checkId, severity: f.severity, title: f.title }]);
+    for (const key of new Set(named.map((i) => `${account.id}|${imageName(i)}`))) {
+      const ref = { fingerprint: f.fingerprint, checkId: f.checkId, severity: f.severity, title: f.title };
+      const list = into.get(key);
+      if (list) list.push(ref);
+      else into.set(key, [ref]);
+    }
   }
 }
 
@@ -250,8 +323,14 @@ export function imagesView(repo: Repo, scope: Scope, now = Date.now()): View {
   const accounts = repo.accounts.list().filter((a) => entities.has(a.entityId));
   // Scan IDs only, without their snapshots: reading every snapshot on every request is what a view is kept to avoid.
   const signature = `${[...inView].sort().join(",")}|${accounts.map((a) => `${a.id}:${repo.scans.latestSummary(a.id)?.id ?? 0}`).join(",")}`;
+  const { views } = keptFor(repo);
   const hit = views.get(signature);
-  if (hit) return hit;
+  if (hit) {
+    // The one used last stays longest.
+    views.delete(signature);
+    views.set(signature, hit);
+    return hit;
+  }
 
   const scanned: (Scanned & AccountScan)[] = [];
   const names = new Map(repo.entities.list().map((e) => [e.id, e]));
@@ -304,28 +383,126 @@ export function imagesView(repo: Repo, scope: Scope, now = Date.now()): View {
   return view;
 }
 
-/** Each account's index, with its images resolved to the view's rows. An account scanned before indexes were kept gets one made now, once. */
+/**
+ * Each account's index, with its images resolved to the view's rows. An index is read from the cache once per scan of
+ * its account, whichever view asks first: reading one back takes a second on a large registry, and a view is new after
+ * every scan of any account of the entity. An account scanned before indexes were kept gets one made now, once.
+ */
 function partsOf(repo: Repo, view: View): Part[] {
   if (view.parts) return view.parts;
-  const byAccount = new Map<string, ImageRow[]>();
-  for (const i of view.images) if (i.summary) byAccount.set(i.accountId, [...(byAccount.get(i.accountId) ?? []), i]);
+  const { indexes } = keptFor(repo);
+  // An index read for an earlier scan, or for an account that is gone, is of no more use.
+  for (const [accountId, l] of indexes) if (repo.scans.latestSummary(accountId)?.id !== l.scanId) indexes.delete(accountId);
   const parts: Part[] = [];
-  for (const [accountId, rows] of byAccount) {
-    const byKey = new Map(rows.map((r) => [r.key, r]));
-    let index = repo.cache.get<ImageIndex>(accountId, INDEX_KEY);
-    if (index?.format !== INDEX_FORMAT || !rows.some((r) => index!.keys.includes(r.key))) {
+  for (const accountId of scannedBy(view).keys()) parts.push(partFor(repo, view, accountId)!);
+  view.parts = parts;
+  return parts;
+}
+
+/** The view's images that were read, by the account whose scan read them. */
+function scannedBy(view: View): Map<string, ImageRow[]> {
+  if (view.scanned) return view.scanned;
+  const byAccount = new Map<string, ImageRow[]>();
+  for (const i of view.images) {
+    if (!i.summary) continue;
+    const list = byAccount.get(i.accountId);
+    if (list) list.push(i);
+    else byAccount.set(i.accountId, [i]);
+  }
+  view.scanned = byAccount;
+  return byAccount;
+}
+
+/**
+ * One account's part of a view: its index, read from its cache the first time anything asks after its scan, and the
+ * view's row for each image in it. Asking about one image reads its own account's index and no other.
+ */
+function partFor(repo: Repo, view: View, accountId: string): Part | null {
+  const had = (view.partBy ??= new Map()).get(accountId);
+  if (had) return had;
+  const rows = scannedBy(view).get(accountId);
+  if (!rows) return null;
+  const { indexes } = keptFor(repo);
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  const scanId = repo.scans.latestSummary(accountId)?.id ?? 0;
+  let loaded = indexes.get(accountId);
+  if (!loaded || loaded.scanId !== scanId) {
+    let index = readIndex(repo.cache.get<StoredIndex>(accountId, INDEX_KEY));
+    if (!index?.keys.some((k) => byKey.has(k))) {
       const builder = new IndexBuilder();
       for (const r of rows) {
         const scan = upgradeScan(repo.cache.get<ImageScan>(accountId, r.key));
         if (scan) builder.add(r.key, scan);
       }
       index = builder.done();
-      repo.cache.put(accountId, INDEX_KEY, index);
+      repo.cache.put(accountId, INDEX_KEY, packIndex(index));
     }
-    parts.push({ accountId, index, rows: index.keys.map((k) => byKey.get(k) ?? null) });
+    loaded = { scanId, index };
+    indexes.set(accountId, loaded);
   }
-  view.parts = parts;
-  return parts;
+  // An image is counted once, should an index ever list it twice.
+  const taken = new Set<ImageRow>();
+  const part: Part = {
+    accountId,
+    loaded,
+    index: loaded.index,
+    rows: loaded.index.keys.map((k) => {
+      const row = byKey.get(k);
+      if (!row || taken.has(row)) return null;
+      taken.add(row);
+      return row;
+    }),
+  };
+  view.partBy.set(accountId, part);
+  return part;
+}
+
+/** How much each image of a part is in use, plus one; zero for an image the filters leave out or the view doesn't list. */
+function inScope(part: Part, f: ImageFilters): Uint8Array {
+  const out = new Uint8Array(part.rows.length);
+  for (let n = 0; n < out.length; n++) {
+    const row = part.rows[n];
+    if (row && usedEnough(row, f.use) && (!f.image || row.id === f.image)) out[n] = usageRank(row.use) + 1;
+  }
+  return out;
+}
+const USES: ImageUse[] = (["internet", "running", "pulled", "stored"] as ImageUse[]).sort((a, b) => usageRank(a) - usageRank(b));
+
+const pkgKeysOf = (l: Loaded): string[] => (l.pkgKeys ??= l.index.packages.map((p) => `${p.type}|${p.name}|${p.version}`));
+
+/** Each package's vulnerabilities in an index: each counted once, however many images hold the package. */
+function packageVulnsOf(l: Loaded): (PackageVulns | undefined)[] {
+  if (l.packageVulns) return l.packageVulns;
+  const { index } = l;
+  const h = index.hits;
+  const { start, at } = groupsOf(h, HIT_WIDTH, 1, index.packages.length);
+  const out: (PackageVulns | undefined)[] = new Array(index.packages.length);
+  // Which vulnerabilities and fixed versions the package in hand has already counted: its number plus one.
+  const counted = new Uint32Array(index.vulns.length);
+  const compared = new Uint32Array(index.fixes.length);
+  for (let pi = 0; pi < index.packages.length; pi++) {
+    if (start[pi] === start[pi + 1]) continue;
+    const found: PackageVulns = { vulns: { ...NO_VULNS }, worst: null, kev: false, fixedIn: null };
+    for (let k = start[pi]; k < start[pi + 1]; k++) {
+      const n = at[k];
+      const vi = h[n + 2];
+      if (counted[vi] !== pi + 1) {
+        counted[vi] = pi + 1;
+        const v = index.vulns[vi];
+        found.vulns[v.severity]++;
+        if (!found.worst || RANK[v.severity] > RANK[found.worst]) found.worst = v.severity;
+        found.kev ||= v.kev;
+      }
+      const fix = h[n + 3];
+      if (fix && compared[fix] !== pi + 1) {
+        compared[fix] = pi + 1;
+        found.fixedIn = newer(found.fixedIn, index.fixes[fix]);
+      }
+    }
+    out[pi] = found;
+  }
+  l.packageVulns = out;
+  return out;
 }
 
 /**
@@ -396,8 +573,11 @@ export function inSlices(signal?: AbortSignal): () => Promise<void> | undefined 
 const brief = (row: ImageRow): ImageBrief => ({ id: row.id, name: imageName(row), tag: row.tags[0] ?? null, use: row.use });
 const mostExposed = (rows: Iterable<ImageRow>): ImageBrief[] => [...rows].sort((a, b) => usageRank(b.use) - usageRank(a.use)).map(brief);
 const page = <T>(rows: T[], offset: number, limit: number): ImageList<T> => ({ rows: rows.slice(offset, offset + limit), total: rows.length });
-const newer = (a: string | null, b: string | null) => (!a ? b : !b ? a : a.localeCompare(b, undefined, { numeric: true }) >= 0 ? a : b);
-const older = (a: string | null, b: string | null) => (!a ? b : !b ? a : a.localeCompare(b, undefined, { numeric: true }) <= 0 ? a : b);
+// One collator for every comparison of versions: `localeCompare` with options makes a new one on each call, which on
+// a large registry was most of the time a list took.
+const VERSIONS = new Intl.Collator(undefined, { numeric: true });
+const newer = (a: string | null, b: string | null) => (!a ? b : !b ? a : a === b || VERSIONS.compare(a, b) >= 0 ? a : b);
+const older = (a: string | null, b: string | null) => (!a ? b : !b ? a : a === b || VERSIONS.compare(a, b) <= 0 ? a : b);
 const endOfLife = (i: ImageRow) => !!i.summary && (i.summary.eol || !!i.summary.runtimes?.some((r) => r.eol));
 
 export interface ImageFilters {
@@ -420,6 +600,10 @@ export interface ImageFilters {
   eol?: boolean;
   /** One image, by its row's id. */
   image?: string;
+  /** Vulnerabilities: only the ones this likely to be exploited (a public exploit, FIRST's EPSS). */
+  likely?: LikelihoodFilter;
+  /** Vulnerabilities: the order they are listed in. Most urgent first when absent. */
+  sort?: VulnSort;
   /** Only these rows, by their keys: a selection. */
   keys?: string[];
 }
@@ -499,7 +683,7 @@ export async function imagesWithin(
     list === "vulnerabilities" ? (await vulnRows(repo, view, f, signal)).find((v) => v.id === key) : componentRows(repo, view, f).find((c) => c.key === key);
   if (!row) return null;
   const out = page(
-    [...row.rows].sort((a, b) => usageRank(b.use) - usageRank(a.use) || imageName(a).localeCompare(imageName(b))),
+    imagesIn(row).sort((a, b) => usageRank(b.use) - usageRank(a.use) || imageName(a).localeCompare(imageName(b))),
     offset,
     limit,
   );
@@ -525,23 +709,44 @@ export function workloadPage(view: View, f: ImageFilters, offset: number, limit:
   return page(rows, offset, limit);
 }
 
-/** A vulnerability with every package and image it is in, before a row is cut down to what a list shows. */
+/** A vulnerability with every package it is in, before a row is cut down to what a list shows. */
 interface VulnAll extends Omit<ImageVulnRow, "packages" | "images"> {
   packages: Map<string, ImageVulnRow["packages"][number]>;
-  rows: Set<ImageRow>;
+  /** Where the images it is in are read from, one per index that lists it; `imageCount` says how many there are. */
+  from: (() => ImageRow[])[];
   /** What a search reads of the vulnerability itself, in lowercase. */
   text: string;
 }
 
+/**
+ * The images a row of a list across images is in, named when the row is shown: a page shows fifty rows of tens of
+ * thousands, and holding every row's images took most of a list's time and memory.
+ */
+const imagesIn = (row: { from: (() => ImageRow[])[] }): ImageRow[] => row.from.flatMap((images) => images());
+
+/**
+ * Most urgent first: known to be exploited, then where it runs, then likely to be exploited (a public exploit, or EPSS
+ * of 10% or more), then severity, with EPSS between vulnerabilities of one severity.
+ */
 const byUrgency = (a: VulnAll, b: VulnAll) =>
   Number(b.kev) - Number(a.kev) ||
   usageRank(b.use) - usageRank(a.use) ||
+  byLikely(a, b) ||
   RANK[b.severity] - RANK[a.severity] ||
-  b.rows.size - a.rows.size ||
+  byEpss(a, b) ||
+  b.imageCount - a.imageCount ||
   a.id.localeCompare(b.id);
 
-/** How many index entries are read between looks at the clock (a multiple of an entry's five numbers). */
-const CHECK_EVERY = 5 * 4096;
+/** The orders the list can be asked for in (`VULN_SORTS`): each ends in the urgent order, so every order is total. */
+const VULN_ORDER: Record<VulnSort, (a: VulnAll, b: VulnAll) => number> = {
+  urgency: byUrgency,
+  epss: (a, b) => byEpss(a, b) || Number(b.exploits.length > 0) - Number(a.exploits.length > 0) || byUrgency(a, b),
+  severity: (a, b) => RANK[b.severity] - RANK[a.severity] || (b.cvss ?? 0) - (a.cvss ?? 0) || byUrgency(a, b),
+};
+const orderOf = (f: ImageFilters) => VULN_ORDER[f.sort ?? "urgency"];
+
+/** How many index entries are read between looks at the clock. */
+const CHECK_EVERY = 4096;
 
 /** Two sorted lists as one, without sorting again. */
 function merged<T>(a: T[], b: T[], order: (x: T, y: T) => number): T[] {
@@ -555,74 +760,135 @@ function merged<T>(a: T[], b: T[], order: (x: T, y: T) => number): T[] {
   return out;
 }
 
+/** What a search leaves of a part: the vulnerabilities it has no need to look up again, and the packages it looks in. */
+interface Narrowed {
+  without: boolean[];
+  packages: boolean[];
+}
+
 /**
  * The vulnerabilities the filters leave, each with the packages and images it is in. `only` narrows them further, by
  * vulnerability and package as an index numbers them.
+ *
+ * An index is gone through one vulnerability at a time (its entries are grouped once per index), so nothing is looked
+ * up per entry: what an entry adds to its vulnerability is told from arrays of numbers. Before, every entry cost a
+ * set, a map by text and a comparison of versions, which on a registry with a million entries was over a second.
  */
-async function gatherVulns(
-  repo: Repo,
-  view: View,
-  f: ImageFilters,
-  only?: (part: Part) => ((vuln: number, pkg: number) => boolean) | null,
-  signal?: AbortSignal,
-): Promise<VulnAll[]> {
+async function gatherVulns(repo: Repo, view: View, f: ImageFilters, only?: (part: Part) => Narrowed | null, signal?: AbortSignal): Promise<VulnAll[]> {
   const out = new Map<string, VulnAll>();
   const pause = inSlices(signal);
   const min = f.severity ? (RANK[f.severity as VulnSeverity] ?? 0) : 0;
+  let read = 0;
   for (const part of partsOf(repo, view)) {
-    const { index, rows } = part;
-    const wanted = only?.(part);
-    if (wanted === null) continue;
-    // What the severity says about each vulnerability, and each package's key, worked out once for the index.
-    const vulnOk = index.vulns.map((v) => RANK[v.severity] >= min && (f.status !== "exploited" || v.kev));
-    const pkgKeys = (part.pkgKeys ??= index.packages.map((p) => `${p.type}|${p.name}|${p.version}`));
-    const slot: (VulnAll | undefined)[] = new Array(index.vulns.length);
+    const { index, rows, loaded } = part;
+    const narrowed = only?.(part);
+    if (narrowed === null) continue;
+    const { start, at } = (loaded.hitsByVuln ??= groupsOf(index.hits, HIT_WIDTH, 2, index.vulns.length));
+    const pkgKeys = pkgKeysOf(loaded);
+    const scope = inScope(part, f);
     const h = index.hits;
-    for (let n = 0; n < h.length; n += 5) {
-      if (n % CHECK_EVERY === 0) await pause();
-      const vi = h[n + 2];
+    // Whether an entry counts: its image is in scope, its package and fix are what the filters ask for.
+    const counts = (n: number): boolean => {
       const pi = h[n + 1];
-      if (!vulnOk[vi] || (wanted && !wanted(vi, pi))) continue;
-      const row = rows[h[n]];
-      if (!row || !usedEnough(row, f.use) || (f.image && row.id !== f.image)) continue;
-      const pkg = index.packages[pi];
-      const fix = h[n + 3];
-      const base = h[n + 4] === 1;
-      if ((f.layer && pkg.layer !== f.layer) || (f.from && (f.from === "base") !== base)) continue;
-      if (f.status === "fixable" ? !fix : f.status === "nofix" ? !!fix : false) continue;
-      const v = index.vulns[vi];
-      let r = slot[vi];
-      if (!r) {
-        r = out.get(v.id);
-        if (!r)
-          out.set(
-            v.id,
-            (r = {
-              ...v,
-              packages: new Map(),
-              packageCount: 0,
-              rows: new Set(),
-              imageCount: 0,
-              base: true,
-              use: "stored",
-              text: `${v.id} ${v.title}`.toLowerCase(),
-            }),
-          );
-        slot[vi] = r;
+      if (!scope[h[n]] || (narrowed && !narrowed.packages[pi])) return false;
+      if (f.layer && index.packages[pi].layer !== f.layer) return false;
+      if (f.from && (f.from === "base") !== (h[n + 4] === 1)) return false;
+      return f.status === "fixable" ? h[n + 3] !== 0 : f.status === "nofix" ? h[n + 3] === 0 : true;
+    };
+    /** The images one vulnerability is in, in the order the index lists them. */
+    const imagesOf = (vi: number): ImageRow[] => {
+      const list: ImageRow[] = [];
+      const seen = new Set<number>();
+      for (let k = start[vi]; k < start[vi + 1]; k++) {
+        const n = at[k];
+        if (seen.has(h[n]) || !counts(n)) continue;
+        seen.add(h[n]);
+        list.push(rows[h[n]]!);
       }
-      if (RANK[v.severity] > RANK[r.severity]) r.severity = v.severity;
-      r.cvss = Math.max(r.cvss ?? 0, v.cvss ?? 0) || null;
-      r.kev ||= v.kev;
-      r.base &&= base;
-      const fixedIn = index.fixes[fix] || null;
-      const p = r.packages.get(pkgKeys[pi]);
-      if (p) p.fixedIn = older(p.fixedIn, fixedIn);
-      else r.packages.set(pkgKeys[pi], { name: pkg.name, version: pkg.version, type: pkg.type, layer: pkg.layer, fixedIn });
-      r.rows.add(row);
-      r.use = moreInUse(r.use, row.use);
+      return list;
+    };
+    // For the vulnerability in hand (its number plus one): the images already counted, and each package's entry.
+    const counted = new Uint32Array(index.keys.length);
+    const known = new Uint32Array(index.packages.length);
+    const entry: (ImageVulnRow["packages"][number] | undefined)[] = new Array(index.packages.length);
+    const lastFix = new Int32Array(index.packages.length);
+    for (let vi = 0; vi < index.vulns.length; vi++) {
+      const v = index.vulns[vi];
+      if (RANK[v.severity] < min || (f.status === "exploited" && !v.kev) || narrowed?.without[vi] || start[vi] === start[vi + 1]) continue;
+      if ((read += start[vi + 1] - start[vi]) >= CHECK_EVERY) {
+        read = 0;
+        const wait = pause();
+        if (wait) await wait;
+      }
+      let r: VulnAll | undefined;
+      let images = 0;
+      for (let k = start[vi]; k < start[vi + 1]; k++) {
+        const n = at[k];
+        if (!counts(n)) continue;
+        if (!r) {
+          // The first entry that counts: the vulnerability joins the list, or what another account's index said of it.
+          r = out.get(v.id);
+          if (!r)
+            out.set(
+              v.id,
+              (r = {
+                ...v,
+                epss: v.epss ?? null,
+                percentile: v.percentile ?? null,
+                exploits: v.exploits ?? [],
+                packages: new Map(),
+                packageCount: 0,
+                from: [],
+                imageCount: 0,
+                base: true,
+                use: "stored",
+                text: `${v.id} ${v.title}`.toLowerCase(),
+              }),
+            );
+          if (RANK[v.severity] > RANK[r.severity]) r.severity = v.severity;
+          r.cvss = Math.max(r.cvss ?? 0, v.cvss ?? 0) || null;
+          r.kev ||= v.kev;
+          // Another account's index may be from a day the scores differed, or from before there were any: the most known is kept.
+          if (v.epss !== undefined && (r.epss === null || v.epss > r.epss)) {
+            r.epss = v.epss;
+            r.percentile = v.percentile ?? r.percentile;
+          }
+          if (v.exploits?.some((x) => !r!.exploits.includes(x))) r.exploits = mergeExploitation(r, v).exploits;
+          r.from.push(() => imagesOf(vi));
+        }
+        const image = h[n];
+        const pi = h[n + 1];
+        const fix = h[n + 3];
+        if (h[n + 4] !== 1) r.base = false;
+        if (known[pi] !== vi + 1) {
+          known[pi] = vi + 1;
+          const fixedIn = index.fixes[fix] || null;
+          let p = r.packages.get(pkgKeys[pi]);
+          if (p) p.fixedIn = older(p.fixedIn, fixedIn);
+          else {
+            const pkg = index.packages[pi];
+            r.packages.set(pkgKeys[pi], (p = { name: pkg.name, version: pkg.version, type: pkg.type, layer: pkg.layer, fixedIn }));
+          }
+          entry[pi] = p;
+          lastFix[pi] = fix;
+        } else if (lastFix[pi] !== fix) {
+          // The same package fixed in another version in another image: the earliest version that fixes it is kept.
+          lastFix[pi] = fix;
+          const p = entry[pi]!;
+          p.fixedIn = older(p.fixedIn, index.fixes[fix] || null);
+        }
+        if (counted[image] !== vi + 1) {
+          counted[image] = vi + 1;
+          images++;
+          if (scope[image] > usageRank(r.use) + 1) r.use = USES[scope[image] - 1];
+        }
+      }
+      if (r) r.imageCount += images;
     }
   }
-  return [...out.values()].sort(byUrgency);
+  // How likely is asked of the vulnerability as every account's index left it, so one that an older index says nothing of still counts whole.
+  const rows = f.likely ? [...out.values()].filter((r) => matchesLikelihood(r, f.likely)) : [...out.values()];
+  return rows.sort(orderOf(f));
 }
 
 /**
@@ -646,15 +912,14 @@ async function vulnRows(repo: Repo, view: View, f: ImageFilters, signal?: AbortS
       view,
       shape,
       (part) => {
-        const names = (part.names ??= part.index.packages.map((p) => p.name.toLowerCase()));
-        const hit = names.map((name) => name.includes(needle));
-        if (!hit.includes(true)) return null;
-        const taken = part.index.vulns.map((v) => ids.has(v.id));
-        return (vuln, pkg) => hit[pkg] && !taken[vuln];
+        const names = (part.loaded.names ??= part.index.packages.map((p) => p.name.toLowerCase()));
+        const packages = names.map((name) => name.includes(needle));
+        if (!packages.includes(true)) return null;
+        return { packages, without: part.index.vulns.map((v) => ids.has(v.id)) };
       },
       signal,
     );
-    return merged(named, inPackages, byUrgency);
+    return merged(named, inPackages, orderOf(shape));
   });
 }
 
@@ -672,8 +937,8 @@ export async function vulnPage(
   const out = page(keys ? all.filter((r) => keys.has(r.id)) : all, offset, limit);
   return {
     total: out.total,
-    rows: out.rows.map(({ rows, packages, text: _text, ...r }) => {
-      const images = mostExposed(rows);
+    rows: out.rows.map(({ from, packages, text: _text, ...r }) => {
+      const images = mostExposed(imagesIn({ from }));
       return {
         ...r,
         packages: full ? [...packages.values()] : [...packages.values()].slice(0, SHOWN),
@@ -686,7 +951,10 @@ export async function vulnPage(
 }
 
 interface ComponentAll extends Omit<ComponentRow, "images" | "imageCount"> {
-  rows: Set<ImageRow>;
+  /** How many images hold it. */
+  count: number;
+  /** Where those images are read from, one per index that lists it (see `imagesIn`). */
+  from: (() => ImageRow[])[];
   /** What a search reads of the component, in lowercase. */
   text: string;
 }
@@ -707,66 +975,86 @@ function componentsFor(repo: Repo, view: View, f: ImageFilters): ComponentAll[] 
   return kept(view, `components|${JSON.stringify(f)}`, () => {
     const out = new Map<string, ComponentAll>();
     const wants = (kind: ComponentKind) => !f.kind || f.kind === kind;
-    const inScope = (row: ImageRow) => usedEnough(row, f.use) && (!f.image || row.id === f.image);
-    const add = (key: string, row: ImageRow, base: boolean, make: () => Omit<ComponentAll, "rows" | "use" | "base">) => {
-      let c = out.get(key);
-      if (!c) out.set(key, (c = { ...make(), rows: new Set(), use: "stored", base: true }));
-      c.rows.add(row);
-      c.base &&= base;
-      c.use = moreInUse(c.use, row.use);
-      return c;
+    const start = (key: string, c: Omit<ComponentAll, "from" | "count" | "use" | "base">): ComponentAll => {
+      const made: ComponentAll = { ...c, count: 0, use: "stored", base: true, from: [] };
+      out.set(key, made);
+      return made;
     };
+    // Packages: an index is gone through one package at a time, counting the images in scope that hold it. Nothing is
+    // made per image, and the images are named only for the rows a page shows.
     for (const part of partsOf(repo, view)) {
-      const { index, rows } = part;
-      // Each package's vulnerabilities: the same wherever that version is found.
-      if (!part.vulnsOf) {
-        part.vulnsOf = new Map();
-        const h = index.hits;
-        for (let n = 0; n < h.length; n += 5) {
-          const e = part.vulnsOf.get(h[n + 1]) ?? { ids: new Set<number>(), fixedIn: null };
-          e.ids.add(h[n + 2]);
-          e.fixedIn = newer(e.fixedIn, index.fixes[h[n + 3]] || null);
-          part.vulnsOf.set(h[n + 1], e);
-        }
-      }
-      const vulnsOf = part.vulnsOf;
-      const hit = index.packages.map((p) => {
-        const kind: ComponentKind = p.layer === "os" ? "os-package" : "app-package";
-        return wants(kind) && (!f.type || p.type === f.type);
-      });
+      const { index, rows, loaded } = part;
+      const vulnsOf = packageVulnsOf(loaded);
+      const pkgKeys = pkgKeysOf(loaded);
+      const { start: first, at } = (loaded.hasByPackage ??= groupsOf(index.has, HAS_WIDTH, 1, index.packages.length));
+      const scope = inScope(part, f);
       const has = index.has;
-      for (let n = 0; n < has.length; n += 3) {
-        const row = rows[has[n]];
-        const pi = has[n + 1];
-        if (!row || !hit[pi] || !inScope(row)) continue;
+      for (let pi = 0; pi < index.packages.length; pi++) {
         const p = index.packages[pi];
-        add(`${p.type}|${p.name}|${p.version}`, row, has[n + 2] === 1, () => {
-          const mine = [...(vulnsOf.get(pi)?.ids ?? [])].map((i) => index.vulns[i]);
-          return {
-            key: `${p.type}|${p.name}|${p.version}`,
-            kind: p.layer === "os" ? "os-package" : "app-package",
+        const kind: ComponentKind = p.layer === "os" ? "os-package" : "app-package";
+        if (!wants(kind) || (f.type && p.type !== f.type)) continue;
+        let count = 0;
+        let most = 0;
+        let base = true;
+        for (let k = first[pi]; k < first[pi + 1]; k++) {
+          const n = at[k];
+          const use = scope[has[n]];
+          if (!use) continue;
+          count++;
+          if (use > most) most = use;
+          if (has[n + 2] !== 1) base = false;
+        }
+        if (!count) continue;
+        const key = pkgKeys[pi];
+        const found = vulnsOf[pi];
+        const c =
+          out.get(key) ??
+          start(key, {
+            key,
+            kind,
             name: p.name,
             version: p.version,
             type: p.type,
             licenses: p.licenses,
-            vulns: countVulns(mine),
-            worst: mine.reduce<VulnSeverity | null>((w, v) => (!w || RANK[v.severity] > RANK[w] ? v.severity : w), null),
-            kev: mine.some((v) => v.kev),
-            fixedIn: vulnsOf.get(pi)?.fixedIn ?? null,
+            vulns: found?.vulns ?? { ...NO_VULNS },
+            worst: found?.worst ?? null,
+            kev: found?.kev ?? false,
+            fixedIn: found?.fixedIn ?? null,
             eol: null,
             text: `${p.name} ${p.type}`.toLowerCase(),
-          };
+          });
+        c.count += count;
+        c.base &&= base;
+        c.use = moreInUse(c.use, USES[most - 1]);
+        c.from.push(() => {
+          const list: ImageRow[] = [];
+          for (let k = first[pi]; k < first[pi + 1]; k++) if (scope[has[at[k]]]) list.push(rows[has[at[k]]]!);
+          return list;
         });
       }
     }
     // The operating system an image is built on and the runtime it is built around are components too, though no package list names them.
     const plain = { licenses: [], vulns: { ...NO_VULNS }, worst: null, kev: false };
+    const holders = new Map<ComponentAll, Set<ImageRow>>();
+    const add = (key: string, row: ImageRow, make: () => Omit<ComponentAll, "from" | "count" | "use" | "base">) => {
+      const c = out.get(key) ?? start(key, make());
+      let held = holders.get(c);
+      if (!held) {
+        holders.set(c, (held = new Set()));
+        const images = held;
+        c.from.push(() => [...images]);
+      }
+      if (held.has(row)) return;
+      held.add(row);
+      c.count++;
+      c.use = moreInUse(c.use, row.use);
+    };
     for (const row of view.images) {
       const s = row.summary;
-      if (!s || !inScope(row)) continue;
+      if (!s || !usedEnough(row, f.use) || (f.image && row.id !== f.image)) continue;
       const [family, ...release] = (s.os ?? "").split(" ");
       if (family && wants("os") && (!f.type || f.type === family))
-        add(`os|${s.os}`, row, true, () => ({
+        add(`os|${s.os}`, row, () => ({
           ...plain,
           key: `os|${s.os}`,
           kind: "os",
@@ -779,7 +1067,7 @@ function componentsFor(repo: Repo, view: View, f: ImageFilters): ComponentAll[] 
         }));
       if (wants("runtime") && (!f.type || f.type === "runtime"))
         for (const r of s.runtimes ?? [])
-          add(`runtime|${r.name}|${r.version}`, row, true, () => ({
+          add(`runtime|${r.name}|${r.version}`, row, () => ({
             ...plain,
             key: `runtime|${r.name}|${r.version}`,
             kind: "runtime",
@@ -796,7 +1084,11 @@ function componentsFor(repo: Repo, view: View, f: ImageFilters): ComponentAll[] 
       .filter((c) => (!f.vulnerable || !!c.worst) && (!f.eol || c.eol === true))
       .sort(
         (a, b) =>
-          risk(b) - risk(a) || b.rows.size - a.rows.size || a.name.localeCompare(b.name) || a.version.localeCompare(b.version, undefined, { numeric: true }),
+          risk(b) - risk(a) ||
+          b.count - a.count ||
+          a.name.localeCompare(b.name) ||
+          VERSIONS.compare(a.version, b.version) ||
+          (a.key < b.key ? -1 : a.key > b.key ? 1 : 0),
       );
   });
 }
@@ -807,9 +1099,9 @@ export function componentPage(repo: Repo, view: View, f: ImageFilters, offset: n
   const out = page(keys ? all.filter((r) => keys.has(r.key)) : all, offset, limit);
   return {
     total: out.total,
-    rows: out.rows.map(({ rows, text: _text, ...c }) => {
-      const images = mostExposed(rows);
-      return { ...c, images: full ? images : images.slice(0, SHOWN), imageCount: images.length };
+    rows: out.rows.map(({ from, text: _text, count, ...c }) => {
+      const images = mostExposed(imagesIn({ from }));
+      return { ...c, images: full ? images : images.slice(0, SHOWN), imageCount: count };
     }),
   };
 }
@@ -832,6 +1124,7 @@ export function imagesSummary(repo: Repo, view: View): ImagesSummary | null {
     scanned: scanned.length,
     repositories: snapshots.reduce((n, s) => n + s.repositories, 0),
     waiting: snapshots.reduce((n, s) => n + s.waiting, 0),
+    behind: snapshots.reduce((n, s) => n + (s.behind ?? 0), 0),
     uses,
     fixable: scanned.filter((i) => i.summary!.fixable.critical + i.summary!.fixable.high > 0).length,
     exploited: exploited.length,
@@ -852,6 +1145,59 @@ export function imagesSummary(repo: Repo, view: View): ImagesSummary | null {
 
 export const registriesIn = (view: View): RegistryKind[] => [...new Set(view.images.map((i) => i.kind))];
 
+/** A vulnerability in a package of one image, as its account's index has it. */
+export interface ImageVulnHit extends Exploitation {
+  id: string;
+  severity: VulnSeverity;
+  kev: boolean;
+  pkg: string;
+  version: string;
+  fixedIn: string | null;
+  url: string | null;
+}
+
+/**
+ * The vulnerabilities of one image that `counts` keeps, each once (in the first package that has it), from the index
+ * its account's scan made: nothing is read from the image's own stored result. Null when the view doesn't list the
+ * image or no index holds it. What an attack path says of the image a workload runs (src/server/attack-paths.ts).
+ */
+export function imageVulns(repo: Repo, view: View, imageId: string, counts: (v: ImageVulnHit) => boolean): ImageVulnHit[] | null {
+  const row = view.byId.get(imageId);
+  if (!row?.summary) return null;
+  const part = partFor(repo, view, row.accountId);
+  if (!part) return null;
+  part.places ??= new Map(part.rows.flatMap((r, n) => (r ? [[r.id, n] as const] : [])));
+  const image = part.places.get(imageId);
+  if (image === undefined) return null;
+  const { index, loaded } = part;
+  const { start, at } = (loaded.hitsByImage ??= groupsOf(index.hits, HIT_WIDTH, 0, index.keys.length));
+  const h = index.hits;
+  const seen = new Set<number>();
+  const out: ImageVulnHit[] = [];
+  for (let k = start[image]; k < start[image + 1]; k++) {
+    const n = at[k];
+    if (seen.has(h[n + 2])) continue;
+    const v = index.vulns[h[n + 2]];
+    const p = index.packages[h[n + 1]];
+    const hit: ImageVulnHit = {
+      id: v.id,
+      severity: v.severity,
+      kev: v.kev,
+      pkg: p.name,
+      version: p.version,
+      fixedIn: index.fixes[h[n + 3]] || null,
+      url: v.url,
+      epss: v.epss ?? null,
+      percentile: v.percentile ?? null,
+      exploits: v.exploits ?? [],
+    };
+    if (!counts(hit)) continue;
+    seen.add(h[n + 2]);
+    out.push(hit);
+  }
+  return out;
+}
+
 /** One line per vulnerability, package and image, for a spreadsheet. */
 export function vulnCsv(repo: Repo, view: View, f: ImageFilters): unknown[][] {
   const out: unknown[][] = [
@@ -860,6 +1206,9 @@ export function vulnCsv(repo: Repo, view: View, f: ImageFilters): unknown[][] {
       "severity",
       "cvss",
       "known exploited",
+      "epss",
+      "epss percentile",
+      "public exploit",
       "package",
       "version",
       "fixed in",
@@ -887,11 +1236,15 @@ export function vulnCsv(repo: Repo, view: View, f: ImageFilters): unknown[][] {
       if ((f.layer && p.layer !== f.layer) || (f.from && (f.from === "base") !== base)) continue;
       if (f.status === "exploited" ? !v.kev : f.status === "fixable" ? !fixedIn : f.status === "nofix" ? !!fixedIn : false) continue;
       if (q && !`${v.id} ${p.name} ${v.title}`.toLowerCase().includes(q)) continue;
+      if (!matchesLikelihood(v, f.likely)) continue;
       out.push([
         v.id,
         v.severity,
         v.cvss ?? "",
         v.kev ? "yes" : "",
+        v.epss ?? "",
+        v.percentile ?? "",
+        (v.exploits ?? []).map((x) => EXPLOIT_SOURCES[x].label).join("; "),
         p.name,
         p.version,
         fixedIn,
@@ -934,7 +1287,7 @@ export function componentCsv(repo: Repo, view: View, f: ImageFilters): unknown[]
       c.version,
       c.kind,
       c.type,
-      c.rows.size,
+      c.count,
       c.use,
       c.vulns.critical,
       c.vulns.high,
@@ -1047,9 +1400,11 @@ function baseOf(repo: Repo, view: View, image: ImageRow, scan: ImageScan, deps: 
       }
     }
   const fromBase = scan.vulns.filter((v) => v.base);
+  // What the build itself says it pulled comes before the Dockerfiles as they are now: every stage's image, the base among them.
+  const attested = (image.provenance?.images ?? []).map((i) => i.name);
   return {
-    names: scan.baseName ? [scan.baseName] : dockerfile,
-    from: scan.baseName ? "label" : dockerfile.length ? "dockerfile" : null,
+    names: scan.baseName ? [scan.baseName] : attested.length ? attested : dockerfile,
+    from: scan.baseName ? "label" : attested.length ? "attestation" : dockerfile.length ? "dockerfile" : null,
     image: on ? brief(on) : null,
     layers: scan.layers.length,
     baseLayers: scan.baseLayers ?? (depth || null),

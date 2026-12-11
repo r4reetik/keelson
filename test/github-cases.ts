@@ -8,6 +8,7 @@ import { readWorkflow } from "../src/core/workflows.ts";
 import type { GithubCheckId } from "../src/providers/github/checks/index.ts";
 import type { EngineOptions } from "../src/core/types.ts";
 import type { DependencyInventory, DepPackage, DepVuln, GithubInventory, GithubRepo, RepoDependencies } from "../src/providers/github/types.ts";
+import type { ZizmorAudit, ZizmorLevel, ZizmorScan } from "../src/shared/zizmor.ts";
 
 export const NOW = Date.parse("2026-06-01T00:00:00Z");
 const days = (n: number) => NOW + n * 86_400_000;
@@ -188,7 +189,61 @@ jobs:
           gh issue comment \${{ github.event.issue.number }} --body "Thanks"
 `;
 
+/** A workflow only people with write access start: zizmor's audits that don't depend on who starts a job fail on it. */
+export const BUILD_WORKFLOW = `name: Build
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@0123456789abcdef0123456789abcdef01234567
+      - run: make
+`;
+
+/**
+ * A workflow anyone who opens a pull request starts, with the repository's token, that runs none of their code and
+ * puts none of their text in a script: Keelson's own workflow checks pass it, and what zizmor finds in its job (a
+ * write to GITHUB_ENV, a saved cache, a condition on github.actor) is judged with who starts it.
+ */
+export const LABEL_WORKFLOW = `name: Labels
+on:
+  pull_request_target:
+    types: [opened]
+permissions:
+  pull-requests: write
+jobs:
+  label:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "TITLE=$(gh pr view "$PR" --json title -q .title)" >> "$GITHUB_ENV"
+        env:
+          PR: \${{ github.event.pull_request.number }}
+`;
+
 export const workflow = (text: string, path = ".github/workflows/triage.yml") => readWorkflow(path, text);
+
+/** What is kept of zizmor's audit of these files: all of them audited, and what it found. */
+export const audited = (files: string[], findings: ZizmorScan["findings"] = []): ZizmorScan => ({ version: "1.33.1", files, findings });
+
+/**
+ * A repository whose workflow x.yml (beside the safe one) holds what zizmor found: each finding is its audit, the line,
+ * and zizmor's severity and confidence (high unless given). `dir` is the platform's workflow folder.
+ */
+export const zizmorDeps = (text: string, dir: string, ...found: [ZizmorAudit, number, ZizmorLevel?, ZizmorLevel?][]): DependencyInventory => {
+  const safe = `${dir}/triage.yml`;
+  const path = `${dir}/x.yml`;
+  return dependencies([
+    repoDeps({
+      workflows: [workflow(SAFE_WORKFLOW, safe), workflow(text, path)],
+      zizmor: audited(
+        [safe, path],
+        found.map(([audit, line, severity = "high", confidence = "high"]) => ({ audit, severity, confidence, path, line })),
+      ),
+    }),
+  ]);
+};
+const withZizmor = (text: string, ...found: [ZizmorAudit, number, ZizmorLevel?, ZizmorLevel?][]) =>
+  githubInventory({ dependencies: zizmorDeps(text, ".github/workflows", ...found) });
 const withWorkflow = (text: string) =>
   githubInventory({ dependencies: dependencies([repoDeps({ workflows: [workflow(SAFE_WORKFLOW), workflow(text, ".github/workflows/x.yml")] })]) });
 
@@ -214,6 +269,8 @@ export function repoDeps(extra: Partial<RepoDependencies> = {}): RepoDependencie
     packages: [pkg()],
     actions: [{ action: "docker/login-action", ref: "0123456789abcdef0123456789abcdef01234567", workflow: ".github/workflows/ci.yml" }],
     workflows: [workflow(SAFE_WORKFLOW)],
+    // zizmor audited the workflow and found nothing.
+    zizmor: audited([".github/workflows/triage.yml"]),
     partial: false,
     ...extra,
   };
@@ -271,6 +328,17 @@ export const GITHUB_CASES: Record<GithubCheckId, () => GithubInventory> = {
   "GAC-005": () => withRepo({ runners: [{ name: "docs-2", os: "Linux", ephemeral: false, groupId: null }] }),
   "GAC-006": () => withWorkflow(PWN_WORKFLOW),
   "GAC-007": () => withWorkflow(INJECTION_WORKFLOW),
+  // zizmor's audits (src/core/zizmor-checks.ts): the line is where zizmor points, in the job where it matters who starts it.
+  "GAC-008": () => withZizmor(LABEL_WORKFLOW, ["github-env", 11, "high", "low"]),
+  "GAC-009": () => withZizmor(BUILD_WORKFLOW, ["insecure-commands", 8]),
+  "GAC-010": () => withZizmor(LABEL_WORKFLOW, ["bot-conditions", 9]),
+  "GAC-011": () => withZizmor(BUILD_WORKFLOW, ["unsound-contains", 8]),
+  "GAC-012": () => withZizmor(LABEL_WORKFLOW, ["cache-poisoning", 11]),
+  "GAC-013": () => withZizmor(BUILD_WORKFLOW, ["artipacked", 7]),
+  "GAC-014": () => withZizmor(BUILD_WORKFLOW, ["hardcoded-container-credentials", 5]),
+  "GAC-015": () => withZizmor(BUILD_WORKFLOW, ["unredacted-secrets", 8, "medium", "high"]),
+  "GAC-016": () => withZizmor(BUILD_WORKFLOW, ["typosquat-uses", 7, "high", "low"]),
+  "GAC-017": () => withZizmor(BUILD_WORKFLOW, ["archived-uses", 7, "medium", "high"]),
 
   "GHK-001": () => githubInventory({ hooks: [{ id: 2, endpoint: "https://siem.example.com", insecureSsl: true, active: true }] }),
   "GHK-002": () => withRepo({ hooks: [{ id: 1, endpoint: "http://ci.example.com", insecureSsl: false, active: true }] }),

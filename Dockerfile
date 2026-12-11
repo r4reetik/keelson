@@ -3,7 +3,7 @@
 # Keelson ships only as this image. It is kept small: the final stage is Alpine with
 # the Node.js binary and the C++ runtime it needs, nothing else from Node's image
 # (no npm, Yarn or Corepack, which also keeps their dependencies out of image scans),
-# and the scanners Keelson runs (Syft, Grype, Grant, Trivy and Amass).
+# and the scanners Keelson runs (Syft, Grype, Grant, Trivy, Amass and zizmor).
 
 # The build runs on the build machine's own platform, even for the arm64 image: its
 # output is plain JavaScript, and so are the runtime dependencies (test/env.test.ts
@@ -23,12 +23,18 @@ RUN npm run build \
 
 # The scanners Keelson runs beside itself: Anchore's Syft, Grype and Grant for each
 # repository's SBOM, vulnerabilities and licenses (src/core/anchore.ts), Aqua's Trivy
-# for container images (src/core/trivy.ts), and OWASP Amass for Sonar's subdomains
-# (src/providers/internet/amass.ts). Their release archives for the target platform
+# for container images (src/core/trivy.ts), OWASP Amass for Sonar's subdomains
+# (src/providers/internet/amass.ts), and zizmor for GitHub Actions and Gitea Actions
+# workflows (src/core/zizmor.ts). Their release archives for the target platform
 # are checked against the SHA-256 sums published with each release; to move to a
-# newer one, change its version and both sums together. They are Go binaries without
-# C dependencies, so they run on Alpine as they are. Downloading runs on the build
-# machine's platform: nothing in this stage executes them.
+# newer one, change its version and both sums together. The first five are Go
+# binaries without C dependencies, so they run on Alpine as they are. zizmor is
+# written in Rust, and the archives on its GitHub releases are built for glibc, which
+# Alpine doesn't have: its binary comes from the musl wheel its own release workflow
+# publishes to PyPI (a zip that holds the binary and nothing of Python's), at the
+# address PyPI serves every file of a version under, checked against the sum PyPI
+# lists for it. Downloading runs on the build machine's platform: nothing in this
+# stage executes them.
 FROM --platform=$BUILDPLATFORM alpine:3.24 AS scanners
 ARG TARGETARCH
 ARG SYFT_VERSION=1.57.2 \
@@ -45,18 +51,29 @@ ARG SYFT_VERSION=1.57.2 \
     TRIVY_ARM64=ab9d51f86e6a5fb936f605faff6b593ac51bc378fff4d3e8b9d58358b9c367c3 \
     AMASS_VERSION=5.1.3 \
     AMASS_AMD64=4c12b725e4ce4981ece93a5e1566bd7391be1f349468856a79d31a43012ae201 \
-    AMASS_ARM64=02316f4e5703420cd86890c3c61f6d56ed10277d2bfea076d4e5cfd1a6b6099a
+    AMASS_ARM64=02316f4e5703420cd86890c3c61f6d56ed10277d2bfea076d4e5cfd1a6b6099a \
+    ZIZMOR_VERSION=1.33.1 \
+    ZIZMOR_AMD64=05d49c0ba1ba20531b1abe24d839dac3a6d5600d81944547015195d7cfccf336 \
+    ZIZMOR_ARM64=3ed1dba4e9bbe590515a35359abbbe926c9cbd5f5fe52eb2f7e791250bdc536f
 # Each archive is unpacked in a folder of its own and only the tool's binary is kept,
-# wherever the archive puts it (Amass's sits in a folder named after the platform).
+# wherever the archive puts it (Amass's sits in a folder named after the platform,
+# zizmor's in the wheel's scripts folder). A wheel is a zip; the others are tarballs.
 RUN set -eu; mkdir -p /out; \
-    case "$TARGETARCH" in amd64) TRIVY_ARCH=64bit ;; arm64) TRIVY_ARCH=ARM64 ;; *) echo "No scanners for $TARGETARCH" >&2; exit 1 ;; esac; \
+    case "$TARGETARCH" in \
+      amd64) TRIVY_ARCH=64bit ZIZMOR_ARCH=x86_64 ;; \
+      arm64) TRIVY_ARCH=ARM64 ZIZMOR_ARCH=aarch64 ;; \
+      *) echo "No scanners for $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
     fetch() { \
       tool=$1 url=$2; \
       if [ "$TARGETARCH" = amd64 ]; then sum=$3; else sum=$4; fi; \
       mkdir "/tmp/$tool"; \
-      wget -q -O "/tmp/$tool.tar.gz" "$url"; \
-      echo "$sum  /tmp/$tool.tar.gz" | sha256sum -c -; \
-      tar -xzf "/tmp/$tool.tar.gz" -C "/tmp/$tool"; \
+      wget -q -O "/tmp/$tool.archive" "$url"; \
+      echo "$sum  /tmp/$tool.archive" | sha256sum -c -; \
+      case "$url" in \
+        *.whl) unzip -q "/tmp/$tool.archive" -d "/tmp/$tool" ;; \
+        *) tar -xzf "/tmp/$tool.archive" -C "/tmp/$tool" ;; \
+      esac; \
       find "/tmp/$tool" -type f -name "$tool" -exec mv {} /out/ \; ; \
       test -f "/out/$tool" || { echo "No $tool binary in its archive" >&2; exit 1; }; \
     }; \
@@ -65,6 +82,7 @@ RUN set -eu; mkdir -p /out; \
     fetch grant "https://github.com/anchore/grant/releases/download/v$GRANT_VERSION/grant_${GRANT_VERSION}_linux_$TARGETARCH.tar.gz" "$GRANT_AMD64" "$GRANT_ARM64"; \
     fetch trivy "https://github.com/aquasecurity/trivy/releases/download/v$TRIVY_VERSION/trivy_${TRIVY_VERSION}_Linux-$TRIVY_ARCH.tar.gz" "$TRIVY_AMD64" "$TRIVY_ARM64"; \
     fetch amass "https://github.com/owasp-amass/amass/releases/download/v$AMASS_VERSION/amass_linux_$TARGETARCH.tar.gz" "$AMASS_AMD64" "$AMASS_ARM64"; \
+    fetch zizmor "https://files.pythonhosted.org/packages/py3/z/zizmor/zizmor-$ZIZMOR_VERSION-py3-none-musllinux_1_2_$ZIZMOR_ARCH.whl" "$ZIZMOR_AMD64" "$ZIZMOR_ARM64"; \
     chmod 755 /out/*
 
 # Node.js for the target platform. Keep its Alpine version the same as the stage below,
@@ -84,13 +102,13 @@ RUN apk add --no-cache libatomic libstdc++ \
  && mkdir -p /data && chown node:node /data && chmod 700 /data
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 # On the PATH, where Keelson finds them without KEELSON_SYFT, KEELSON_GRYPE, KEELSON_GRANT,
-# KEELSON_TRIVY or KEELSON_AMASS. Grype's and Trivy's databases aren't in the image: they
+# KEELSON_TRIVY, KEELSON_AMASS or KEELSON_ZIZMOR. Grype's and Trivy's databases aren't in the image: they
 # are downloaded into /data/tools on the first scan that needs them. Amass's engine
 # listens on port 4000 inside the container while Sonar runs; it isn't published.
 COPY --from=scanners /out/ /usr/local/bin/
 # Fails the build, not the first start or scan, when a binary can't run here.
 RUN node --version && syft version >/dev/null && grype version >/dev/null && grant version >/dev/null \
- && trivy --version >/dev/null && test -x /usr/local/bin/amass
+ && trivy --version >/dev/null && test -x /usr/local/bin/amass && zizmor --version >/dev/null
 # Only the install marker: in the image, Keelson defaults to 0.0.0.0 and /data itself (src/env.ts).
 ENV NODE_ENV=production \
     KEELSON_INSTALL=docker

@@ -3,13 +3,22 @@
 // repository's manifest and lock files change) and the dependency view the
 // Repositories page reads. Values are gzipped JSON; rows go with their account.
 
-import { gunzipSync, gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { gunzipSync, gzip, gzipSync } from "node:zlib";
 import type { Store } from "./db.ts";
+
+const compress = promisify(gzip);
 
 /** One account's cache, as a provider's scan sees it. */
 export interface AccountCache {
   get<T>(key: string): T | null;
   put(key: string, value: unknown): void;
+  /**
+   * `put` for a value of many megabytes (an account's image index): it is compressed off the main thread, so the
+   * server goes on answering meanwhile. Compressing one of 60 MB in place held every request for over half a second.
+   * A cache that keeps values in memory, as a test's does, needs none.
+   */
+  putLarge?(key: string, value: unknown): Promise<void>;
   /** Keys starting with `prefix`. */
   keys(prefix: string): string[];
   delete(key: string): void;
@@ -32,7 +41,14 @@ export class CacheRepo {
   }
 
   put(accountId: string, key: string, value: unknown): void {
-    const data = gzipSync(Buffer.from(JSON.stringify(value)));
+    this.#write(accountId, key, gzipSync(Buffer.from(JSON.stringify(value))));
+  }
+
+  async putLarge(accountId: string, key: string, value: unknown): Promise<void> {
+    this.#write(accountId, key, await compress(Buffer.from(JSON.stringify(value))));
+  }
+
+  #write(accountId: string, key: string, data: Uint8Array): void {
     this.#s.db
       .prepare(
         "INSERT INTO provider_cache (account_id, key, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT (account_id, key) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at",
@@ -55,6 +71,7 @@ export class CacheRepo {
     return {
       get: (key) => this.get(accountId, key),
       put: (key, value) => this.put(accountId, key, value),
+      putLarge: (key, value) => this.putLarge(accountId, key, value),
       keys: (prefix) => this.keys(accountId, prefix),
       delete: (key) => this.delete(accountId, key),
     };

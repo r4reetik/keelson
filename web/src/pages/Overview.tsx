@@ -301,34 +301,38 @@ function AttackPaths({ data, entities }: { data: OverviewData; entities: boolean
     >
       <ul className="divide-y divide-kumo-hairline">
         {data.attackPaths.map((p) => (
-          <li key={p.key}>
-            <a
-              {...link(`/attack-paths?thing=${encodeURIComponent(p.key)}`)}
-              className="flex flex-col items-start gap-2 px-4 py-3 hover:bg-kumo-tint focus-visible:bg-kumo-tint focus-visible:outline-none sm:flex-row sm:gap-3"
-            >
-              <div className="flex shrink-0 flex-wrap items-start gap-1 pt-0.5 sm:w-24 sm:flex-col">
-                <SeverityBadge severity={p.rating} />
-                <ConfidenceBadge confidence={p.confidence} />
+          // The title is the row's link, stretched over it, so a way in on the chain can be a link of its own above it.
+          <li
+            key={p.key}
+            className="relative flex flex-col items-start gap-2 px-4 py-3 hover:bg-kumo-tint has-[a.keelson-row-link:focus-visible]:bg-kumo-tint sm:flex-row sm:gap-3"
+          >
+            <div className="flex shrink-0 flex-wrap items-start gap-1 pt-0.5 sm:w-24 sm:flex-col">
+              <SeverityBadge severity={p.rating} />
+              <ConfidenceBadge confidence={p.confidence} />
+            </div>
+            <div className="min-w-0 flex-1">
+              {/* In the text flow, not a wrapping flex row, so a long title wraps under itself and the icon stays beside it. */}
+              <div className="text-kumo-default">
+                <span className="mr-2 inline-flex align-middle empty:hidden">
+                  <PlatformMark provider={p.platforms} />
+                </span>
+                <a
+                  {...link(`/attack-paths?thing=${encodeURIComponent(p.key)}`)}
+                  className="keelson-row-link font-medium text-pretty text-kumo-default after:absolute after:inset-0 focus-visible:outline-none"
+                >
+                  {p.title}
+                </a>
               </div>
-              <div className="min-w-0 flex-1">
-                {/* In the text flow, not a wrapping flex row, so a long title wraps under itself and the icon stays beside it. */}
-                <div className="text-kumo-default">
-                  <span className="mr-2 inline-flex align-middle empty:hidden">
-                    <PlatformMark provider={p.platforms} />
-                  </span>
-                  <span className="font-medium text-pretty">{p.title}</span>
-                </div>
-                {/* The place names the account already; the entity only when several are in view. */}
-                <p className="mt-0.5 text-sm break-words text-kumo-subtle [overflow-wrap:anywhere]">
-                  {p.thing.kind} · {p.thing.place}
-                  {entities ? ` · ${p.entity}` : ""}
-                </p>
-                <div className="mt-2">
-                  <AttackChainSteps steps={p.steps} />
-                </div>
+              {/* The place names the account already; the entity only when several are in view. */}
+              <p className="mt-0.5 text-sm break-words text-kumo-subtle [overflow-wrap:anywhere]">
+                {p.thing.kind} · {p.thing.place}
+                {entities ? ` · ${p.entity}` : ""}
+              </p>
+              <div className="mt-2">
+                <AttackChainSteps steps={p.steps} footholds={p.footholds} />
               </div>
-              <ArrowRightIcon className="mt-1 hidden shrink-0 text-kumo-subtle sm:block" />
-            </a>
+            </div>
+            <ArrowRightIcon className="mt-1 hidden shrink-0 text-kumo-subtle sm:block" />
           </li>
         ))}
       </ul>
