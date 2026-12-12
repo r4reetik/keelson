@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.25.1
+
 - **Licenses in the image.** The Docker image now carries the license of each scanner it ships (Syft, Grype, Grant, Trivy, Amass and zizmor) under `/usr/share/licenses/`, with Keelson's own and a list of the other projects' software in the image, [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## 0.25.0
