@@ -99,7 +99,7 @@ export function registryKind(host: string): RegistryKind {
 
 /** The AWS account and region in a private ECR registry's host; null for any other host. */
 export function ecrHost(host: string): { account: string; region: string } | null {
-  const m = /^(\d{12})\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com/.exec(host.toLowerCase());
+  const m = /^(\d{12})\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$/.exec(host.toLowerCase());
   return m ? { account: m[1], region: m[2] } : null;
 }
 

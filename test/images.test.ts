@@ -81,6 +81,7 @@ import type { RepoDependencies } from "../src/shared/dependencies.ts";
 import {
   buildMatches,
   canonicalRegistry,
+  ecrHost,
   parseImageRef,
   registryKind,
   runsImage,
@@ -122,6 +123,13 @@ test("image references are read the way container runtimes read them", () => {
   assert.equal(registryKind("mock-registry-registry-vpc.cn-hangzhou.cr.aliyuncs.com"), "acr");
   assert.equal(registryKind("registry.cn-hangzhou.aliyuncs.com"), "acr");
   assert.equal(registryKind("quay.io"), "other");
+  assert.deepEqual(ecrHost(ECR), { account: MOCK_AWS_ACCOUNT, region: "eu-west-1" });
+  assert.deepEqual(ecrHost("111122223333.dkr.ecr.cn-north-1.amazonaws.com.cn"), { account: "111122223333", region: "cn-north-1" });
+  // A host that only starts like ECR's is someone else's: no AWS account or region is read from it.
+  for (const lookalike of [`${ECR}.attacker.example`, `${ECR}-attacker.example`, `${ECR}.cn.attacker.example`]) {
+    assert.equal(registryKind(lookalike), "other", lookalike);
+    assert.equal(ecrHost(lookalike), null, lookalike);
+  }
   // One registry instance answers on a public host and a VPC host: both name the same images.
   assert.equal(canonicalRegistry("mock-registry-registry-vpc.cn-hangzhou.cr.aliyuncs.com"), "mock-registry-registry.cn-hangzhou.cr.aliyuncs.com");
   const image = { registry: "mock-registry-registry.cn-hangzhou.cr.aliyuncs.com", repository: "shop/storefront", digest: MOCK_DIGEST.acrShop, tags: ["3.2.0"] };
