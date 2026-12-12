@@ -58,6 +58,9 @@ ARG SYFT_VERSION=1.57.2 \
 # Each archive is unpacked in a folder of its own and only the tool's binary is kept,
 # wherever the archive puts it (Amass's sits in a folder named after the platform,
 # zizmor's in the wheel's scripts folder). A wheel is a zip; the others are tarballs.
+# The license each archive ships is kept too: the image redistributes these binaries,
+# and their licenses (Apache-2.0, and MIT for zizmor) ask for a copy to go with them.
+# An archive without one fails the build, so a newer release can't drop it unnoticed.
 RUN set -eu; mkdir -p /out; \
     case "$TARGETARCH" in \
       amd64) TRIVY_ARCH=64bit ZIZMOR_ARCH=x86_64 ;; \
@@ -76,6 +79,9 @@ RUN set -eu; mkdir -p /out; \
       esac; \
       find "/tmp/$tool" -type f -name "$tool" -exec mv {} /out/ \; ; \
       test -f "/out/$tool" || { echo "No $tool binary in its archive" >&2; exit 1; }; \
+      mkdir -p "/licenses/$tool"; \
+      find "/tmp/$tool" -type f \( -name 'LICENSE*' -o -name 'NOTICE*' \) -exec cp {} "/licenses/$tool/" \; ; \
+      test -f "/licenses/$tool/LICENSE" || { echo "No LICENSE in $tool's archive" >&2; exit 1; }; \
     }; \
     fetch syft "https://github.com/anchore/syft/releases/download/v$SYFT_VERSION/syft_${SYFT_VERSION}_linux_$TARGETARCH.tar.gz" "$SYFT_AMD64" "$SYFT_ARM64"; \
     fetch grype "https://github.com/anchore/grype/releases/download/v$GRYPE_VERSION/grype_${GRYPE_VERSION}_linux_$TARGETARCH.tar.gz" "$GRYPE_AMD64" "$GRYPE_ARM64"; \
@@ -106,6 +112,9 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 # are downloaded into /data/tools on the first scan that needs them. Amass's engine
 # listens on port 4000 inside the container while Sonar runs; it isn't published.
 COPY --from=scanners /out/ /usr/local/bin/
+# Their licenses, one folder per scanner, and Keelson's own with the list of what the image carries.
+COPY --from=scanners /licenses/ /usr/share/licenses/
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/licenses/keelson/
 # Fails the build, not the first start or scan, when a binary can't run here.
 RUN node --version && syft version >/dev/null && grype version >/dev/null && grant version >/dev/null \
  && trivy --version >/dev/null && test -x /usr/local/bin/amass && zizmor --version >/dev/null

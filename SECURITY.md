@@ -2,12 +2,9 @@
 
 ## Supported versions
 
-Security fixes go into the latest minor release. Upgrade to it before reporting, if you can.
-
-| Version | Supported |
-|---|---|
-| 0.4.x | Yes |
-| < 0.4 | No |
+Security fixes go into the latest release line (the newest `X.Y`, shown on the
+[releases page](https://github.com/r4reetik/keelson/releases)), as a new release of it. Older lines get no fixes:
+upgrade to the latest before reporting, if you can.
 
 ## Reporting a vulnerability
 
@@ -23,7 +20,7 @@ A false positive or missed finding in a check is not a vulnerability; use the
 ## Threat model
 
 Keelson holds the credentials of the platforms you connect (Cloudflare API tokens, Vercel access tokens,
-AWS access keys, Alibaba Cloud AccessKeys, Google service account keys, GitHub App private keys, a Shodan API key), and a database describing accounts' configuration, including member and user email addresses. It is designed to:
+AWS access keys, Alibaba Cloud AccessKeys, Google service account keys, GitHub App private keys, GitLab and Gitea access tokens, a Shodan API key), and a database describing accounts' configuration, including member and user email addresses. It is designed to:
 
 - **Only read.** The scanner issues GET requests, plus Cloudflare GraphQL analytics queries (GraphQL is sent
   as POST, as Cloudflare requires, and only ever queries). Use a Cloudflare token with read permissions;

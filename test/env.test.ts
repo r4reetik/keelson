@@ -3,12 +3,15 @@
 
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { defaultDataDir, defaultHost, env, installKind } from "../src/env.ts";
 import { networkUrls } from "../src/main.ts";
 import { devHost } from "../scripts/dev-host.ts";
+import { SCANNER_TOOLS } from "../src/shared/tools.ts";
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
@@ -118,6 +121,39 @@ describe("the image, the only way Keelson ships", () => {
     assert.ok(dockerfile.includes("trivy --version >/dev/null && test -x /usr/local/bin/amass && zizmor --version >/dev/null"));
   });
 
+  test("the image carries the license of every scanner it ships, and the notices name what it carries from other projects", () => {
+    // The image redistributes other projects' binaries and libraries; their licenses ask for a copy to go with them.
+    const dockerfile = read("Dockerfile");
+    assert.ok(dockerfile.includes(`test -f "/licenses/$tool/LICENSE" ||`), "a scanner whose archive has no license fails the build");
+    assert.ok(dockerfile.includes("COPY --from=scanners /licenses/ /usr/share/licenses/"));
+    assert.ok(dockerfile.includes("COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/licenses/keelson/"));
+    assert.match(read(".dockerignore"), /^\*\.md\n!THIRD_PARTY_NOTICES\.md$/m, "the notices are the one Markdown file the build may copy");
+    assert.ok(read(".github/workflows/ci.yml").includes(`test -s "/usr/share/licenses/$t/LICENSE"`), "CI looks for them in the built image");
+
+    const notices = read("THIRD_PARTY_NOTICES.md");
+    for (const tool of Object.values(SCANNER_TOOLS).filter((t) => t.inImage)) {
+      const name = tool.name.split(" ")[0];
+      assert.match(notices, new RegExp(`^\\| ${name} \\| https://\\S+ \\| \\S+ \\|$`, "m"), `${name} is in the image`);
+    }
+    // What the server runs with, and what the web app imports and so compiles in.
+    const pkg = JSON.parse(read("package.json"));
+    const declared = new Set([...Object.keys(pkg.dependencies), ...Object.keys(pkg.devDependencies)]);
+    const shipped = new Set(Object.keys(pkg.dependencies));
+    const web = new URL("../web/src/", import.meta.url);
+    for (const file of readdirSync(web, { recursive: true, encoding: "utf8" })) {
+      if (!/\.(tsx?|css)$/.test(file)) continue;
+      for (const [, spec] of readFileSync(new URL(file, web), "utf8").matchAll(/(?:from|import) "([^."][^"]*)"/g)) {
+        const name = spec
+          .split("/")
+          .slice(0, spec.startsWith("@") ? 2 : 1)
+          .join("/");
+        if (declared.has(name)) shipped.add(name);
+      }
+    }
+    assert.ok(shipped.has("react") && shipped.has("tailwindcss"), "the web app's imports were read");
+    for (const name of shipped) assert.ok(notices.includes(`\`${name}\``), `${name} ships in the image and isn't in THIRD_PARTY_NOTICES.md`);
+  });
+
   test("runtime dependencies are plain JavaScript, since the image's build stage runs on the build machine's platform", () => {
     const deps = Object.keys(JSON.parse(read("package.json")).dependencies);
     for (const dep of deps) {
@@ -130,15 +166,40 @@ describe("the image, the only way Keelson ships", () => {
 
 test("no file holds a key GitHub's push protection would take for a real one", () => {
   // Stripe keys carry no checksum, so a fictional one written out in a mock is refused at push; mocks join theirs from parts.
+  // A Google API key has none either: a literal one in a mock was pushed, and opened a secret scanning alert.
+  const keys = "[sr]k_(live|test)_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{35}";
   let files: string[] = [];
   try {
-    files = execFileSync("git", ["grep", "-I", "-l", "-E", "[sr]k_(live|test)_[A-Za-z0-9]{16,}"], { cwd: new URL("..", import.meta.url), encoding: "utf8" })
+    files = execFileSync("git", ["grep", "-I", "-l", "-E", keys], { cwd: new URL("..", import.meta.url), encoding: "utf8" })
       .split("\n")
       .filter(Boolean);
   } catch (e) {
     if ((e as { status?: number }).status !== 1) throw e; // 1: nothing found
   }
   assert.deepEqual(files, []);
+});
+
+test("lint reads the repository, not another checkout of it kept inside its folder", () => {
+  // A coding agent's session keeps its own checkout in .claude/worktrees/, with a biome.json of its own: Biome took
+  // that for a second root configuration and refused to run, so npm run check failed in the checkout around it.
+  const root = mkdtempSync(join(tmpdir(), "keelson-lint-"));
+  try {
+    const inner = join(root, ".claude", "worktrees", "a-session");
+    for (const dir of [root, inner]) {
+      mkdirSync(join(dir, "src"), { recursive: true });
+      for (const file of ["biome.json", ".gitignore"]) cpSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), join(dir, file));
+      writeFileSync(join(dir, "src", "a.ts"), "export const a = 1;\n");
+    }
+    const biome = fileURLToPath(new URL("../node_modules/@biomejs/biome/bin/biome", import.meta.url));
+    const run = spawnSync(process.execPath, [biome, "check", "."], { cwd: root, encoding: "utf8" });
+    assert.doesNotMatch(run.stdout + run.stderr, /nested root configuration/);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  // Both halves are needed: git's ignore rules are what Biome follows, and the tracked file is where they are the same for everyone.
+  assert.deepEqual(JSON.parse(read("biome.json")).vcs, { enabled: true, clientKind: "git", useIgnoreFile: true });
+  assert.ok(read(".gitignore").split("\n").includes(".claude/worktrees/"));
 });
 
 test("the former name is gone, except where history keeps it", () => {

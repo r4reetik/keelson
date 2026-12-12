@@ -394,7 +394,7 @@ finding has its own page with a history of each scan and triage change, to share
 
 ## Several accounts and companies
 
-Keelson watches as many Cloudflare accounts, Vercel teams, AWS and Alibaba Cloud accounts, GitHub organizations, GitLab groups and Gitea organizations as you add, from one credential or
+Keelson watches as many accounts, teams, projects, organizations and groups as you add, on every platform, from one credential or
 many. Accounts are grouped into **entities**: a company, legal entity or team that owns them. An entity can hold
 accounts on every platform. You decide how they're shown, and can
 change it at any time on the **Accounts** page:
@@ -641,9 +641,6 @@ Cloud, DigitalOcean, Linode, Fastly, Zscaler, Netskope, GitHub and its webhooks,
 UptimeRobot, Pingdom, and search engines' and AI companies' crawlers), read daily from each vendor's own file and checked before use;
 any other public range is Unknown. A label never changes a finding's severity.
 
-Upgrading from 0.2? The single account it scanned is imported into an entity on first start, with its
-history, email domains and alert destinations.
-
 ## Security and privacy
 
 - **Read-only.** The scanner only sends GET requests to every provider, GraphQL analytics queries to Cloudflare (GraphQL is POST by design, and query-only), to GitHub one request for an installation token limited to read permissions, and to AWS services whose APIs only accept POST (CloudTrail, KMS, ECS and others) the read actions Keelson names: Describe, List and Get calls, refused by the client before they're sent if they aren't on its list. Alibaba Cloud's APIs accept GET for changes too, so there the client sends only the Describe, List and Get actions its RAM policy names, and refuses any other. An EKS cluster that lets Keelson in is sent GET requests only, for the lists Keelson's ClusterRole allows and the aws-auth ConfigMap: never a Secret. Tests run full scans of each provider and fail if any request is anything else. GitHub secret scanning alerts are read without the secret's value, and GitHub webhook URLs are stored without their paths. Vercel environment variables are listed without their values, drain and webhook URLs are stored without their paths or secrets, and AWS and Alibaba Cloud policy documents, secrets' values, environment variables and start-up scripts are never stored (Keelson never asks for a secret's value; environment variables and start-up scripts are scanned for credentials in memory, and only the kind found is kept).
@@ -711,28 +708,29 @@ Wrong findings are the most useful bug reports we get.
 
 Next, in the tracker you use today: alerts before accepted risks expire, comments on findings, ticketing
 integrations (Jira, Linear, GitHub Issues), saved views, and more platforms (Microsoft Azure, Microsoft 365, Okta).
-On Google Cloud, next: GKE workloads from the Kubernetes API, hierarchical firewall policies, Security Command Center
-findings, and following a hostname through a load balancer's URL map to the instances behind it.
+On Google Cloud, next: GKE workloads from the Kubernetes API, what is inside Compute Engine instances, and following
+a hostname through a load balancer's URL map to the instances behind it.
 For compliance: more frameworks (SOC 2, CIS benchmarks).
-On Alibaba Cloud, more services next: ApsaraDB for Redis and MongoDB whitelists, WAF and Cloud Firewall, and
-Resource Directory for many accounts at once.
+On Alibaba Cloud, next: WAF, Cloud Firewall's VPC and NAT borders, who last changed a failing resource (ActionTrail),
+and Resource Directory for many accounts at once.
 
 Further out, Keelson grows beyond configuration, keeping the same rules: self-hosted, and read-only unless you
 explicitly allow more:
 
-- **Code:** scan the code in your GitHub repositories itself, for vulnerable dependencies, secrets and risky
-  workflows beyond what GitHub's own alerts report, without running any of it. (Organization settings, branch
-  protection, GitHub's alerts, each repository's dependency files and its workflows are read today.)
-- **Deployments and exposure:** map which code runs where, and what can reach it from the internet. Sonar's
-  passive view (certificate logs, public DNS and Shodan) is here today; next, opt-in checks Keelson runs itself:
+- **Code:** scan the source in your repositories itself, for secrets and vulnerable code beyond what the platform's
+  own alerts report, without running any of it. (Organization settings, branch rules, GitHub's alerts, and each
+  repository's dependencies and workflows are read today.)
+- **Deployments and exposure:** the map of which code runs where and what can reach it, attack paths, and Sonar's
+  passive view (certificate logs, public DNS and Shodan) are here today; next, opt-in checks Keelson runs itself:
   which ports answer on the addresses the entity holds, what its hostnames serve, their certificates, and
   known-vulnerability templates, run from where Keelson runs.
-- **Cloud activity:** read CloudTrail, VPC flow logs and similar records to see what actually happened.
+- **Cloud activity:** read CloudTrail, VPC flow logs and similar records to see what actually happened. (Today,
+  CloudTrail is read only for who last changed a failing AWS resource.)
 - **Runtime:** watch running workloads.
 - **AI penetration testing:** an AI tester that uses everything above to test your systems from the inside
   (white box) or, with your permission and scope, from outside (black box).
 
-None of these exist yet. Ideas and votes are welcome in
+Nothing listed as next exists yet. Ideas and votes are welcome in
 [Discussions](https://github.com/r4reetik/keelson/discussions).
 
 ## Contributing
@@ -742,7 +740,7 @@ and the test suite tells you what's missing.
 
 ```bash
 npm install
-npm run dev -- --mock   # mocked Cloudflare, Vercel, AWS, Alibaba Cloud, GitHub, GitLab and Gitea data, in three entities
+npm run dev -- --mock   # mocked data for every platform, in three entities
 npm run dev             # your real accounts, kept in ./.keelson
 npm run check           # typecheck, lint, tests
 ```
@@ -758,4 +756,5 @@ through [GitHub Sponsors](https://github.com/sponsors/r4reetik).
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The Docker image also carries the scanners Keelson runs, each under its own license:
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

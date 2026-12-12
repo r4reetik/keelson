@@ -24,8 +24,10 @@ const { json: KEY_JSON } = mockServiceAccount(SA("keelson"), MOCK_GCP_PROJECT, "
 export const MOCK_GCP_TOKEN = KEY_JSON;
 // Joined from parts: GitHub's push protection takes a literal Stripe live key for a real one and refuses the push.
 const MOCK_STRIPE_KEY = ["sk", "live", "mockgcpfunction0000000001"].join("_");
+// Joined from parts too: GitHub's secret scanning takes a literal Google API key for a real one and opens an alert.
+const MOCK_API_KEY = ["AIza", "MockKeyStringDoNotStore000000000001"].join("");
 /** Values the mock returns that a scan must drop. */
-export const MOCK_GCP_SECRETS = ["AKIAMOCKGCPSTARTUP01", MOCK_STRIPE_KEY, "mock-run-env-value-DO-NOT-STORE", "AIzaMockKeyStringDoNotStore000000000001"];
+export const MOCK_GCP_SECRETS = ["AKIAMOCKGCPSTARTUP01", MOCK_STRIPE_KEY, "mock-run-env-value-DO-NOT-STORE", MOCK_API_KEY];
 
 const ZONE = "us-central1-a";
 const R = "us-central1";
@@ -344,7 +346,7 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
         displayName: "storefront maps",
         createTime: ago(500),
         restrictions: { browserKeyRestrictions: { allowedReferrers: ["shop.mock-shop.example/*"] } },
-        keyString: "AIzaMockKeyStringDoNotStore000000000001",
+        keyString: MOCK_API_KEY,
       },
       { name: "projects/mock/locations/global/keys/k2", uid: "k2", displayName: "old test key", createTime: ago(30) },
     ]);

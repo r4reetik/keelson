@@ -15,7 +15,7 @@ git clone https://github.com/<you>/keelson.git
 cd keelson
 git remote add upstream https://github.com/r4reetik/keelson.git
 npm install
-npm run dev -- --mock   # mocked Cloudflare, Vercel, AWS and GitHub data, nothing written to disk
+npm run dev -- --mock   # mocked data for every platform, nothing written to disk
 npm run dev             # your real accounts, data kept in ./.keelson
 ```
 
@@ -52,7 +52,7 @@ src/
   server/               Hono app: routes/, guards in middleware.ts, validation, presentation
   shared/               code shared with the web app: API types, severities, triage, scope, filters; providers.ts says everything the app knows about each provider
 web/src/                React app: routes.tsx lists every page, shell.tsx holds shared state
-dev/mock/               mocked provider APIs (Cloudflare, Vercel, AWS, Alibaba Cloud, GitHub, GitLab, Gitea) and seeding, for tests and the mock dev server
+dev/mock/               mocked provider APIs and scanners, and seeding, for tests and the mock dev server
 test/                   node:test suites; fixtures/ and checks/cases.ts for Cloudflare checks, <provider>-cases.ts for the others
 ```
 
@@ -105,7 +105,7 @@ Severity guide: **critical** means it's exploitable now (a takeover, a leaked cr
 
 ## Pull requests
 
-Work on a branch of your fork, keep it current with `git fetch upstream` and a rebase on `upstream/main`, push it to your fork, and open the pull request against `main`. CI runs `npm run check` and builds and starts the Docker image on it, and the maintainer reviews it.
+Work on a branch of your fork, keep it current with `git fetch upstream` and a rebase on `upstream/main`, push it to your fork, and open the pull request against `main`. CI runs `npm run check` and builds and starts the Docker image on it, and the maintainer reviews it. `main` is protected: a pull request merges once those checks and CodeQL pass and the maintainer has approved it, as one squashed commit named by the pull request's title, so write the title as the commit message you'd want (one imperative line that says what changed for the user). A first-time contributor's CI run waits for the maintainer to start it.
 
 - Keep each pull request to one change, with a test that would have caught the bug or covers the feature.
 - If it makes or reverses a decision (a dependency, a supported version, a UX pattern, a rule), update [AGENTS.md](AGENTS.md) and its decision log in the same pull request, and say so in the description. Merging it is what accepts the decision.

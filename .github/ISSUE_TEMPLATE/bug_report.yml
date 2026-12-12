@@ -26,7 +26,7 @@ body:
     attributes:
       label: Keelson version
       description: Shown at the bottom of the sidebar, or the image tag you run.
-      placeholder: "0.4.0"
+      placeholder: "X.Y.Z"
     validations:
       required: true
   - type: dropdown

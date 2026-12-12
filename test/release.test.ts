@@ -5,7 +5,7 @@
 import { test, describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -269,4 +269,45 @@ test("the Release workflow only publishes tags and never commits to main", () =>
   assert.ok(!/workflow_dispatch/.test(wf), "releases are cut with npm run release, not from the Actions tab");
   assert.ok(!/git (commit|push)/.test(wf), "the workflow must not commit or push: that forks main");
   assert.match(wf, /merge-base --is-ancestor/, "a tag that isn't on main is refused");
+});
+
+test("workflows run only GitHub's own actions by tag; any other is pinned to a commit", () => {
+  // A tag can be moved to other code, and the release workflow can publish the image. GitHub's own actions follow
+  // their major; anyone else's is pinned to a commit, with the version beside it for Dependabot to move.
+  const dir = new URL("../.github/workflows/", import.meta.url);
+  const used: string[] = [];
+  for (const file of readdirSync(dir)) {
+    for (const [, action, ref, rest] of readFileSync(new URL(file, dir), "utf8").matchAll(/uses: ([^@\s]+)@(\S+)(.*)/g)) {
+      used.push(action);
+      if (/^(actions|github)\//.test(action)) continue;
+      assert.match(ref, /^[0-9a-f]{40}$/, `${action} in ${file} is pinned to a commit`);
+      assert.match(rest, /^ # v\d+\.\d+\.\d+$/, `${action} in ${file} says which version that commit is`);
+    }
+  }
+  assert.ok(used.includes("actions/checkout") && used.some((a) => a.startsWith("docker/")), "the workflows were read");
+  // The repository only allows GitHub's own actions and Docker's (docs/releasing.md): another owner's wouldn't start.
+  assert.deepEqual([...new Set(used.map((a) => a.split("/")[0]))].sort(), ["actions", "docker", "github"]);
+});
+
+test("CI's checks keep the names main's ruleset requires", () => {
+  // The ruleset on main requires "test", "docker" and "analyze" by name (docs/releasing.md); a renamed job would leave
+  // every pull request waiting for a check that never reports.
+  const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
+  assert.match(ci, /\n {2}test:\n(?: {4}#.*\n)* {4}name: test\n/, "the matrix would otherwise name it after the Node.js line");
+  assert.match(ci, /\n {2}docker:\n {4}runs-on:/);
+  assert.match(readFileSync(new URL("../.github/workflows/codeql.yml", import.meta.url), "utf8"), /\n {2}analyze:\n {4}runs-on:/);
+});
+
+test("CodeQL leaves out only the tests and the mocks, which the image never carries", () => {
+  // Leaving a folder out of the analysis is safe only while nothing in it ships.
+  const wf = readFileSync(new URL("../.github/workflows/codeql.yml", import.meta.url), "utf8");
+  const ignored = [...(/paths-ignore:\n((?: +- \S+\n)+)/.exec(wf)?.[1] ?? "").matchAll(/- (\S+)/g)].map((m) => m[1]);
+  assert.deepEqual(ignored, ["test", "dev"]);
+  const dockerfile = readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+  const dockerignore = readFileSync(new URL("../.dockerignore", import.meta.url), "utf8").split("\n");
+  for (const dir of ignored) {
+    assert.ok(dockerignore.includes(dir), `${dir}/ is kept out of the image's build`);
+    assert.doesNotMatch(dockerfile, new RegExp(`^COPY (?:--\\S+ )*${dir}\\b`, "m"), `${dir}/ isn't copied into the image`);
+  }
+  assert.match(dockerfile, /^COPY src \.\/src$/m, "the server's code is what the image is built from");
 });

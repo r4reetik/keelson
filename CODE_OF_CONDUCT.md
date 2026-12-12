@@ -16,7 +16,7 @@ takes part, in issues, pull requests, discussions or anywhere else the project l
 
 - Harassment, insults, slurs, or personal or political attacks.
 - Sexualised language or imagery, or unwelcome attention.
-- Publishing anyone's private information, including details of their Cloudflare accounts.
+- Publishing anyone's private information, including details of their accounts on any platform.
 - Disrupting discussions on purpose, or encouraging others to.
 - Anything that would be inappropriate in a professional setting.
 

@@ -45,4 +45,4 @@ body:
     id: version
     attributes:
       label: Keelson version
-      placeholder: "0.4.0"
+      placeholder: "X.Y.Z"

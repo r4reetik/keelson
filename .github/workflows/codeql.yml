@@ -22,4 +22,10 @@ jobs:
         with:
           languages: javascript-typescript
           queries: security-extended
+          # Tests and the mock platforms are left out: neither is copied into the image, and their assertions,
+          # fixtures and stand-in servers made up most of the alerts, hiding the ones in code that ships.
+          config: |
+            paths-ignore:
+              - test
+              - dev
       - uses: github/codeql-action/analyze@v4

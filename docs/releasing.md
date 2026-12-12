@@ -4,8 +4,8 @@ For maintainers. Users' side of this is in [upgrading.md](upgrading.md).
 
 ## While working
 
-Every user-visible change adds a line under `## Unreleased` at the top of `CHANGELOG.md`, in the pull request
-that makes it. Write it for someone running Keelson, not for a reviewer.
+Every user-visible change adds a line under `## Unreleased` at the top of `CHANGELOG.md`, in the commit or pull
+request that makes it. Write it for someone running Keelson, not for a reviewer.
 
 Mark anything that may need users to act with `**Breaking:**` and say what to do:
 
@@ -15,6 +15,32 @@ Mark anything that may need users to act with `**Breaking:**` and say what to do
 
 That marker matters: the release script refuses to ship it as a compatible update, and running installations
 read it from the GitHub release to warn before upgrading.
+
+## Getting a change onto `main`
+
+`main` is protected (see [Setup, once](#setup-once)), and as the repository's admin you bypass the protection.
+Day to day that means:
+
+- **Your own work.** Commit on `main` in your clone, then:
+
+  ```bash
+  git push origin main
+  ```
+
+  GitHub accepts the push and prints that it bypassed the pull request and status check rules; that is expected.
+  Nothing checks the push before it lands, so run `npm run check` first. CI, the image build and CodeQL run
+  after it; look at them before the next release.
+- **Your own work, checked first.** For a change to the Dockerfile, a workflow or a dependency, push a branch
+  and open a pull request instead, so the image build and CodeQL run before it reaches `main`. GitHub lets
+  nobody approve their own pull request, so merge it as an admin once the checks are green
+  (`gh pr merge <number> --squash --admin`, or the bypass option beside the merge button).
+- **Someone else's pull request, and Dependabot's.** A first-time contributor's CI run waits for you to allow
+  it. When `test`, `docker` and `analyze` pass, review and approve; a new commit needs your approval again.
+  Squash-merge it: the pull request's title becomes the commit on `main`, so edit the title first if it doesn't
+  say what changed for the user. A pull request opened before a CI job was renamed reports the old name and
+  needs a rebase (for Dependabot, comment `@dependabot rebase`).
+- **After anything merged on GitHub,** run `npm run sync` before you go on, so your clone has it (see
+  [Keeping up with GitHub](#keeping-up-with-github)).
 
 ## Cutting a release
 
@@ -73,11 +99,29 @@ a released version, the tests fail and say to run `npm run sync`.
 
 ## Setup, once
 
-- **Labels:** create `checks` and `false-positive` (the issue forms apply them; GitHub has `bug` and
-  `enhancement` already).
-- **Protected `main`:** `npm run release` pushes the release commit and tag to `main` as you, so you need to be
-  allowed to push to `main` (or to bypass the rule). The workflow itself needs no extra token.
-- **GHCR:** after the first release, make the `keelson` package public under the repository's Packages.
+How the repository is set up on GitHub. It is done; this is the record, and what to recreate on a new repository.
+`gh api repos/r4reetik/keelson/rulesets` lists the rules.
+
+- **Protected `main`** (the `main` ruleset): no deletion and no force push. A pull request merges only with the
+  maintainer's approval as code owner (`.github/CODEOWNERS`), given again after new commits, and with the `test`,
+  `docker` and `analyze` checks passing. Repository admins bypass the ruleset: `npm run release` pushes the
+  release commit and tag to `main` as you, and so do your own pushes. The workflow itself needs no extra token.
+  The ruleset names the checks, so when a CI job is renamed, change its required checks too
+  (`test/release.test.ts` names the three).
+- **Release tags** (two rulesets on `v*`): only an admin can create one, and nobody can move or delete one,
+  admins included. Releases are immutable, so a published release's tag and assets are locked as well. A tag
+  whose release can't be published isn't taken back: fix `main` and release the next patch. To remove a tag
+  anyway, turn off "release tags: never moved or deleted" first, and turn it on again after.
+- **Merging:** squash only, with the pull request's title as the commit message; merged branches are deleted.
+- **Actions:** only GitHub's own actions and Docker's (`docker/*`) may run, and the workflow token is read-only
+  unless a job asks for more. A workflow that uses another owner's action won't start until that owner is
+  allowed under Settings → Actions. A first-time contributor's run waits for your approval.
+- **Security:** Dependabot alerts and security updates, secret scanning with push protection, private
+  vulnerability reporting and CodeQL (its workflow) are on.
+- **Labels:** `checks` and `false-positive` (the issue forms apply them; GitHub has `bug` and `enhancement`
+  already).
+- **Features:** issues and discussions on; the wiki and projects off.
+- **GHCR:** the `keelson` package is public.
 
 If a release fails halfway (a flaky Docker build, GHCR down), re-run the failed jobs: each publishing step skips
 what's already done. If the push itself is refused (someone pushed to `main` a moment earlier), nothing was
