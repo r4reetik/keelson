@@ -16,6 +16,7 @@
 
 import { MOCK_AWS_DB_IP, MOCK_AWS_IP, MOCK_HOST_CVE } from "./aws.ts";
 import { amass } from "../../src/providers/internet/amass.ts";
+import { mockNow } from "./clock.ts";
 
 export const MOCK_SHODAN_KEY = "mockShodanKey0000000000000000000";
 export const MOCK_LEGACY_DOMAIN = "mock-legacy.example";
@@ -36,7 +37,7 @@ const AMASS_FOUND: [string, string[]][] = [
   ["vpn.mock.example", ["203.0.113.40"]],
 ];
 
-const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 19);
+const ago = (days: number) => new Date(mockNow() - days * 86_400_000).toISOString().slice(0, 19);
 
 const CERTS: Record<string, unknown[]> = {
   "mock.example": [

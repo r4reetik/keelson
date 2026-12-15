@@ -6,6 +6,7 @@
 
 import { countBySeverity } from "../../shared/severity.ts";
 import {
+  blockedOf,
   namedById,
   type AwsExposureLink,
   type AwsLoadBalancerLink,
@@ -773,7 +774,7 @@ export function loadBalancerLinks(inv: AwsInventory): AwsLoadBalancerLink[] | nu
         listeners: (lb.listeners ?? []).map((l) => ({
           port: l.port,
           protocol: l.protocol,
-          ...(listenerReach(r, lb, l.port, l.protocol).reaches === false ? { blocked: true } : {}),
+          ...blockedOf(listenerReach(r, lb, l.port, l.protocol).reaches),
           routes: l.rules
             ? l.rules.map((rule) => ({
                 rule: rule.priority,
@@ -973,6 +974,7 @@ export function apiLinks(inv: AwsInventory): NonNullable<ProviderLinks["awsApis"
         endpoint: api.endpoint !== "PRIVATE" && api.executeApi ? `${api.id}.execute-api.${r.name}.amazonaws.com` : null,
         domains: r.apiCustomDomains!.flatMap((d) => (d.mappings ?? []).filter((m) => m.api === api.id).map((m) => ({ name: d.name, path: m.path }))),
         targets: [...targets.values()].slice(0, 50),
+        routesRead: api.routes != null,
       };
     }),
   );

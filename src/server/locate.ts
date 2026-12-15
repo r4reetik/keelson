@@ -46,6 +46,18 @@ export interface LocateInput {
   evidence: unknown;
 }
 
+/** The public addresses and the hostnames a finding names, as "In your infrastructure" reads them (targetsOf). */
+export interface FindingTargets {
+  /** Public IPv4 addresses, each once, in the order the finding names them. */
+  ips: string[];
+  /**
+   * Lowercase hostnames, each once, in the order the finding names them: only names some scan of the entity knows (a
+   * DNS record, a load balancer, a domain a project or Pages site serves, a hostname Sonar found) or that name a cloud
+   * endpoint (an S3 bucket, a load balancer's DNS name).
+   */
+  hostnames: string[];
+}
+
 type Rules = AwsExposureLink["open"];
 
 interface Holder {
@@ -122,7 +134,7 @@ const list = <T>(links: ProviderLinks, key: LinkKey) => links[key] as T[] | unde
 const host = (s: string) => s.toLowerCase().replace(/\.$/, "");
 
 /** Everything the entity's scans published about addresses and names, indexed for lookups. */
-function indexOf(scans: EntityScan[]) {
+function indexOf(scans: readonly EntityScan[]) {
   const holders = new Map<string, Holder[]>();
   const released = new Map<string, { provider: ProviderId; account: string; at: string }[]>();
   const records = new Map<string, DnsRecord[]>();
@@ -195,6 +207,44 @@ function indexOf(scans: EntityScan[]) {
 }
 
 type Index = ReturnType<typeof indexOf>;
+
+/**
+ * Each list of scans' index, made once: the SQL data's entity pass reads the targets of every finding of an entity
+ * against the same list (src/data/project/findings.ts), and indexing it again for each finding would cost the size of
+ * the entity's lists every time. Kept as long as the list is, so a caller must not change a list, or the scans in it,
+ * after passing it.
+ */
+const indexes = new WeakMap<readonly EntityScan[], Index>();
+
+function indexFor(scans: readonly EntityScan[]): Index {
+  let idx = indexes.get(scans);
+  if (!idx) {
+    idx = indexOf(scans);
+    indexes.set(scans, idx);
+  }
+  return idx;
+}
+
+/** The addresses and hostnames a finding names, read against an entity's index. */
+function targetsIn(f: Pick<LocateInput, "zone" | "resource" | "detail" | "evidence">, idx: Index): FindingTargets {
+  const text = textOf(f);
+  const ips = [...new Set(text.match(IPV4) ?? [])].filter(isPublic);
+  const known = (h: string) =>
+    idx.records.has(h) || idx.served.has(h) || idx.balancers.has(h) || idx.sonar.has(h) || !!(awsEndpointOf(h) ?? alibabaEndpointOf(h));
+  const zone = f.zone ? host(f.zone) : null;
+  const hostnames = [...new Set((text.match(HOSTNAME) ?? []).map(host))].filter((h) => !/^\d+(\.\d+)+$/.test(h) && h !== zone && known(h));
+  return { ips, hostnames };
+}
+
+/**
+ * The public addresses and known hostnames a finding names, read from its resource, detail and evidence the way
+ * locate() reads them, without the ranges a rule lets in. `scans` are the latest scans of the finding's own entity; the
+ * SQL data's `finding_targets` holds what this gives (src/data/project/findings.ts). The list's index is kept with it
+ * (indexFor), so pass the same list for every finding of an entity, and don't change it, or the scans in it, afterwards.
+ */
+export function targetsOf(f: Pick<LocateInput, "zone" | "resource" | "detail" | "evidence">, scans: readonly EntityScan[]): FindingTargets {
+  return targetsIn(f, indexFor(scans));
+}
 
 /** The ports a finding is about: services its title or detail names, and ports it states. */
 export function portsOf(f: Pick<LocateInput, "title" | "checkId" | "detail">): { port: number; service: string }[] {
@@ -398,13 +448,9 @@ export function addressesNamed(f: Pick<LocateInput, "resource" | "detail" | "evi
 
 /** Every public address and every known hostname a finding names, followed into the entity's infrastructure. */
 export function locate(f: LocateInput, scans: EntityScan[], book: AddressBook | null = null): LocatedResponse {
+  // Indexed afresh, not through indexFor: a request's list is made for it, and a caller may change one between calls.
   const idx = indexOf(scans);
-  const text = textOf(f);
-  const ips = [...new Set(text.match(IPV4) ?? [])].filter(isPublic);
-  const known = (h: string) =>
-    idx.records.has(h) || idx.served.has(h) || idx.balancers.has(h) || idx.sonar.has(h) || !!(awsEndpointOf(h) ?? alibabaEndpointOf(h));
-  const zone = f.zone ? host(f.zone) : null;
-  const names = [...new Set((text.match(HOSTNAME) ?? []).map(host))].filter((h) => !/^\d+(\.\d+)+$/.test(h) && h !== zone && known(h));
+  const { ips, hostnames: names } = targetsIn(f, idx);
   const ports = portsOf(f);
   const items: LocatedItem[] = [];
   const hostTrails = names.map((n) => ({ value: n, kind: "hostname" as const, trail: followHost(idx, n) }));

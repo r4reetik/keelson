@@ -12,6 +12,7 @@ import {
   ClockCounterClockwiseIcon,
   CubeIcon,
   CubeFocusIcon,
+  DatabaseIcon,
   GaugeIcon,
   GearIcon,
   GitBranchIcon,
@@ -26,6 +27,7 @@ import {
   MagnifyingGlassIcon,
   StackIcon,
   ShieldWarningIcon,
+  SquaresFourIcon,
   UsersIcon,
   WalletIcon,
 } from "@phosphor-icons/react";
@@ -34,7 +36,8 @@ import {
  * The sidebar's sections, in order, by the question each answers. Posture: what's wrong and what's being done about
  * it. Exposure: what the outside reaches, and how. Inventory: what there is, starting from one place across every
  * platform (the Resource finder), then each platform's own page. Supply chain: what the code and images are made of.
- * Insights: what a platform reports besides its configuration. Manage: Keelson itself.
+ * Insights: what a platform reports besides its configuration. Manage: Keelson itself. Dashboards and SQL close
+ * Posture: they ask questions of everything the scans found, across every platform.
  */
 export type NavGroup = "Posture" | "Exposure" | "Inventory" | "Supply chain" | "Insights" | "Manage";
 export const NAV_GROUPS: NavGroup[] = ["Posture", "Exposure", "Inventory", "Supply chain", "Insights", "Manage"];
@@ -83,6 +86,33 @@ export const ROUTES: RouteDef[] = [
     group: "Posture",
     icon: SealCheckIcon,
     page: page(() => import("./pages/Compliance.tsx"), "CompliancePage"),
+  },
+  {
+    path: "/dashboards",
+    label: "Dashboards",
+    group: "Posture",
+    icon: SquaresFourIcon,
+    permission: "query",
+    page: page(() => import("./pages/Dashboards.tsx"), "default"),
+  },
+  {
+    path: "/dashboards/:id",
+    label: "Dashboard",
+    group: "Posture",
+    icon: SquaresFourIcon,
+    hidden: true,
+    parent: "/dashboards",
+    permission: "query",
+    page: page(() => import("./pages/Dashboard.tsx"), "default"),
+  },
+  {
+    path: "/sql",
+    label: "SQL",
+    group: "Posture",
+    icon: DatabaseIcon,
+    permission: "query",
+    withoutAccounts: true,
+    page: page(() => import("./pages/Sql.tsx"), "default"),
   },
   {
     path: "/map",

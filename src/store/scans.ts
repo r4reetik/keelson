@@ -2,11 +2,13 @@
 
 import { getHeapStatistics } from "node:v8";
 import type { Store } from "./db.ts";
+import type { Change } from "./changes.ts";
 import { deleteOrphans } from "./findings.ts";
 import type { ScanRecord, ScanSummaryRecord } from "./rows.ts";
 import type { Result, CategoryTotals } from "../core/types.ts";
 import type { ScanSnapshot } from "../shared/api.ts";
-import { DAY_MS } from "../shared/time.ts";
+import { historyFirstDay } from "../shared/data/history.ts";
+import { DAY_MS, isoDate } from "../shared/time.ts";
 
 const SUMMARY_COLUMNS = "id, account_id, started_at, finished_at, trigger, status, score, counts, api_calls, error";
 
@@ -34,19 +36,22 @@ function deepFreeze(value: unknown): void {
 
 export class ScanRepo {
   readonly #s: Store;
+  readonly #emit: (c: Change) => void;
   /** Each account's latest snapshot as it was last read, the one used longest ago first. */
   readonly #latest = new Map<string, { id: number; text: string | null; snap: Partial<ScanSnapshot>; size: number }>();
   #kept = 0;
-  constructor(store: Store) {
+  constructor(store: Store, emit: (c: Change) => void = () => {}) {
     this.#s = store;
+    this.#emit = emit;
   }
 
   /** Marks scans left "running" by a crash or restart as failed. */
   recoverInterrupted(): void {
-    this.#s.run(
-      "UPDATE scans SET status = 'failed', finished_at = ?, error = 'Interrupted: the server stopped during the scan.' WHERE status = 'running'",
+    const closed = this.#s.all<{ account_id: string }>(
+      "UPDATE scans SET status = 'failed', finished_at = ?, error = 'Interrupted: the server stopped during the scan.' WHERE status = 'running' RETURNING account_id",
       new Date().toISOString(),
     );
+    for (const accountId of new Set(closed.map((r) => r.account_id))) this.#emit({ kind: "scan", accountId });
   }
 
   create(accountId: string, trigger: string): { id: number; started: string } {
@@ -56,13 +61,14 @@ export class ScanRepo {
   }
 
   fail(id: number, error: string, calls: number): void {
-    this.#s.run(
-      "UPDATE scans SET finished_at = ?, status = 'failed', error = ?, api_calls = ? WHERE id = ?",
+    const r = this.#s.get<{ account_id: string }>(
+      "UPDATE scans SET finished_at = ?, status = 'failed', error = ?, api_calls = ? WHERE id = ? RETURNING account_id",
       new Date().toISOString(),
       error.slice(0, 2000),
       calls,
       id,
     );
+    if (r) this.#emit({ kind: "scan", accountId: r.account_id });
   }
 
   /** Stores a finished scan's findings and snapshot, and updates each finding's history. */
@@ -122,8 +128,8 @@ export class ScanRepo {
         id,
         id,
       );
-      this.#s.run(
-        "UPDATE scans SET finished_at = ?, status = 'done', score = ?, counts = ?, category_totals = ?, snapshot = ?, api_calls = ? WHERE id = ?",
+      const done = this.#s.get<{ account_id: string }>(
+        "UPDATE scans SET finished_at = ?, status = 'done', score = ?, counts = ?, category_totals = ?, snapshot = ?, api_calls = ? WHERE id = ? RETURNING account_id",
         now,
         data.score,
         JSON.stringify(data.counts),
@@ -132,6 +138,7 @@ export class ScanRepo {
         data.calls,
         id,
       );
+      if (done) this.#emit({ kind: "scan", accountId: done.account_id });
     });
   }
 
@@ -254,15 +261,49 @@ export class ScanRepo {
     return this.#s.all("SELECT fingerprint, check_id, title, resource, severity, zone, category, confidence FROM findings WHERE scan_id = ?", scanId);
   }
 
-  /** Deletes scans (and their findings) older than the retention window, always keeping the latest, and the triage of findings that leaves behind. */
-  prune(accountId: string, retentionDays: number): void {
+  /**
+   * Deletes scans (and their findings) older than the retention window, and the triage of findings that leaves behind.
+   * It always keeps the latest, and the scans the data layer's finding history reads (historyScans), so history the
+   * writer keeps day by day stays what a rebuild of the same control store makes.
+   */
+  prune(accountId: string, retentionDays: number, now: number = Date.now()): void {
     const latest = this.latestSummary(accountId);
+    const keep = this.historyScans(accountId, retentionDays, now);
+    if (latest) keep.push(latest.id);
     const { changes } = this.#s.run(
-      "DELETE FROM scans WHERE account_id = ? AND started_at < ? AND id != ?",
+      "DELETE FROM scans WHERE account_id = ? AND started_at < ? AND id NOT IN (SELECT value FROM json_each(?))",
       accountId,
-      new Date(Date.now() - retentionDays * DAY_MS).toISOString(),
-      latest?.id ?? -1,
+      new Date(now - retentionDays * DAY_MS).toISOString(),
+      JSON.stringify(keep),
     );
-    if (Number(changes) > 0) deleteOrphans(this.#s);
+    if (Number(changes) > 0) {
+      deleteOrphans(this.#s);
+      this.#emit({ kind: "scan", accountId });
+    }
+  }
+
+  /**
+   * The done scans the finding history's window reads (src/shared/data/history.ts): every one that finished in it, and
+   * the last that finished before it, which stands for the day before its first day and seeds that day. With
+   * retentionDays of 90 or less the window is as long as retention, so the scan that stood the day before is older than
+   * retention the day after it finished, and pruning it left a rebuild nothing to seed from. The window is taken from
+   * the day before `now`: the writer's day moves on only at its midnight refresh, and a day more holds what either
+   * day's window reads.
+   */
+  historyScans(accountId: string, retentionDays: number, now: number = Date.now()): number[] {
+    const first = Date.parse(`${historyFirstDay(isoDate(now - DAY_MS), retentionDays)}T00:00:00.000Z`);
+    const keep: number[] = [];
+    let seed: { id: number; at: number } | null = null;
+    for (const s of this.#s.all<{ id: number; finished_at: string | null }>(
+      "SELECT id, finished_at FROM scans WHERE account_id = ? AND status = 'done'",
+      accountId,
+    )) {
+      const at = s.finished_at ? Date.parse(s.finished_at) : Number.NaN;
+      if (!Number.isFinite(at)) continue;
+      if (at >= first) keep.push(s.id);
+      else if (!seed || at > seed.at || (at === seed.at && s.id > seed.id)) seed = { id: s.id, at };
+    }
+    if (seed) keep.push(seed.id);
+    return keep;
   }
 }

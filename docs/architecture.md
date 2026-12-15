@@ -54,7 +54,7 @@ its API host) comes from `PROVIDER_INFO` in `src/shared/providers.ts`, so screen
 provider without comparing names.
 
 What every provider shares: the check-module format and evaluator (`src/core/checks/define.ts`), the categories,
-fingerprints and scoring (`src/core/engine.ts`), storage, triage, alerts and the whole web app. The dashboard's scope
+fingerprints and scoring (`src/core/engine.ts`), storage, triage, alerts and the whole web app. The app's scope
 is a set of accounts: all of them, an entity, one account, or any accounts ticked in the pickers (`s:<id>,<id>`),
 optionally narrowed to one provider (`e:3@vercel`). Every scoped page follows it.
 
@@ -519,7 +519,10 @@ the known addresses, and whether an account released it.
 ## Search across the app
 
 The palette in the top bar (Ctrl+K, ⌘K or "/") asks `GET /api/search?q=…&part=quick|deep` for the scope on screen,
-both parts at once, and shows each as it arrives. Pages, accounts and a few actions are matched in the browser.
+both parts at once, and shows each as it arrives. Pages, accounts and a few actions are matched in the browser,
+and so are the saved queries and dashboards the person may see, for anyone who may run SQL: the palette asks
+`GET /api/queries` and `GET /api/dashboards` when it opens and matches them with the SQL and Dashboards pages' own
+text. A saved item belongs to no account or scan, so it is never in the server's index.
 
 `quick` is answered from memory. The first search after a scan turns each account's latest scan into an index
 (`src/server/search.ts`): for every finding and every row of its inventory (zones, projects, regions, resources,
@@ -541,9 +544,130 @@ that lists it and by the index, so a group's count in the palette is the number 
 words, and "See all" lands on exactly those. Groups are ordered by how well their best row answers: the name typed
 in full, then a name that starts with it, then a word of a name, then a mention.
 
-A search never leaves its scope. The route is registered with the same guards as the dashboard's, so the accounts
+A search never leaves its scope. The route is registered with the same guards as every scoped route, so the accounts
 searched are the scope's, resolved among the entities the user may see; known addresses are those for every entity
 and for the entities in view.
+
+## SQL and dashboards: the data store
+
+The SQL and Dashboards pages don't read `keelson.db`. They read the **data store**: a copy of Keelson's data in the
+tables [data.md](data.md) describes, kept in SQLite under `datastore/` in the data folder, or in a PostgreSQL the
+operator runs ([postgres.md](postgres.md)). It is a projection of the control store (`keelson.db`, through `Repo`):
+made from it, rebuilt from it at will, and never written back. The catalog in `src/shared/data` (`catalog.ts` and
+the table files in `tables/`) is the one description of its tables and columns: the writer's tables, both backends'
+DDL, the schema beside the editor and docs/data.md all come from it.
+
+```mermaid
+flowchart LR
+  subgraph Main process
+    API[Routes<br/>/api/data, /api/queries,<br/>/api/dashboards]
+    REPO[Repo<br/>keelson.db, read-write]
+    PLANE[DataPlane<br/>scope, gate, status]
+    HOST[WriterHost]
+  end
+  REPO -- "repo.changes,<br/>after each commit" --> PLANE
+  PLANE --> HOST
+  HOST -- IPC --> WRITER[Writer process<br/>keelson.db read-only,<br/>projectors]
+  WRITER --> DS[(Data store<br/>SQLite datastore/<br/>or PostgreSQL)]
+  API --> PLANE
+  PLANE -- "SQLite: one job each" --> QP[Query processes<br/>read-only, authorizer,<br/>limits]
+  QP --> DS
+  PLANE -- "PostgreSQL: a query role<br/>per connection" --> DS
+```
+
+`src/data/plane.ts` (`DataPlane`) is all the rest of Keelson calls. It holds the writer's host
+(`src/data/writer/host.ts`), the gate (`src/data/gate.ts`) and one engine: SQLite's query processes
+(`src/data/sqlite/pool.ts`) or PostgreSQL's query roles (`src/data/postgres/runner.ts`). Status, schema and coverage
+are answered from memory, without SQL. The writer and the query processes are child processes, not worker threads:
+SQLite can't be interrupted from outside, and only a process can always be killed. They run at a lower priority than
+the server, with memory worked out from the machine (`src/data/budget.ts`, sized in
+[deployment.md](deployment.md#the-sql-data)). `KEELSON_DATA_BACKEND=off` starts none of it.
+
+### How a change reaches the data store
+
+1. The repositories say what they changed (`src/store/changes.ts`): a scan finished or was pruned, triage changed,
+   an entity or account changed, known addresses, check overrides or settings changed. Each `Change` is emitted
+   after its write commits, so no route can forget one, and a write that rolls back says nothing.
+2. `DataPlane.notify` passes it to `WriterHost`, which sends it to the writer over IPC, in order, and restarts the
+   writer with a backoff when it dies. Work that stopped it twice in a row is left out until something it is made
+   from changes: an account's own work (its tables, an image or repository, a day of history) at that account's next
+   scan, an entity's pass at a scan of any of the entity's accounts or a change to its accounts, and the global
+   tables at the next change of accounts, settings, checks or addresses (never at triage, which they aren't made
+   from). A rebuild an admin asks for tries everything without an account of its own again (build steps, entity
+   passes, the global tables), and the list is kept in memory, so restarting Keelson clears it (`#retry` in
+   `src/data/writer/host.ts`).
+3. The writer (`src/data/writer/writer.ts`) queues work by class, so triage, account and address changes overtake
+   scan work, and reads what it needs from `keelson.db` on its own read-only connection
+   (`src/data/writer/control.ts`), one short read at a time, so scans can always write. The vendors' address lists
+   are the one thing it doesn't read there: the main process holds them, and sends them in the writer's init message
+   at every start and as a `published` change whenever a list changes. The writer applies them to every batch before
+   anything reads it, so ranges are labelled as the pages label them, and it never fetches a list itself.
+4. Projectors (`src/data/project/`, registered in `PROJECTORS`) turn an account's latest scan, its findings and
+   triage, an image's or repository's cached result, or an entity's accounts together into rows. They are pure:
+   they read no clock but the one given, and write nothing. An entity pass computes what joins across the entity's
+   accounts (who a range lets in, where an image runs and who builds it, what Sonar saw on a finding's addresses,
+   how each thing is reached and the attack paths into it) a minute after a projection, and never across entities.
+   Each entity projector says what it reads besides the scans (`alsoReads`: the triage of some or every check, the
+   known addresses and vendors' lists, the writer's day, the settings), and the writer keeps a hash of those per
+   projector and entity: a triage change, an edited known address or a new day queues the entity's pass, and the pass
+   runs only the projectors whose hash changed. Reach and attack paths are made with the pages' own functions
+   (`entityMapOf`, `entityView`, `entityAttackPaths`), whose map is kept per store so the writer's batches share it.
+5. The sink (`src/data/writer/sqlite-sink.ts` or `pg-sink.ts`) replaces the account's rows table by table, in short
+   transactions, and records each table's state for the account (`table_status`: read, partial or unknown, with a
+   reason such as "Not scanned yet"). Until it is done, the account counts as behind, and results say so. A table
+   Keelson doesn't fill on the account's platform yet (one whose `filledBy` leaves the platform out) is unknown, "Keelson
+   doesn't read this on <platform> yet". An entity table's state comes from its pass: when an entity projector throws,
+   its tables keep their rows, marked partial ("Keelson couldn't join this entity's accounts"), as long as the entity's
+   accounts are the ones the rows were joined over and none left or joined since its last run; otherwise (and always
+   in a rebuild, whose tables are new) they are emptied and marked unknown, so no row joined with an account that left
+   stays behind and partial never stands for no rows.
+
+Every ten minutes and at start the writer compares the control store with the data store and queues what differs,
+so a change missed while it was restarting is caught up; once a day it refreshes what depends on the date (overdue
+findings, expired accepted risks, images no longer pulled lately, history from before its window: 90 days, or the
+retention period when shorter).
+
+**Builds.** With no data store, or a damaged one, the writer builds it whole; until then the pages say they are
+preparing. On SQLite each build is a generation file (`store-<n>.db`), written beside the current one and named in
+`current.json` once it is done; on PostgreSQL it is a schema swapped in at the end. Each table's shape and each group's
+projector version (`PROJECTOR_VERSIONS`) are stored with it, so a release that changes a group's tables rebuilds that
+group alone, while queries keep reading the previous tables ([upgrading.md](upgrading.md#what-happens-on-upgrade)).
+Names that shipped are kept: a renamed table or column answers to its old name for one release line.
+
+### The path of a query
+
+1. `POST /api/data/query` (`src/server/routes/data.ts`) needs the `query` permission (Viewer). The view's scope key
+   is resolved for this user on this request, as on every scoped route; one they may not see is a 404.
+2. The plane refuses at once while the data store is being prepared, has failed or is stopping, when its disk is
+   nearly full, or while an account of the scope is moving between entities.
+3. `checkText` (`src/shared/data/sql-text.ts`) checks the text before any database sees it: one statement, starting
+   with `SELECT`, `WITH` or `VALUES`, named parameters only, and nothing naming Keelson's internal tables.
+4. `queryScope` (`src/data/scope.ts`) turns the view into what the query may read: the entities it covers, each with
+   all its accounts, and the view's own accounts when it narrows an entity.
+5. The gate runs a fixed number of queries at once and queues the rest, each user's share limited and the user running
+   fewest served first; a full queue is "busy" (429).
+6. The engine runs it:
+   - **SQLite.** A query process takes the job, on a read-only connection to the current generation. Inside one read
+     transaction it makes a view for each table the query names, over exactly the physical tables of the scope's
+     entities (each entity's rows are in tables of their own, under random names) and narrowed to the scope's
+     accounts. An authorizer (`src/data/sqlite/authorizer.ts`) then lets the statement do nothing but read those views,
+     with allowlisted functions. The views are dropped when the transaction ends, which is committed rather than rolled
+     back: SQLite forgets a connection's schema when it rolls back a schema change, and reading a generation with
+     a thousand entities' tables again took half a second a query. The process is killed, never interrupted, when the query runs out of time, memory or
+     temporary space, or the browser leaves; rows pass through the server as bytes, under the row and size caps.
+   - **PostgreSQL.** Each connection of the query pool signs in as its own query role, which can read Keelson's tables
+     and nothing else. A grant made on the owner's connection lets that connection's row-level security see the scope's
+     accounts for this query only; the policies fold the grant's lists into the plan when the query is planned, and a
+     guard makes a plan run under any other grant see nothing. The statement runs in a read-only transaction under
+     `statement_timeout`, and the connection is rolled back and reset before its next job.
+7. The plane adds which tables the query read, a note for each account whose data in them is partial, unknown or not
+   scanned yet, and how fresh the data is, and logs one line about the query: never its SQL, a value or an account ID.
+
+Saved queries and dashboards (`src/store/saved.ts`, the `saved_queries` and `dashboards` tables of `keelson.db`) hold
+definitions only, never results or a scope. A dashboard's widgets each run as a query with the viewer's own access
+and view, so sharing one never shows anyone what they couldn't query themselves; one shared with an entity runs only on
+that entity's accounts in the view (`dashboardScope`). Sharing with an entity or with every
+entity needs the `share` permission (Analyst). The built-in dashboards are `STARTERS` in `src/shared/data/starters.ts`.
 
 ## Code layout
 
@@ -568,11 +692,13 @@ src/
     gitea/              Gitea: GET-only client for an instance the user hosts, sources, inventory, checks, views, token checks
     internet/           Sonar: crt.sh and Shodan client, discovery from the entity's accounts, checks, views
   store/                SQLite: migrations (db.ts) and one repository per concern
+  data/                 the data store behind SQL and dashboards: the plane, the writer and its projectors, SQLite's query
+                        processes, and Keelson's own PostgreSQL client and engine
   server/               Hono app: routes/, guards, validation, presentation
   shared/               API types and logic shared with the web app (no Node, no DOM)
 web/src/                React app: routes.tsx lists every page
 dev/mock/               mocked Cloudflare, Vercel, AWS, Alibaba Cloud, GitHub, GitLab and Gitea APIs, and crt.sh and Shodan, for tests and `npm run dev -- --mock`
-scripts/                dev runner, and the generator for docs/checks.md and docs/permissions.md
+scripts/                dev runner, and the generators of docs/checks.md, docs/permissions.md and docs/data.md
 test/                   node:test suites
 ```
 

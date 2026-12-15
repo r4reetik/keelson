@@ -6,7 +6,8 @@
 // it, which load balancer forwards to it, which rules let it in, whose it is by the
 // known addresses, and whether an account released it.
 
-import type { Coverage, LocatedItem, ScanMeta } from "./api.ts";
+import type { Coverage, LocatedItem, ResourceRow, ScanMeta } from "./api.ts";
+import type { WorkloadLink } from "./images.ts";
 import type { ProviderId } from "./providers.ts";
 import type { SeverityCounts } from "./severity.ts";
 
@@ -132,4 +133,22 @@ export function lookupKind(q: string): FinderLookup["kind"] | null {
   if (/^[0-9a-f:.]+\/\d{1,3}$/i.test(v)) return "range";
   if (HOSTNAME.test(v)) return "hostname";
   return null;
+}
+
+/**
+ * The resource row that lists a container workload, so the workload isn't a thing of its own: a Compute row in the
+ * workload's location whose ID or name is "<group>/<name>", or "<name>" when nothing holds the workload, compared in
+ * lowercase (an ECS service is the row "main/web", a Cloud Run service the row "checkout"). The Resource finder skips a
+ * workload such a row lists, and the SQL data's workloads.resource_key names that row. Made once over an account's rows;
+ * the function it gives answers the index of the first such row in `rows`, or -1 when none lists the workload.
+ */
+export function workloadRowFinder(
+  rows: readonly Pick<ResourceRow, "group" | "region" | "id" | "name">[],
+): (w: Pick<WorkloadLink, "region" | "group" | "name">) => number {
+  const first = new Map<string, number>();
+  rows.forEach((r, i) => {
+    if (r.group !== "Compute") return;
+    for (const k of [`${r.region}|${r.id}`.toLowerCase(), `${r.region}|${r.name}`.toLowerCase()]) if (!first.has(k)) first.set(k, i);
+  });
+  return (w) => first.get(`${w.region}|${w.group ? `${w.group}/` : ""}${w.name}`.toLowerCase()) ?? -1;
 }

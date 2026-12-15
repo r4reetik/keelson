@@ -60,13 +60,14 @@ export function admitsOf(repo: Repo, evidence: Evidence | null, entityId: number
   return Array.isArray(ranges) ? repo.addresses.book(entityId).admits(ranges.filter((r): r is string => typeof r === "string")) : null;
 }
 
-export function scopeFindings(repo: Repo, scans: AccountScan[], settings: Settings): Finding[] {
+/** The scans' findings with current triage, on `today` (the clock's day when left out, as pages do). */
+export function scopeFindings(repo: Repo, scans: AccountScan[], settings: Settings, today?: string): Finding[] {
   const all = scans.flatMap(({ account, entity, scan }) => {
     // What Sonar saw from outside, for findings about a rule that lets someone in (src/server/sightings.ts).
     const seen = sightingsFor(repo, account, scan);
     // Who last changed the finding's resource, as the scan looked it up (src/server/changes.ts).
     const changed = changesFor(repo, account, scan);
-    return repo.findings.forScan(scan.id, settings.slaDays).map((f): Finding => {
+    return repo.findings.forScan(scan.id, settings.slaDays, today).map((f): Finding => {
       const sightings = seen?.(f);
       const lastChange = changed?.(f);
       return {

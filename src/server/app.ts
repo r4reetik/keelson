@@ -2,9 +2,10 @@
 // guards it needs (see router.ts), so access never depends on registration order.
 // Every change also names the permission it needs (src/shared/roles.ts):
 //   open       health, session, first admin, sign in/out, own password, single sign-on
-//   authed     accounts, entities, settings, checks, triage, users, networks, known addresses
+//   authed     accounts, entities, settings, checks, triage, users, networks, known addresses, saved queries and dashboards
 //   configured findings permalinks (needs a connected account)
-//   scoped     dashboard data, exports and the search across the app (?scope=all | e:<id> | a:<id>)
+//   scoped     what the pages read, exports and the search across the app (?scope=all | e:<id> | a:<id>)
+//   sql        the SQL data (/api/data/*): scoped, but without a connected account, since the schema can be read before one
 
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -18,7 +19,9 @@ import { sessionRoutes } from "./routes/session.ts";
 import { accountRoutes } from "./routes/accounts.ts";
 import { entityRoutes } from "./routes/entities.ts";
 import { settingsRoutes } from "./routes/settings.ts";
-import { dashboardRoutes, findingRoutes } from "./routes/dashboard.ts";
+import { viewRoutes, findingRoutes } from "./routes/views.ts";
+import { dataRoutes } from "./routes/data.ts";
+import { savedRoutes } from "./routes/saved.ts";
 import { exportRoutes } from "./routes/exports.ts";
 import { userRoutes } from "./routes/users.ts";
 import { networkRoutes } from "./routes/networks.ts";
@@ -53,6 +56,8 @@ export function createApp(ctx: AppContext) {
   const authed = open.with(requireSession(ctx.auth));
   const configured = authed.with(requireConfigured(ctx.repo));
   const scoped = configured.with(withScope(ctx.repo));
+  // Scoped, without requireConfigured: the catalog and an empty store can be read before any account exists.
+  const sql = authed.with(withScope(ctx.repo));
   ctx.auth.passwordRefusal = passwordRefusal(ctx.repo);
 
   sessionRoutes(open, ctx);
@@ -63,12 +68,13 @@ export function createApp(ctx: AppContext) {
   userRoutes(authed, ctx);
   networkRoutes(authed, ctx);
   addressRoutes(authed, ctx);
+  savedRoutes(authed, ctx);
   findingRoutes(configured, ctx);
   reachRoutes(configured, ctx);
   findingPathRoutes(configured, ctx);
   dependencyRoutes(configured, ctx);
   imageBuildRoutes(configured, ctx);
-  dashboardRoutes(scoped, ctx);
+  viewRoutes(scoped, ctx);
   exportRoutes(scoped, ctx);
   sbomRoutes(scoped, ctx);
   complianceRoutes(scoped, ctx);
@@ -77,6 +83,7 @@ export function createApp(ctx: AppContext) {
   mapRoutes(scoped, ctx);
   finderRoutes(scoped, ctx);
   attackPathRoutes(scoped, ctx);
+  dataRoutes(sql, ctx);
 
   app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
   app.get("*", (c) => serveWeb(c, ctx.webDir));

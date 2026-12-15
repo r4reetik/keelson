@@ -222,3 +222,20 @@ test("the former name is gone, except where history keeps it", () => {
   const unreleased = changelog.slice(changelog.indexOf("## Unreleased"), changelog.indexOf("\n## ", changelog.indexOf("## Unreleased") + 1));
   assert.doesNotMatch(unreleased, new RegExp(name, "i"), "new changelog notes say Keelson");
 });
+
+test("a test is named for what it checks, never for whatever asked for it", () => {
+  // A failure prints the names of its suites; a reader of the output can't tell which review was meant, and a suite of
+  // whatever one review found gathers behaviours that have nothing else in common.
+  const dir = fileURLToPath(new URL("./", import.meta.url));
+  const files = (d: string): string[] =>
+    readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(d, e.name)) : e.name.endsWith(".ts") ? [join(d, e.name)] : []));
+  const named = /(?<![.\w$])(?:describe|test|it)\(\s*(["'`])((?:(?!\1).)*)\1/g;
+  const byReview = /\b(?:the|a|this|our|code|security) review\b|\breview(?:er)?s? (?:found|said|asked)\b/i;
+  const found: string[] = [];
+  for (const file of files(dir))
+    for (const m of readFileSync(file, "utf8").matchAll(named)) if (byReview.test(m[2])) found.push(`${file.slice(dir.length)}: ${m[2]}`);
+  assert.deepEqual(found, []);
+  // The rule is first tried on what it must refuse and what it lets through.
+  assert.ok(byReview.test("what the review found"));
+  assert.ok(!byReview.test("whether a repository needs a reviewed change comes from what its platform publishes"));
+});

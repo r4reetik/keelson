@@ -259,13 +259,13 @@ export interface DohAnswer {
   answers: { type: number; data: string }[];
 }
 
-/** DNS-over-HTTPS lookup against 1.1.1.1. status 3 = NXDOMAIN, -1 = lookup failed. */
 /**
  * Public DNS lookups since the last reset. Scans run one at a time, so a scan resets this before
  * its lookups and reads it after, to tell "no record" apart from "couldn't ask".
  */
 export const dohStats = { lookups: 0, failed: 0 };
 
+/** DNS-over-HTTPS lookup against 1.1.1.1. status 3 = NXDOMAIN, -1 = lookup failed. */
 export async function doh(name: string, type = "A"): Promise<DohAnswer> {
   dohStats.lookups++;
   try {

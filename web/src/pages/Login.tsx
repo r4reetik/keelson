@@ -9,6 +9,7 @@ import { SignInIcon, XCircleIcon } from "@phosphor-icons/react";
 import { api, ROLE_INFO, type SessionUser, type SignInOptions, type SsoNotice } from "../lib.ts";
 import { Wordmark } from "../components/brand.tsx";
 import { DialogHeader, FormGrid } from "../components/ui.tsx";
+import { forgetDrafts } from "../lib/query.ts";
 
 /** Kept in step with MIN_PASSWORD in src/server/passwords.ts; the server checks it too. */
 const MIN_PASSWORD = 12;
@@ -276,6 +277,8 @@ function usePasswordChange(onDone: () => void) {
 export function ChangePasswordPage({ user, onDone }: { user: SessionUser; onDone: () => void }) {
   const f = usePasswordChange(onDone);
   const signOut = async () => {
+    // As the user menu's Sign out: the next person on this browser never sees this user's SQL.
+    forgetDrafts(user.id);
     await api("/api/logout", { method: "POST", body: {} }).catch(() => {});
     onDone();
   };

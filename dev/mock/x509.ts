@@ -37,7 +37,9 @@ export function mockCertificate(
   const { privateKey, publicKey } = kind === "rsa" ? generateKeyPairSync("rsa", { modulusLength: 2048 }) : generateKeyPairSync("ec", { namedCurve: "P-256" });
   const algorithm = kind === "rsa" ? seq(oid("1.2.840.113549.1.1.11"), Buffer.from([0x05, 0x00])) : seq(oid("1.2.840.10045.4.3.2"));
   const serial = randomBytes(12);
-  serial[0] &= 0x7f;
+  // Positive and never starting with a zero byte: DER integers are minimal, and a
+  // leading zero before a byte under 0x80 makes the certificate unreadable (1 in 512).
+  serial[0] = (serial[0] & 0x7f) | 0x01;
   const now = Date.now();
   const tbs = seq(
     tlv(0xa0, integer(Buffer.from([2]))),

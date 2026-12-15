@@ -7,14 +7,42 @@ import { shownFor, type Fetched } from "../../../src/shared/fetched.ts";
 export class HttpError extends Error {
   readonly status: number;
   readonly body: Partial<ApiError>;
-  constructor(status: number, body: Partial<ApiError>) {
+  readonly #retryAfter: number | null;
+  constructor(status: number, body: Partial<ApiError>, retryAfter: number | null = null) {
     super(String(body?.error || `Request failed (${status})`));
     this.status = status;
     this.body = body;
+    this.#retryAfter = retryAfter;
+  }
+  /** What kind of refusal it is (ApiError.code), or null. */
+  get code(): ApiError["code"] | null {
+    return this.body?.code ?? null;
+  }
+  /** For code "query": where in the SQL the error points, as a string index. */
+  get position(): number | null {
+    return typeof this.body?.position === "number" ? this.body.position : null;
+  }
+  /** Seconds to wait before asking again, from the Retry-After header; null when the server didn't say. */
+  get retryAfter(): number | null {
+    return this.#retryAfter;
   }
 }
 
+/** Retry-After in seconds: a number of seconds, or an HTTP date. */
+export function parseRetryAfter(value: string | null): number | null {
+  if (!value) return null;
+  if (/^\d+$/.test(value.trim())) return Number(value.trim());
+  const at = Date.parse(value);
+  return Number.isNaN(at) ? null : Math.max(0, Math.ceil((at - Date.now()) / 1000));
+}
+
 const listeners = new Set<(e: HttpError) => void>();
+/**
+ * The codes the app shell reacts to (sign-in, setup, an unknown scope, a password to change, a role that changed). SQL's
+ * own codes (query, data, busy, conflict) are handled where the request was made, so a failing widget never refetches
+ * the session.
+ */
+const SHELL_CODES: ReadonlySet<string> = new Set(["setup", "scope", "auth", "password", "role"]);
 /** Lets the app shell react to sign-in, setup and unknown-scope errors from any request. */
 export const onApiError = (fn: (e: HttpError) => void) => {
   listeners.add(fn);
@@ -22,6 +50,14 @@ export const onApiError = (fn: (e: HttpError) => void) => {
     listeners.delete(fn);
   };
 };
+
+/** The error a response that isn't ok stands for, after telling the shell when it is one of its codes. */
+export async function errorOf(res: Response): Promise<HttpError> {
+  const body = await res.json().catch(() => ({}));
+  const err = new HttpError(res.status, body, parseRetryAfter(res.headers.get("retry-after")));
+  if (body?.code && SHELL_CODES.has(body.code)) listeners.forEach((l) => l(err));
+  return err;
+}
 
 export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
   const res = await fetch(path, {
@@ -31,13 +67,8 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     credentials: "same-origin",
     signal: init.signal,
   });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new HttpError(res.status, body);
-    if (body?.code) listeners.forEach((l) => l(err));
-    throw err;
-  }
-  return body as T;
+  if (!res.ok) throw await errorOf(res);
+  return (await res.json().catch(() => ({}))) as T;
 }
 
 /**

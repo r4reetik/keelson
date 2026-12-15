@@ -20,6 +20,7 @@ import {
   FINDER_EVERY,
   FINDER_PAGE,
   lookupKind,
+  workloadRowFinder,
   type FinderCategory,
   type FinderKind,
   type FinderLookup,
@@ -208,13 +209,10 @@ function entriesOf(snap: Partial<ScanSnapshot>, account: Account, entity: Entity
     });
 
   // Container workloads a cloud doesn't list as rows of their own (an EKS deployment); the ones it does are those rows.
-  const rowIds = new Set(
-    rows.filter((r) => r.group === "Compute").flatMap((r) => [`${r.region}|${r.id}`.toLowerCase(), `${r.region}|${r.name}`.toLowerCase()]),
-  );
+  const rowOf = workloadRowFinder(rows);
   for (const key of WORKLOADS)
     for (const w of list<WorkloadLink>(links, key)) {
-      const id = `${w.group ? `${w.group}/` : ""}${w.name}`;
-      if (rowIds.has(`${w.region}|${id}`.toLowerCase()) || (!w.group && rowIds.has(`${w.region}|${w.name}`.toLowerCase()))) continue;
+      if (rowOf(w) >= 0) continue;
       add({
         category: "Containers",
         kind: w.kind,

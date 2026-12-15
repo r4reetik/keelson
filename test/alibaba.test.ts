@@ -320,6 +320,14 @@ describe("Alibaba Cloud scan against the mocked API", () => {
       const { repo, scanner } = setup();
       await scanner.start("test").done;
       assert.ok(snapshotOf(repo).coverage.find((c) => c.key === "cloudFirewall")?.ok, "not bought is nothing to read, not a gap");
+      // Nothing stands in front of an internet-facing load balancer, so every listener is reached, an ALB's or NLB's
+      // too, though their addresses aren't known.
+      const facing = snapshotOf(repo).links!.alibabaLoadBalancers!.filter((lb) => lb.internetFacing);
+      assert.ok(
+        facing.some((lb) => lb.type === "application"),
+        "the mock has an internet-facing ALB",
+      );
+      for (const lb of facing) for (const l of lb.listeners) assert.equal(l.blocked, false, `${lb.name}:${l.port}`);
       const rdp = findingsOf(repo).find((f) => f.checkId === "LNW-001" && f.resource.includes("sg-mockgate0001"))!;
       assert.equal(rdp.severity, "high", "judged by its group alone");
     } finally {

@@ -9,10 +9,17 @@ import { addressHistory } from "../../core/addresses.ts";
 import { appliesTo, covers, dashFor, openToAll, OPEN } from "./checks/define.ts";
 import { admitsOf, anyoneDecision, familiesOf, firewallsOf, IPV4, matches, openToAnyone, policyRuleKey, policyRules } from "./firewall.ts";
 import { formatCidr } from "../../shared/cidr.ts";
-import type { AddressHistory, AwsExposureLink, AwsOrigin, ProviderLinks, ResourceRow, ResourcesView } from "../../shared/api.ts";
+import {
+  type AddressHistory,
+  type AwsExposureLink,
+  type AwsOrigin,
+  namedCounts,
+  type ProviderLinks,
+  type ResourceRow,
+  type ResourcesView,
+} from "../../shared/api.ts";
 import type { WorkloadLink } from "../../shared/images.ts";
 import type { Result } from "../../core/types.ts";
-import { countBySeverity, type SeverityCounts } from "../../shared/severity.ts";
 import { GLOBAL, type GcpFirewallRule, type GcpInstance, type GcpInventory } from "./types.ts";
 
 /** The project's buckets, by name; null when they couldn't be listed. */
@@ -198,11 +205,8 @@ const ports = (r: Pick<GcpFirewallRule, "rules">) => r.rules.map((x) => `${x.pro
 export function resourceView(inv: GcpInventory, failures: Result[]): ResourcesView {
   const d = dashFor(inv.projectId);
   const rows: ResourceRow[] = [];
-  const counts = (zone: string, ...names: string[]): SeverityCounts =>
-    countBySeverity(
-      failures.filter((f) => f.zone === zone && names.some((k) => f.resource === k || f.resource.startsWith(`${k} `) || f.resource.endsWith(` ${k}`))),
-    );
-  const row = (r: Omit<ResourceRow, "findings">, ...names: string[]) => rows.push({ ...r, findings: counts(r.region, r.name, ...names) });
+  const counts = namedCounts(failures);
+  const row = (r: Omit<ResourceRow, "findings">) => rows.push({ ...r, findings: counts(r.region, r.id, r.name) });
 
   for (const i of inv.instances ?? [])
     row({

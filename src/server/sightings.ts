@@ -52,6 +52,19 @@ function kept<T>(m: WeakMap<Repo, Map<number, T>>, repo: Repo, id: number, make:
   return v;
 }
 
+/**
+ * A Sonar scan reduced to what Shodan said of each address, for the entity it watches; null when the scan isn't of
+ * that entity's Sonar account. The check is the scan's own, so a caller that hands it another entity's scan by mistake
+ * gets nothing from it, never another entity's sightings.
+ */
+export function sonarIndexOf(scan: { account_id: string; finished_at: string | null; snap: Partial<ScanSnapshot> }, entityId: number): SonarIndex | null {
+  if (scan.account_id !== accountIdForEntity(entityId)) return null;
+  return {
+    askedAt: String(scan.finished_at),
+    addresses: new Map((scan.snap.surface?.addresses ?? []).map((a) => [a.ip, a.shodan])),
+  };
+}
+
 /** Sonar's latest scan of the entity, read once per scan; null when Sonar doesn't watch it or hasn't scanned it yet. */
 export function sonarIndex(repo: Repo, entityId: number): SonarIndex | null {
   const id = accountIdForEntity(entityId);
@@ -61,10 +74,7 @@ export function sonarIndex(repo: Repo, entityId: number): SonarIndex | null {
   if (!summary) return null;
   return kept(sonarKept, repo, Number(summary.id), () => {
     const scan = repo.scans.latest(id);
-    return {
-      askedAt: scan?.finished_at ?? String(summary.finished_at),
-      addresses: new Map((scan?.snap.surface?.addresses ?? []).map((a) => [a.ip, a.shodan])),
-    };
+    return (scan && sonarIndexOf(scan, entityId)) ?? { askedAt: String(summary.finished_at), addresses: new Map() };
   });
 }
 

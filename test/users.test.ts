@@ -95,6 +95,14 @@ describe("roles", () => {
     const t = makeApp({ configured: true });
     // One change per permission, each one harmless to repeat.
     const fp = (await t.json(`/api/findings?scope=a:${MOCK_ACCOUNT}`)).findings?.[0]?.fingerprint ?? "0".repeat(20);
+    // A query the admin saved and shared with every entity, for sharing to change.
+    const saved = await t.call("/api/queries", { method: "POST", body: JSON.stringify({ title: "Shared", sql: "SELECT 1" }) });
+    assert.equal(saved.status, 201);
+    const sharedId: number = ((await saved.json()) as any).id;
+    assert.equal(
+      (await t.call(`/api/queries/${sharedId}/sharing`, { method: "PUT", body: JSON.stringify({ visibility: "instance", entityId: null }) })).status,
+      200,
+    );
     const changes: Record<Permission, [string, string, unknown]> = {
       triage: [`/api/triage/${fp}`, "PUT", { status: "in_progress" }],
       scan: ["/api/scan", "POST", { scope: `a:${MOCK_ACCOUNT}` }],
@@ -104,6 +112,8 @@ describe("roles", () => {
       settings: ["/api/settings", "PUT", { retentionDays: 90 }],
       networks: ["/api/network-use", "PUT", { target: "default", network: "direct" }],
       users: ["/api/users", "POST", { username: `new-${Math.random().toString(36).slice(2, 8)}`, role: "viewer" }],
+      query: ["/api/queries", "POST", { title: "Matrix", sql: "SELECT 1" }],
+      share: [`/api/queries/${sharedId}/sharing`, "PUT", { visibility: "instance", entityId: null }],
     };
     for (const role of ROLES) {
       const as = t.as(role);
@@ -224,18 +234,20 @@ describe("managing users", () => {
 });
 
 /** Two companies: Mock Group (MOCK_ACCOUNT) and Other Ltd (MOCK_ACCOUNT_2), both scanned. */
-async function twoEntities() {
-  const t = makeApp({ configured: true });
+async function twoEntities(o: { data?: boolean } = {}) {
+  // With `data`, the SQL data layer runs too, and has caught up with the scans when this returns.
+  const t = o.data ? makeApp({ configured: true, data: {} }) : makeApp({ configured: true });
   const other = seedAccount(t.repo, t.vault, { id: MOCK_ACCOUNT_2, token: MOCK_TOKEN_2, name: "Other Ltd", entity: "Other Ltd" });
   const own = t.repo.accounts.get(MOCK_ACCOUNT)!.entityId;
   await t.scanner.start("manual").done;
+  await t.idle(120_000);
   const fps = async (account: string) => ((await t.json(`/api/findings?scope=a:${account}`)).findings as { fingerprint: string }[]).map((f) => f.fingerprint);
   return { t, own, other: other.entityId, ownFps: await fps(MOCK_ACCOUNT), otherFps: await fps(MOCK_ACCOUNT_2) };
 }
 
 describe("users limited to some entities", () => {
   test("they see only their entities' accounts, findings and scans, and another entity is unknown to them", async () => {
-    const { t, own, other, ownFps, otherFps } = await twoEntities();
+    const { t, own, other, ownFps, otherFps } = await twoEntities({ data: true });
     assert.ok(ownFps.length && otherFps.length);
     const as = t.limitedAs("analyst", [own]);
 
@@ -272,31 +284,51 @@ describe("users limited to some entities", () => {
       `/api/compliance?scope=e:${other}`,
       `/api/export/compliance.csv?framework=pci-dss&scope=a:${MOCK_ACCOUNT_2}`,
       `/api/finding/${otherFps[0]}`,
+      `/api/data/schema?scope=e:${other}`,
+      `/api/data/coverage?scope=a:${MOCK_ACCOUNT_2}`,
+      `/api/data/status?scope=e:${other}`,
+      `/api/findings/triage?scope=a:${MOCK_ACCOUNT_2}&fp=${otherFps[0]}`,
     ])
       assert.equal((await as.call(path)).status, 404, path);
+    // A query or an export over the other entity is refused before anything runs.
+    for (const path of ["/api/data/query", "/api/data/export"])
+      for (const scope of [`e:${other}`, `a:${MOCK_ACCOUNT_2}`])
+        assert.equal((await as.call(path, body({ sql: "SELECT 1", scope }))).status, 404, `${path} ${scope}`);
     // A hand-picked set keeps only the accounts they may see.
     const picked = await as.json(`/api/findings?scope=s:${MOCK_ACCOUNT},${MOCK_ACCOUNT_2}`);
     assert.ok(picked.findings.every((f: any) => f.accountId === MOCK_ACCOUNT));
     assert.equal((await as.call(`/api/finding/${ownFps[0]}`)).status, 200);
 
-    // Nothing of the other entity appears anywhere they can read.
-    for (const path of [
-      "/api/overview?scope=all",
-      "/api/findings?scope=all",
-      "/api/report?scope=all",
-      "/api/scans?scope=all",
-      "/api/triaged?scope=all",
-      "/api/export/findings.csv?scope=all",
-      "/api/export/findings.json?scope=all",
-      "/api/scan/status?scope=all",
-      "/api/checks?scope=all",
-      "/api/compliance?scope=all",
-      "/api/export/compliance.csv?scope=all",
-      "/api/accounts",
-      "/api/session",
-      `/api/owners?accounts=${MOCK_ACCOUNT_2}`,
-    ]) {
-      const text = await (await as.call(path)).text();
+    // Nothing of the other entity appears anywhere they can read, the SQL data's answers included. Each status is
+    // checked, so a refusal can't pass for an answer that holds nothing of it.
+    const sql = body({ sql: "SELECT * FROM findings", scope: "all" });
+    for (const [path, status, init] of [
+      ["/api/overview?scope=all", 200],
+      ["/api/findings?scope=all", 200],
+      ["/api/report?scope=all", 200],
+      ["/api/scans?scope=all", 200],
+      ["/api/triaged?scope=all", 200],
+      ["/api/export/findings.csv?scope=all", 200],
+      ["/api/export/findings.json?scope=all", 200],
+      ["/api/scan/status?scope=all", 200],
+      ["/api/checks?scope=all", 200],
+      ["/api/compliance?scope=all", 200],
+      ["/api/export/compliance.csv?scope=all", 200],
+      ["/api/accounts", 200],
+      ["/api/session", 200],
+      [`/api/owners?accounts=${MOCK_ACCOUNT_2}`, 200],
+      ["/api/data/schema?scope=all", 200],
+      ["/api/data/coverage?scope=all", 200],
+      ["/api/data/status?scope=all", 200],
+      [`/api/findings/triage?scope=all&fp=${otherFps[0]}`, 200],
+      ["/api/data/query", 200, sql],
+      ["/api/data/export", 200, sql],
+      ["/api/queries", 200],
+      ["/api/dashboards", 200],
+    ] as [string, number, RequestInit?][]) {
+      const res = await as.call(path, init);
+      assert.equal(res.status, status, path);
+      const text = await res.text();
       assert.doesNotMatch(text, new RegExp(`${MOCK_ACCOUNT_2}|Other Ltd|other\\.example`), path);
       for (const fp of otherFps) assert.ok(!text.includes(fp), `${path} shows another entity's finding`);
     }

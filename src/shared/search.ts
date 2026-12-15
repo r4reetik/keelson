@@ -24,6 +24,7 @@ import type {
   SurfaceLoadBalancerRow,
   ZoneRow,
 } from "./api.ts";
+import type { DashboardSummary, SavedQueryDto, SchemaTable } from "./data/api.ts";
 
 /** A search across the app needs this many characters: one letter matches nearly everything, and says nothing. */
 export const MIN_SEARCH = 2;
@@ -80,6 +81,15 @@ export const SEARCH_TEXT = {
   address: (a: SurfaceAddressRow): Part[] => [a.ip, ...a.hosts, ...(a.shodan?.products ?? []), ...(a.known ?? []), a.account],
   loadBalancer: (b: SurfaceLoadBalancerRow): Part[] => [b.name, b.region, ...b.hosts, b.awsAccount, b.account],
   domain: (d: SurfaceDomainRow): Part[] => [d.name, d.account],
+  /** The SQL page's schema: a table by its name, its columns' names, and what they hold. */
+  schemaTable: (t: Pick<SchemaTable, "name" | "description" | "columns">): Part[] => [
+    t.name,
+    t.description,
+    ...t.columns.flatMap((c) => [c.name, c.description]),
+  ],
+  /** Saved queries and dashboards are matched in the browser, from the lists the user sees; never in the server's index. */
+  savedQuery: (q: Pick<SavedQueryDto, "title" | "description" | "owner" | "entityName">): Part[] => [q.title, q.description, q.owner, q.entityName],
+  dashboard: (d: Pick<DashboardSummary, "title" | "description" | "owner" | "entityName">): Part[] => [d.title, d.description, d.owner, d.entityName],
 } as const;
 
 /** The part of a finding's text that its triage holds. */

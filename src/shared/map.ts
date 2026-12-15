@@ -92,6 +92,27 @@ export interface MapNode {
   vulns?: MapVulns | null;
   /** What the identity it runs as can do: its role's administrator access, ways to more access and data (src/shared/attack.ts). */
   identity?: IdentityReach | null;
+  /** What its account's scan made it from, as the lists name it, so another reading of the scan can find the same thing without parsing its ID. */
+  madeFrom?: MapMadeFrom;
+}
+
+/**
+ * What a thing on the map was made from in its own account's scan. Set where each kind of thing is made; a thing two
+ * lists say (a row and the workload it runs) carries both.
+ */
+export interface MapMadeFrom {
+  /** A cloud's resource row: its location, kind and ID. */
+  resource?: { region: string; kind: string; id: string };
+  /** A container workload: its location, kind, what holds it and its name. */
+  workload?: { region: string; kind: string; group: string | null; name: string };
+  /** A name in public DNS. */
+  hostname?: string;
+  /** A public address its account holds. */
+  ip?: string;
+  /** A hosted project, by its ID. */
+  project?: string;
+  /** A repository, or the repository whose Pages site it is, by its name. */
+  repository?: string;
 }
 
 export interface MapEdge {

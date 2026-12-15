@@ -1,6 +1,7 @@
 // Instance-wide settings and per-check overrides.
 
 import type { Store } from "./db.ts";
+import type { Change } from "./changes.ts";
 import type { Settings } from "../shared/api.ts";
 import type { Severity } from "../shared/severity.ts";
 
@@ -20,8 +21,10 @@ export interface Overrides {
 
 export class SettingsRepo {
   readonly #s: Store;
-  constructor(store: Store) {
+  readonly #emit: (c: Change) => void;
+  constructor(store: Store, emit: (c: Change) => void = () => {}) {
     this.#s = store;
+    this.#emit = emit;
   }
 
   get(): Settings {
@@ -39,9 +42,11 @@ export class SettingsRepo {
 
   save(next: Settings): void {
     this.#s.tx(() => {
+      const before = JSON.stringify(this.get());
       for (const [k, v] of Object.entries(next)) {
         this.#s.run("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", k, JSON.stringify(v));
       }
+      if (JSON.stringify(this.get()) !== before) this.#emit({ kind: "settings" });
     });
   }
 
@@ -69,13 +74,15 @@ export class SettingsRepo {
   }
 
   setOverride(checkId: string, disabled: boolean, severity: Severity | null): void {
-    if (!disabled && !severity) this.#s.run("DELETE FROM check_overrides WHERE check_id = ?", checkId);
-    else
-      this.#s.run(
-        "INSERT INTO check_overrides (check_id, disabled, severity) VALUES (?, ?, ?) ON CONFLICT(check_id) DO UPDATE SET disabled = excluded.disabled, severity = excluded.severity",
-        checkId,
-        disabled ? 1 : 0,
-        severity,
-      );
+    const { changes } =
+      !disabled && !severity
+        ? this.#s.run("DELETE FROM check_overrides WHERE check_id = ?", checkId)
+        : this.#s.run(
+            "INSERT INTO check_overrides (check_id, disabled, severity) VALUES (?, ?, ?) ON CONFLICT(check_id) DO UPDATE SET disabled = excluded.disabled, severity = excluded.severity",
+            checkId,
+            disabled ? 1 : 0,
+            severity,
+          );
+    if (Number(changes) > 0) this.#emit({ kind: "checks" });
   }
 }

@@ -1,7 +1,7 @@
 // The JSON contract between the server and the web app. Server handlers return
 // these shapes (`satisfies`), and the web imports them as types. Keys are camelCase.
 
-import type { Severity, SeverityCounts } from "./severity.ts";
+import { countBySeverity, type Severity, type SeverityCounts } from "./severity.ts";
 import type { Triage, TriageStatus, SlaDays } from "./triage.ts";
 import type { ScopeKind } from "./scope.ts";
 import type { ProviderId } from "./providers.ts";
@@ -252,6 +252,10 @@ export interface Session {
   entities?: SessionEntity[];
   /** Whether a newer release is out (signed-in users only). */
   update?: UpdateStatus;
+  /** This user may run SQL here: a data plane exists, their role has `query`, and the plane lets them. */
+  sql: boolean;
+  /** Why not, set only when `sql` is false for a role that has `query`: SQL is off, or isn't offered to limited users here. */
+  sqlReason?: "off" | "limited";
 }
 
 /** How this copy runs, which decides the upgrade instructions: the Docker image, or a clone of the repository. */
@@ -770,6 +774,8 @@ export interface ScanStatus {
   } | null;
   lastScanAt: string | null;
   lastFailed: { id: number; finishedAt: string; error: string; account: string } | null;
+  /** How current the SQL data is for the view: its newest update, and how many of its accounts are behind. Null without SQL. */
+  data: { updatedAt: string | null; behind: number } | null;
 }
 
 export type Report = { scan: null } | ReportData;
@@ -833,14 +839,6 @@ export interface ScanSnapshot {
 }
 
 /**
- * What one provider shares with the others inside an entity, for checks that span
- * providers. A Cloudflare scan records its DNS records that point at Vercel and at
- * AWS; a Vercel scan records the domains its projects serve; an AWS scan records
- * the endpoints it has. Each scan reads the other side from the latest scans of
- * the entity's other accounts. A list is absent when its scan couldn't read all of
- * it, so an incomplete list is never mistaken for "nothing there".
- */
-/**
  * What an AWS Organization's policies take away from one member account, reduced as the checks need it: the actions that
  * let an identity escalate or hold administrator access which a service control policy denies (or doesn't allow at some
  * level), and the services whose resources a resource control policy keeps from anyone outside the organization. Never a
@@ -852,6 +850,14 @@ export interface AwsOrgPolicyLink {
   rcp: { service: string; by: string }[];
 }
 
+/**
+ * What one provider shares with the others inside an entity, for checks that span
+ * providers. A Cloudflare scan records its DNS records that point at Vercel and at
+ * AWS; a Vercel scan records the domains its projects serve; an AWS scan records
+ * the endpoints it has. Each scan reads the other side from the latest scans of
+ * the entity's other accounts. A list is absent when its scan couldn't read all of
+ * it, so an incomplete list is never mistaken for "nothing there".
+ */
 export interface ProviderLinks {
   /** Cloudflare DNS records whose target is Vercel. */
   toVercel?: { host: string; zone: string; type: string; target: string; proxied: boolean }[];
@@ -1030,13 +1036,19 @@ export interface AwsApiLink {
   domains: { name: string; path: string }[];
   /** Where its routes send requests, at most 50: a Lambda function or load balancer by name, or an HTTP target by its host. */
   targets: { kind: "lambda" | "loadBalancer" | "http"; id: string; routes: { route: string; open: boolean }[] }[];
+  /** Its routes were read: false past the first 200 APIs of its region, where `targets` is empty. Absent in scans from before Keelson said. */
+  routesRead?: boolean;
 }
 
 export interface AwsListenerLink {
   port: number | null;
   protocol: string;
-  /** The network ACLs and routes of every subnet the load balancer is in let nobody on the internet reach this listener. Absent: they do, or it isn't known. */
-  blocked?: true;
+  /**
+   * True: the network ACLs and routes of every subnet the load balancer is in (or Cloud Firewall) let nobody on the
+   * internet reach this listener, or the load balancer isn't internet-facing. False: someone on the internet gets
+   * through. Absent: it isn't known (they weren't read, or the scan was made before this said false).
+   */
+  blocked?: boolean;
   /** Its routes in the order the load balancer tries them, the default last; null when they couldn't be read. */
   routes: AwsRouteLink[] | null;
 }
@@ -1309,12 +1321,44 @@ export interface ResourceRow {
   byId?: true;
 }
 
+/** A listener's `blocked`, from whether the internet reaches it: absent when that isn't known, never false for it. */
+export const blockedOf = (reaches: boolean | null): Pick<AwsListenerLink, "blocked"> => (reaches === null ? {} : { blocked: !reaches });
+
 /**
  * Whether a finding's resource names the thing with this ID, on a platform whose findings carry the ID: the ID
  * alone, "ID (…)" or "… (ID)". Never the ID as a word of a longer text: a table called "orders" isn't the key
  * described as "orders data". The rule a `byId` row's findings are counted by, wherever they are counted.
  */
 export const namedById = (resource: string, id: string): boolean => resource === id || resource.startsWith(`${id} (`) || resource.includes(`(${id})`);
+
+/**
+ * Whether a resource or finding text names this thing: by ID, by name, as "name (ID)", or with the name first or last
+ * (the Map's rule; the SQL data's resource_findings uses it too). It is every platform's way at once, for a thing whose
+ * row doesn't say how its platform's findings name it; a row that does (`byId`) is matched by `namedById`, so a service
+ * called "web" doesn't take an image repository's findings. Without a name, only the ID names it.
+ */
+export function namedBy(text: string, id: string, name: string | null): boolean {
+  if (text === id || text.includes(`(${id})`)) return true;
+  return name !== null && (text === name || text.startsWith(`${name} `) || text.endsWith(` ${name}`));
+}
+
+/**
+ * Severity counts of the findings on each resource row of a platform whose findings don't all carry the ID (its rows
+ * aren't `byId`): those in the row's location (a finding without one is "Global") whose resource `namedBy` names it.
+ * The Map's rule, and the SQL data's resource_findings', so the Resources page, the Map and SQL give one number.
+ */
+export function namedCounts(
+  findings: readonly { zone: string | null; resource: string | null; severity: Severity }[],
+): (place: string, id: string, name: string | null) => SeverityCounts {
+  const byPlace = new Map<string, (typeof findings)[number][]>();
+  for (const f of findings) {
+    const place = f.zone ?? "Global";
+    const at = byPlace.get(place);
+    if (at) at.push(f);
+    else byPlace.set(place, [f]);
+  }
+  return (place, id, name) => countBySeverity((byPlace.get(place) ?? []).filter((f) => namedBy(f.resource ?? "", id, name)));
+}
 
 export type ResourceGroup = "Compute" | "Networking" | "Storage" | "Databases" | "Identity" | "Edge";
 export const RESOURCE_GROUPS: ResourceGroup[] = ["Compute", "Networking", "Storage", "Databases", "Identity", "Edge"];
@@ -1576,6 +1620,12 @@ export interface ProjectsResponse {
 /** Error bodies: `code` tells the web app what to do about it. */
 export interface ApiError {
   error: string;
-  /** setup: no account connected; scope: unknown view; auth: sign in; password: replace a one-time password first; role: the role can't do this. */
-  code?: "setup" | "scope" | "auth" | "password" | "role";
+  /**
+   * setup: no account connected; scope: unknown view; auth: sign in; password: replace a one-time password first; role: the role can't do this;
+   * query: the SQL or the request about it is refused, or the query failed; data: SQL isn't available now; busy: too many queries, try again;
+   * conflict: a saved query or dashboard changed since it was opened.
+   */
+  code?: "setup" | "scope" | "auth" | "password" | "role" | "query" | "data" | "busy" | "conflict";
+  /** Code "query": where in the SQL the error points, as a 0-based offset in UTF-16 code units (a JavaScript string index). */
+  position?: number;
 }

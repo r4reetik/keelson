@@ -4,8 +4,7 @@
 // group and domain on the Resources page, where an organizational unit stands in
 // for a region.
 
-import { countBySeverity } from "../../shared/severity.ts";
-import type { ProviderLinks, ResourceRow, ResourcesView } from "../../shared/api.ts";
+import { namedCounts, type ProviderLinks, type ResourceRow, type ResourcesView } from "../../shared/api.ts";
 import type { Result } from "../../core/types.ts";
 import { dash } from "./checks/define.ts";
 import { ROOT, type WorkspaceInventory } from "./types.ts";
@@ -38,7 +37,7 @@ export const ownedDomains = (inv: WorkspaceInventory): string[] => inv.domains ?
 
 export function resourceView(inv: WorkspaceInventory, failures: Result[]): ResourcesView {
   const rows: ResourceRow[] = [];
-  const counts = (zone: string, resource: string) => countBySeverity(failures.filter((f) => f.zone === zone && f.resource === resource));
+  const on = namedCounts(failures);
   for (const u of inv.users ?? [])
     rows.push({
       kind: u.admin === "super" ? "Super administrator" : u.admin ? "Administrator" : "User",
@@ -54,7 +53,7 @@ export function resourceView(inv: WorkspaceInventory, failures: Result[]): Resou
         u.lastLogin ? `Last sign-in ${new Date(u.lastLogin).toISOString().slice(0, 10)}` : "Never signed in",
       ].filter((x): x is string => !!x),
       link: dash.user(u.id),
-      findings: counts(u.ou, u.email),
+      findings: on(u.ou, u.email, u.name ? `${u.name} (${u.email})` : u.email),
     });
   for (const g of inv.groups ?? [])
     rows.push({
@@ -66,7 +65,7 @@ export function resourceView(inv: WorkspaceInventory, failures: Result[]): Resou
       exposure: g.outsiders ? `${g.outsiders} members outside the organization` : null,
       facts: [`${g.members} members`, ...(g.outsideDomains.length ? [`Outside: ${g.outsideDomains.slice(0, 3).join(", ")}`] : [])],
       link: dash.groups,
-      findings: counts(ROOT, g.email),
+      findings: on(ROOT, g.email, g.name ? `${g.name} (${g.email})` : g.email),
     });
   for (const domain of inv.domains ?? [])
     rows.push({
@@ -78,7 +77,7 @@ export function resourceView(inv: WorkspaceInventory, failures: Result[]): Resou
       exposure: null,
       facts: domain === inv.domain ? ["Primary domain"] : [],
       link: dash.users,
-      findings: counts(ROOT, domain),
+      findings: on(ROOT, domain, domain),
     });
 
   const byOu = new Map<string, number>();

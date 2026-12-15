@@ -9,6 +9,7 @@
 import { MOCK_KNOWN } from "./addresses.ts";
 import { installMockGoogleAuth, mockServiceAccount, readToken } from "./google.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
+import { mockNow } from "./clock.ts";
 import { EXISTS, LAME, mockDoh, type MockDoh } from "./dns.ts";
 
 export const MOCK_GCP_PROJECT = "mock-shop-prod";
@@ -54,7 +55,7 @@ export const mockGcpBulkDigest = (repository: number, i: number) =>
   `sha256:${(repository + 1).toString(16).padStart(8, "0")}${(i + 1).toString(16).padStart(56, "0")}`;
 
 const DAY = 86_400_000;
-const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+const ago = (days: number) => new Date(mockNow() - days * DAY).toISOString();
 
 const IAM = {
   version: 3,

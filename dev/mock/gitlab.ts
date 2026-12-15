@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { accountIdOf } from "../../src/providers/gitlab/client.ts";
 import { installMockAnchore } from "./anchore.ts";
 import { installMockTrivy, type MockTrivyOptions } from "./trivy.ts";
+import { mockNow } from "./clock.ts";
 
 export const MOCK_GITLAB_BASE = "https://gitlab.mock-group.example";
 const KEY = "glpat-mock0gitlab0token.01.0123456789";
@@ -98,7 +99,7 @@ const project = (id: number, path: string, extra: Record<string, unknown> = {}, 
     empty_repo: false,
     mirror: false,
     default_branch: "main",
-    last_activity_at: new Date(Date.now() - 2 * 86_400_000).toISOString(),
+    last_activity_at: new Date(mockNow() - 2 * 86_400_000).toISOString(),
     web_url: `${MOCK_GITLAB_BASE}/mock-labs/${path}`,
     container_registry_access_level: "enabled",
     pages_access_level: "private",
@@ -290,7 +291,7 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
       return json({
         name,
         digest: /^b\d+$/.test(name) ? mockGitlabBulkDigest(Number(name.slice(1))) : Number(tag[1]) === 11 ? MOCK_GITLAB_DIGEST : `sha256:${"cd34".repeat(16)}`,
-        created_at: new Date(Date.now() - 86_400_000).toISOString(),
+        created_at: new Date(mockNow() - 86_400_000).toISOString(),
         total_size: 1,
       });
     return fail(404, "404 Not Found");

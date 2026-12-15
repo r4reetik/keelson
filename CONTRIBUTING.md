@@ -15,7 +15,7 @@ git clone https://github.com/<you>/keelson.git
 cd keelson
 git remote add upstream https://github.com/r4reetik/keelson.git
 npm install
-npm run dev -- --mock   # mocked data for every platform, nothing written to disk
+npm run dev -- --mock   # mocked data for every platform, nothing kept on disk
 npm run dev             # your real accounts, data kept in ./.keelson
 ```
 
@@ -49,8 +49,9 @@ src/
     alibaba/            Alibaba Cloud: client.ts (signed GET for named read actions only; sign.ts), sources.ts, inventory.ts, policy.ts, checks/, views.ts, permissions.ts
     github/             GitHub: client.ts (GitHub App JWT, one read-only token POST, then GET only), sources.ts, inventory.ts, checks/, views.ts, permissions.ts
   store/                SQLite: migrations (db.ts) and one repository per concern behind Repo
+  data/                 the SQL data behind the SQL and Dashboards pages: the plane, the writer and its projectors (project/), SQLite's query processes (sqlite/), Keelson's own PostgreSQL client and engine (postgres/)
   server/               Hono app: routes/, guards in middleware.ts, validation, presentation
-  shared/               code shared with the web app: API types, severities, triage, scope, filters; providers.ts says everything the app knows about each provider
+  shared/               code shared with the web app: API types, severities, triage, scope, filters; providers.ts says everything the app knows about each provider; data/ is the SQL data's catalog of tables and columns, its helpers and the built-in dashboards
 web/src/                React app: routes.tsx lists every page, shell.tsx holds shared state
 dev/mock/               mocked provider APIs and scanners, and seeding, for tests and the mock dev server
 test/                   node:test suites; fixtures/ and checks/cases.ts for Cloudflare checks, <provider>-cases.ts for the others
@@ -96,12 +97,82 @@ Microsoft Azure, Microsoft 365, Okta and others fit the same shape as Vercel, AW
 1. Add it to `src/shared/providers.ts`: its ID, and a `PROVIDER_INFO` entry with its label, its words for an account, a resource and a credential, the credential's fields (and `methods`, when the platform has several ways to sign in, such as AWS's access key, machine role, certificate and OIDC token), its API host (and one host of it that always exists, `checkHost`, which the Networks page asks to test a network) and the shape of its account IDs. The UI and the server word everything from that entry, so nothing else should compare a provider's name. Add its mark to `PROVIDER_GLYPH` (`web/src/components/ui.tsx`): the provider's monochrome logo as one 24×24 SVG path, such as the one Simple Icons publishes.
 2. Create `src/providers/<id>/` with a read-only client (GET or the provider's read-only equivalent, recording coverage, and sending with `request()` from `src/core/net.ts` rather than `fetch`, so a network chosen for the platform applies), a sources registry, an inventory, check modules written with `checksFor<YourContext, YourSourceKey>()`, a catalog and an engine that ends in `summarize` from `src/core/engine.ts`.
 3. Implement `Provider` (`src/providers/types.ts`) in its `index.ts` and list it in `src/providers/index.ts`. The scanner, account routes, Add accounts flow, provider switch, scores, exports and docs pick it up from there.
-4. Add a fictional mock API in `dev/mock/<id>.ts`, seed it in `dev/mock/server.ts`, and tests like `test/aws.test.ts` (only reads, no secret stored) and `test/aws-checks.test.ts` (every check fails on its case).
+4. Add a fictional mock API in `dev/mock/<id>.ts`, install it in `installMocks()` and seed an account of it in `seedFullMock()` (both in `dev/mock/seed.ts`, with a `seed<Id>` helper in `dev/mock/accounts.ts`), and tests like `test/aws.test.ts` (only reads, no secret stored) and `test/aws-checks.test.ts` (every check fails on its case).
 5. Give its inventory page a route limited to the provider (`providers` in `web/src/routes.tsx`), write the steps for creating its credential in `web/src/components/connect.tsx` (`TOKEN_HELP`), and add its sources and a section to `scripts/docs.ts`. TypeScript points at each of these: they are records keyed by provider, so a new one doesn't compile until it has an entry.
 6. If it shares hostnames or resources with another provider, add a list to `ProviderLinks` (`src/shared/api.ts`) and an `XP-` check on each side that can judge it.
-7. Record the decision in `AGENTS.md`, and update the README, `SECURITY.md` and the changelog.
+7. Its data reaches the SQL data through the projectors in `src/data/project/` ([Adding a table or column](#adding-a-table-or-column)). Only the tables for every platform (`platforms: "all"`, such as `findings`) take its rows on their own. Every other table names the platforms it is for, and its projector leaves out an account on any other, so a table several platforms share (`resources`, `dns_zones` and `dns_records`, the load balancer, address, workload and image tables) holds nothing of the new platform until you add it to that table's `platforms`, and to its `filledBy` when the table has one. Neither list is part of the catalog's shape, so neither rebuilds anything: a new platform's accounts fill the tables at their first scan. When you add a platform installations may already have accounts on (a table that one more platform now fills), bump the group's `PROJECTOR_VERSIONS` as well (step 3 of [Adding a table or column](#adding-a-table-or-column)), so installations rebuild it after the upgrade instead of waiting for each account's next scan. Some projectors also look up, by platform, where it publishes the list they read: add the new platform's lists to `DNS_LISTS`, `CLOUD_LISTS` and `LB_LISTS` (`src/data/project/network.ts`) and `WORKLOADS` (`src/data/project/images.ts`) for each of those tables you add it to; `test/data-projected.test.ts` fails when a table applies to a platform its projector's list doesn't name. Anything only this platform has gets a table of its own, named with its prefix (`PLATFORM_PREFIX`). Name each new `ProviderLinks` list in `LINKS_PROJECTED` (`src/shared/data/projected.ts`), with its tables or why none holds it.
+8. Record the decision in `AGENTS.md`, and update the README, `SECURITY.md` and the changelog.
 
 Severity guide: **critical** means it's exploitable now (a takeover, a leaked credential). **High** means a direct path in or a missing core protection. **Medium** is a weakness that needs another failure to matter. **Low** is hardening.
+
+## Adding a table or column
+
+The SQL and Dashboards pages read Keelson's SQL data, a copy of the control store made for queries
+([docs/architecture.md](docs/architecture.md#sql-and-dashboards-the-data-store)). Every table and column of it is
+described once, in the catalog in `src/shared/data/`, and the writer, both backends, the schema beside the editor and
+[docs/data.md](docs/data.md) are made from that description. People save queries and dashboards against these names,
+so a name, once it ships, is kept.
+
+1. **Describe it in the catalog.** Tables live in `src/shared/data/tables/`, one file per group (`core`, `findings`,
+   `reference`, `inventory`, `code`, `images`, `network`, `exposure`; history tables are in `findings.ts` and filled
+   by the writer itself). A table says its `group`, its `scope` (`global`, `entity` or `account`), the `platforms` it
+   applies to, a `description`, its `columns`, its `key` and `indexes`, and the coverage sources whose gap makes it
+   partial or unknown for an account (`coverage`). Leave out the standard columns (`account_id`, `entity_id`,
+   `platform`): `columnsOf()` adds them. Each column has a `type`, whether it is `nullable`, a `description` of one or
+   two plain sentences (the unit of a number, and what NULL means when it can be NULL), and a `source` that says where
+   its value comes from: `ctl:` (a control store table), `snap:` (a scan's snapshot), `links:`, `cache:`, `code:` or
+   `computed:`, then what. Give an enumerated text column its `values` in order, mark personal data `pii: true`, and
+   declare `joins` for a column that names another table's row. A table of one platform starts with its prefix
+   (`aws_`, `surface_` for Sonar: `PLATFORM_PREFIX`); a table of several has none. When Keelson fills a table on fewer
+   platforms than it is for (an AWS-only read of something Alibaba Cloud and Google Cloud have too), list every
+   platform it is for in `platforms`, keep its name without a prefix, and name the ones that fill it today in
+   `filledBy`: the writer marks it unknown on the others, and its name stays the same when another platform starts
+   filling it. Names are snake_case, and nothing is named like a secret: the data store never holds one.
+2. **Fill it in a projector**, in the group's file in `src/data/project/`: an account projector reads an account's
+   latest scan and its findings, a unit projector one image or repository from the cache, an entity projector what
+   joins across an entity's accounts (saying in `alsoReads` what else it reads: triage, known addresses, the day or
+   settings, so the writer runs it again when that changes, and never an account's display name), and a global
+   projector fills the tables that aren't per account (checks, compliance, known addresses, settings, platforms,
+   entities). List the table in the projector's `tables` and give rows with exactly its own columns. A projector is
+   pure: it writes nothing and reads no clock but the `today` and `now` it is given. When the scan couldn't read what
+   a table holds, give a `status` of `unknown` (or `partial` for part of it), never rows that look complete: a query
+   must be able to tell "none" from "not read".
+3. **Bump the group's number in `PROJECTOR_VERSIONS`** (`src/shared/data/types.ts`) when a projector gives different
+   rows for the same input, such as a fix to how a column is filled, or a platform added to a table's `platforms` or
+   `filledBy`. A change of shape (a new table or column, a new type or key) is seen from the catalog itself; the
+   platforms a table is for are not its shape. Either way, installations rebuild that group after the upgrade while
+   queries keep answering.
+4. **Add every new `table.column` to `test/data-names.txt`**, which lists every name that ever shipped. Only ever add
+   lines; `test/data-catalog.test.ts` prints the ones to add. To rename, keep the old name in the table's or column's
+   `renamedFrom` and date it in `RENAMED_IN` (`src/shared/data/catalog.ts`): it keeps answering for one release line.
+   When it goes, move it to `REMOVED` with what it became.
+5. **Run `npm run docs`** to regenerate [docs/data.md](docs/data.md). A test fails if you forget.
+6. **Test the projector** in its group's test file (`test/data-project-findings.test.ts` for core, findings and
+   reference; `test/data-project-inventory.test.ts` for inventory and network; `test/data-project-code.test.ts` for
+   code and images; `test/data-project-exposure.test.ts` for reach and attack paths), on the mock's scanned accounts:
+   its rows are what the matching page shows for the same scan, and a list the scan couldn't read is `unknown`, not
+   empty. If the mock has nothing for the table, give the mock some, so the test doesn't pass on nothing.
+   `test/data-catalog.test.ts` checks the rules above, `test/data-projection.test.ts` that each table is written by
+   exactly one projector with exactly its columns, and `test/data-secrets.test.ts` that no secret reaches the data.
+
+The tests that need a running PostgreSQL run when `KEELSON_TEST_POSTGRES_URL` names a superuser on a throwaway
+PostgreSQL 16 or later (each test makes and drops its own database and roles there); without it they are skipped.
+
+### A starter dashboard
+
+The built-in dashboards everyone sees are `STARTERS` in `src/shared/data/starters.ts`, served as `builtin:<slug>`
+and copied by anyone who wants to change one. Add one with a unique `slug`, a `title`, a one-line `description` and a
+`definition`: widgets (`number`, `table`, `bar`, `line`, `donut` or `text`) placed on a 12-column grid, each with its
+SQL. Keep it small, an example to copy rather than a page. Its SQL must:
+
+- read the same way on SQLite and PostgreSQL, using only catalog tables and columns and the helpers in
+  `src/shared/data/helpers.ts`;
+- count open findings with `is_open`, and leave out `info` findings where the Overview does;
+- select every column it sorts by.
+
+`test/data-starters.test.ts` checks each widget, runs it on the full mock on both backends, and fails when its rows
+differ between them. Examples in docs/data.md are `DATA_DOC_EXAMPLES` in `scripts/data-doc.ts`, held to the same
+rules; run `npm run docs` after changing one.
 
 ## Pull requests
 

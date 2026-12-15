@@ -112,7 +112,6 @@ export function getRole(q: URLSearchParams): string | null {
   return x("GetRoleResult", x("Role", x("RoleName", name), x("Arn", `arn:aws:iam::${MOCK_AWS_MAIN}:role/service/${name}`)));
 }
 
-/** The mock organization's accounts, for its management account only. */
 /** The mock organization: the main account manages it, the member account is in its Production unit. */
 export const MOCK_AWS_ORG = "o-mock0000001";
 const ROOT = "r-mock";

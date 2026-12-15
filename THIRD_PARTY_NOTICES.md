@@ -39,7 +39,7 @@ compiled into it. Every package they bring with them, with its version and licen
 | `hono` | Server | MIT |
 | `@hono/node-server` | Server | MIT |
 | `react`, `react-dom` | Web app | MIT |
-| `@cloudflare/kumo` | Web app | MIT |
+| `@cloudflare/kumo` | Web app; it brings Shiki (`shiki`, `@shikijs/langs`, `@shikijs/themes`, MIT) and Shiki's SQL grammar, which colour the SQL editor with Shiki's JavaScript engine (its Oniguruma engine, which Kumo can also load, is left out of the build) | MIT |
 | `@phosphor-icons/react` | Web app | MIT |
 | `echarts` | Web app | Apache-2.0 |
 | `tailwindcss` | Web app (its generated styles) | MIT |

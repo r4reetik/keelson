@@ -11,10 +11,12 @@ export const ROLES = ["viewer", "analyst", "manager", "admin"] as const;
 export type Role = (typeof ROLES)[number];
 
 /** What a change needs. Reading needs only a signed-in user: every role sees every page. */
-export type Permission = "triage" | "scan" | "accounts" | "addresses" | "checks" | "settings" | "networks" | "users";
+export type Permission = "query" | "share" | "triage" | "scan" | "accounts" | "addresses" | "checks" | "settings" | "networks" | "users";
 
 /** The lowest role that has each permission. */
 export const PERMISSION_ROLE: Record<Permission, Role> = {
+  query: "viewer",
+  share: "analyst",
   triage: "analyst",
   scan: "analyst",
   accounts: "manager",
@@ -27,6 +29,8 @@ export const PERMISSION_ROLE: Record<Permission, Role> = {
 
 /** What each permission lets someone do, as the end of "can't …". */
 export const PERMISSION_TEXT: Record<Permission, string> = {
+  query: "run SQL, and save queries and dashboards of their own",
+  share: "share saved queries and dashboards with an entity, or with every entity",
   triage: "triage findings",
   scan: "run scans",
   accounts: "connect or change accounts and entities",
@@ -38,8 +42,8 @@ export const PERMISSION_TEXT: Record<Permission, string> = {
 };
 
 export const ROLE_INFO: Record<Role, { label: string; summary: string }> = {
-  viewer: { label: "Viewer", summary: "Sees every page, and exports findings and reports. Changes nothing." },
-  analyst: { label: "Analyst", summary: "Also triages findings (status, owner, due date, notes) and runs scans." },
+  viewer: { label: "Viewer", summary: "Reads everything, exports, runs SQL and keeps their own queries and dashboards. Changes nothing else." },
+  analyst: { label: "Analyst", summary: "Also triages findings (status, owner, due date, notes), runs scans, and shares queries and dashboards." },
   manager: {
     label: "Manager",
     summary:

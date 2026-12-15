@@ -6,13 +6,15 @@
 // The data is deliberately imperfect, so every family of checks has something
 // to find: an Access group open to everyone, a leaked service token, a tunnel
 // publishing SSH, a DNS-only load balancer, a .env file served in traffic, and so on.
-// Dates are relative to now, so findings don't drift as time passes.
+// Dates are relative to now on the mocks' clock (./clock.ts), so findings don't drift as
+// time passes.
 
 import { rateLimit } from "../../src/core/cloudflare.ts";
+import { mockNow } from "./clock.ts";
 
 const DAY = 86_400_000;
-const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
-const ahead = (days: number) => new Date(Date.now() + days * DAY).toISOString();
+const ago = (days: number) => new Date(mockNow() - days * DAY).toISOString();
+const ahead = (days: number) => new Date(mockNow() + days * DAY).toISOString();
 
 const ACC = "0123456789abcdef0123456789abcdef";
 const Z = "zone0000000000000000000000000001";

@@ -1,4 +1,5 @@
-// Scoped dashboard data (?scope=all | e:<id> | a:<id>, with @<provider> to narrow it) and scans.
+// What the pages read for a view (?scope=all | e:<id> | a:<id>, with @<provider> to narrow it), scans, and finding
+// permalinks. Called views rather than dashboards, since a dashboard is now a saved set of SQL queries (routes/saved.ts).
 
 import type { AppContext } from "../env.ts";
 import type { Routes } from "../router.ts";
@@ -104,7 +105,7 @@ function sinceLastScan(repo: Repo, scans: AccountScan[], findings: Finding[]) {
   return { added, resolved, previousAt };
 }
 
-export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContext) {
+export function viewRoutes(r: Routes, { repo, scanner, version, data }: AppContext) {
   const load = (scope: Scope) => {
     const scans = latestScans(repo, scope);
     return { scans, findings: scopeFindings(repo, scans, repo.settings.get()) };
@@ -162,6 +163,7 @@ export function dashboardRoutes(r: Routes, { repo, scanner, version }: AppContex
           : null,
       lastScanAt,
       lastFailed,
+      data: data?.freshness(scope) ?? null,
     } satisfies ScanStatus);
   });
 

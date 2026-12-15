@@ -6,13 +6,15 @@
 // Two tokens: one reaches the "Mock Web" team (Pro), whose app.mock.example also
 // sits in the Cloudflare mock; the other reaches a personal Hobby account. As with
 // the Cloudflare mock, the data is deliberately imperfect so every check family
-// has something to find, and dates are relative to now.
+// has something to find, and dates are relative to now on the mocks' clock (./clock.ts).
+
+import { mockNow } from "./clock.ts";
 
 import { EXISTS, mockDoh, NXDOMAIN, type MockDoh } from "./dns.ts";
 
 const DAY = 86_400_000;
-const ago = (days: number) => Date.now() - days * DAY;
-const ahead = (days: number) => Date.now() + days * DAY;
+const ago = (days: number) => mockNow() - days * DAY;
+const ahead = (days: number) => mockNow() + days * DAY;
 
 export const MOCK_VERCEL_TEAM = "team_MockWeb0000000000000001";
 export const MOCK_VERCEL_TOKEN = "mock-vercel-token-0123456789-SECRET";

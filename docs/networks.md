@@ -105,5 +105,7 @@ missing), the scan stops at once and says so, rather than finishing with every s
   offered there. A proxy only says that it couldn't connect, so Keelson asks the machine's own resolver whether the
   name exists, and believes "no" only from a resolver that resolves public names. Where the machine can't resolve
   public names at all, those services are coverage gaps instead of being read as not offered.
+- Connections to the PostgreSQL in `KEELSON_POSTGRES_URL`, when the SQL data is kept there, never go through a
+  network: it is your own infrastructure, reached directly with the TLS settings in its URL ([postgres.md](postgres.md)).
 - Proxies set for the whole process (`HTTPS_PROXY` in the container's environment) aren't used by Keelson's own
   requests, only passed to the scanners it runs, as before. Add the proxy as a network and make it the default.

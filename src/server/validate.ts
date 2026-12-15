@@ -2,7 +2,7 @@
 // throws a 400 HttpError with a message fit to show the user.
 
 import type { Context } from "hono";
-import { badRequest } from "./errors.ts";
+import { badRequest, HttpError } from "./errors.ts";
 import { validWebhookUrl } from "../notify.ts";
 import { isSeverity, SCORED_SEVERITIES } from "../shared/severity.ts";
 import { TRIAGE_STATUSES, type TriageStatus } from "../shared/triage.ts";
@@ -29,10 +29,15 @@ import {
   type SsoRule,
 } from "../shared/sso.ts";
 import { secureUrl } from "./oidc.ts";
+import { checkText } from "../shared/data/sql-text.ts";
+import { isCalendarDate } from "../shared/time.ts";
+import { MSG } from "../shared/data/messages.ts";
+import { sqlProblem, validateDashboard, validateParams, type DashboardDefinition } from "../shared/data/dashboard.ts";
+import type { ParamDef, QueryParamValue, Visibility } from "../shared/data/api.ts";
+import type { DataBackend } from "../shared/data/types.ts";
 
 export const FINGERPRINT = /^[0-9a-f]{20}$/;
 export const ACCOUNT_ID = ACCOUNT_ID_PATTERN.cloudflare;
-const DATE = /^\d{4}-\d{2}-\d{2}$/;
 // A GitHub App's private key is about 1,700 characters for a 2048-bit key, 3,300 for 4096; an IAM Roles Anywhere
 // certificate with its chain and key, the longest credential Keelson takes, can pass 8,000.
 const MAX_TOKEN = 32_768;
@@ -125,7 +130,8 @@ export function triagePatch(b: Body): { patch: TriagePatch; appendNote?: string 
   const text = (v: unknown, n: number) => (v == null || v === "" ? null : String(v).trim().slice(0, n) || null);
   const date = (v: unknown) => {
     const d = text(v, 10);
-    if (d && !DATE.test(d)) throw badRequest("Dates must be YYYY-MM-DD");
+    // A day that doesn't exist (2026-02-30) is refused too: the data store's dates would roll it over or refuse it.
+    if (d && !isCalendarDate(d)) throw badRequest("Dates must be YYYY-MM-DD");
     return d;
   };
   const patch: TriagePatch = {};
@@ -206,10 +212,10 @@ export function severityOrNull(v: unknown) {
   return v;
 }
 
-/** A username: 1 to 64 letters, digits, dots, dashes, underscores or @, stored lowercase. An email address works too. */
 /** Lowercase letters, digits and . _ @ + -, so any email address an identity provider sends fits, up to 128 characters. */
 export const USERNAME = /^[a-z0-9][a-z0-9._@+-]{0,127}$/;
 
+/** A username as `USERNAME` allows it, trimmed and stored lowercase. An email address works too. */
 export function username(v: unknown): string {
   const u = String(v ?? "")
     .trim()
@@ -455,4 +461,158 @@ export function ssoInput(b: Body, entities: { id: number }[]): SsoInput {
 export function passwordSignIn(v: unknown): PasswordSignIn {
   if (!isPasswordSignIn(v)) throw badRequest("Choose who may sign in with a password: everyone, or only admins.");
   return v;
+}
+
+// ── SQL queries, saved queries and dashboards ─────────────────────────────────────────
+
+/** 400 code "query", pointing into the SQL when the problem has a place there. */
+const queryError = (message: string, position: number | null = null) => new HttpError(400, message, "query", position === null ? {} : { position });
+
+const PARAM_NAME = /^[a-z_][a-z0-9_]{0,63}$/;
+const MAX_PARAMS = 50;
+const MAX_VALUE = 10_000;
+const MAX_FILENAME = 120;
+const MAX_TITLE = 120;
+const MAX_DESCRIPTION = 2000;
+const MAX_DASHBOARD_BODY = 256 * 1024;
+/** The rows a query returns when it doesn't say. */
+export const DEFAULT_QUERY_ROWS = 1000;
+
+/** What validateQuery needs of the data layer's configuration: which backend runs the SQL, and KEELSON_QUERY_ROWS. */
+export interface QueryLimits {
+  backend: DataBackend;
+  rows: number;
+}
+export interface CleanQuery {
+  sql: string;
+  params: Record<string, QueryParamValue>;
+  scope: string;
+  limit: number;
+  plan: boolean;
+}
+export interface CleanExport {
+  sql: string;
+  params: Record<string, QueryParamValue>;
+  scope: string;
+  filename: string | null;
+}
+
+/** The SQL, its parameters' values and the scope key, shared by a query and an export. */
+function queryText(b: Body, backend: DataBackend, plan: boolean): { sql: string; params: Record<string, QueryParamValue>; scope: string } {
+  if (b.scope !== undefined && typeof b.scope !== "string") throw badRequest("Invalid request");
+  if (typeof b.sql !== "string") throw queryError(MSG.empty);
+  const check = checkText(b.sql, { backend, plan });
+  if (!check.ok) throw queryError(check.message, check.position);
+  const given = b.params ?? {};
+  if (typeof given !== "object" || Array.isArray(given)) throw queryError(MSG.paramsObject);
+  const names = Object.keys(given);
+  if (names.length > MAX_PARAMS) throw queryError(MSG.tooManyParams(MAX_PARAMS));
+  const params: Record<string, QueryParamValue> = {};
+  for (const name of names) {
+    if (!PARAM_NAME.test(name)) throw queryError(MSG.params);
+    const v: unknown = given[name];
+    if (typeof v === "string") {
+      if (v.includes("\0")) throw queryError(MSG.nul);
+      if (v.length > MAX_VALUE) throw queryError(MSG.paramTooLong(name, MAX_VALUE));
+    } else if (typeof v === "number") {
+      if (!Number.isFinite(v)) throw queryError(MSG.paramNotNumber(name));
+    } else if (typeof v !== "boolean" && v !== null) throw queryError(MSG.paramType(name));
+    params[name] = v as QueryParamValue;
+  }
+  for (const name of check.params) if (!Object.hasOwn(params, name)) throw queryError(MSG.paramMissing(name));
+  const unused = names.find((name) => !check.params.includes(name));
+  if (unused !== undefined) throw queryError(MSG.paramUnused(unused));
+  return { sql: b.sql, params, scope: typeof b.scope === "string" ? b.scope : "all" };
+}
+
+/** POST /api/data/query's body (QueryRequest), checked before the plane sees it. */
+export function validateQuery(b: Body, cfg: QueryLimits): CleanQuery {
+  if (b.plan !== undefined && b.plan !== null && typeof b.plan !== "boolean") throw queryError(MSG.planFlag);
+  const plan = b.plan === true;
+  const { sql, params, scope } = queryText(b, cfg.backend, plan);
+  let limit = Math.min(DEFAULT_QUERY_ROWS, cfg.rows);
+  if (b.limit !== undefined && b.limit !== null) {
+    if (!Number.isInteger(b.limit) || b.limit < 1 || b.limit > cfg.rows) throw queryError(MSG.rows(cfg.rows));
+    limit = b.limit;
+  }
+  return { sql, params, scope, limit, plan };
+}
+
+/** POST /api/data/export's body (ExportRequest): a query without a row limit or a plan, and an optional file name. */
+export function validateExport(b: Body, cfg: QueryLimits): CleanExport {
+  const { sql, params, scope } = queryText(b, cfg.backend, false);
+  let filename: string | null = null;
+  if (b.filename !== undefined && b.filename !== null) {
+    if (typeof b.filename !== "string" || b.filename.length > MAX_FILENAME) throw queryError(MSG.filename(MAX_FILENAME));
+    if (b.filename.includes("\0")) throw queryError(MSG.nul);
+    filename = b.filename;
+  }
+  return { sql, params, scope, filename };
+}
+
+function itemTitle(v: unknown, what: "query" | "dashboard"): string {
+  if (typeof v !== "string" || !v.trim()) throw queryError(`Give the ${what} a title.`);
+  if (v.includes("\0")) throw queryError(MSG.nul);
+  const title = v.trim();
+  if (title.length > MAX_TITLE) throw queryError(`A title is up to ${MAX_TITLE} characters.`);
+  return title;
+}
+
+function itemDescription(v: unknown): string {
+  if (v === undefined || v === null) return "";
+  if (typeof v !== "string" || v.length > MAX_DESCRIPTION) throw queryError("A description is up to 2,000 characters.");
+  if (v.includes("\0")) throw queryError(MSG.nul);
+  return v;
+}
+
+/** The version a change was made against: the item's updatedAt as the user last read it. */
+function itemVersion(v: unknown, what: "query" | "dashboard"): string {
+  if (typeof v !== "string" || !v || v.length > 64) throw queryError(`Reload the ${what} and try again: the change didn't say which version it was made to.`);
+  return v;
+}
+
+/** POST …/undo's body (UndoInput): the version the user last read. */
+export function validateUndo(b: Body, what: "query" | "dashboard"): string {
+  return itemVersion(b.updatedAt, what);
+}
+
+/** A saved query to store (SavedQueryInput; with updatedAt for a change). Its SQL must open on either backend. */
+export function validateSavedQuery(
+  b: Body,
+  o: { update: boolean },
+): { title: string; description: string; sql: string; params: ParamDef[]; updatedAt: string | null } {
+  const title = itemTitle(b.title, "query");
+  const description = itemDescription(b.description);
+  if (typeof b.sql !== "string") throw queryError(MSG.empty);
+  const problem = sqlProblem(b.sql);
+  if (problem) throw queryError(problem.message, problem.position);
+  const params = validateParams(b.params ?? [], [b.sql]);
+  if (!params.ok) throw queryError(params.message);
+  return { title, description, sql: b.sql, params: params.value, updatedAt: o.update ? itemVersion(b.updatedAt, "query") : null };
+}
+
+/** A dashboard to store (DashboardInput; with updatedAt for a change), at most 256 KB in all. */
+export function validateDashboardBody(
+  b: Body,
+  o: { update: boolean },
+): { title: string; description: string; definition: DashboardDefinition; updatedAt: string | null } {
+  if (JSON.stringify(b).length > MAX_DASHBOARD_BODY) throw queryError("A dashboard is up to 256 KB. Remove some widgets or shorten their SQL.");
+  const title = itemTitle(b.title, "dashboard");
+  const description = itemDescription(b.description);
+  const definition = validateDashboard(b.definition);
+  if (!definition.ok) throw queryError(definition.message);
+  return { title, description, definition: definition.value, updatedAt: o.update ? itemVersion(b.updatedAt, "dashboard") : null };
+}
+
+/** Who a saved item is for (SharingInput): an entity is named exactly when it is shared with one. */
+export function validateSharing(b: Body): { visibility: Visibility; entityId: number | null } {
+  const visibility = b.visibility;
+  if (visibility !== "private" && visibility !== "entity" && visibility !== "instance")
+    throw queryError("Choose who sees it: only you, an entity, or every entity.");
+  if (visibility === "entity") {
+    if (!Number.isSafeInteger(b.entityId) || b.entityId < 1) throw queryError("Choose the entity to share it with.");
+    return { visibility, entityId: b.entityId };
+  }
+  if (b.entityId !== undefined && b.entityId !== null) throw queryError("Only sharing with an entity names one.");
+  return { visibility, entityId: null };
 }

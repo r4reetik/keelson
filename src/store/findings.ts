@@ -2,6 +2,7 @@
 // and triage, plus triage updates, each finding's timeline, and everything triaged.
 
 import type { Store } from "./db.ts";
+import type { Change } from "./changes.ts";
 import type { FindingRecord, TriageRecord } from "./rows.ts";
 import { CHECK_BY_ID } from "../providers/catalog.ts";
 import { isProvider, type ProviderId } from "../shared/providers.ts";
@@ -40,19 +41,23 @@ export const byImportance = (a: Pick<Finding, "severity" | "category" | "resourc
 
 export class FindingRepo {
   readonly #s: Store;
-  constructor(store: Store) {
+  readonly #emit: (c: Change) => void;
+  constructor(store: Store, emit: (c: Change) => void = () => {}) {
     this.#s = store;
+    this.#emit = emit;
   }
 
-  /** A scan's findings with current triage, most important first. */
-  forScan(scanId: number, sla: SlaDays): StoredFinding[] {
+  /**
+   * A scan's findings with current triage, most important first. `today` is the day triage is read on (an accepted
+   * risk past its date is open again); pages leave it to the clock, the SQL data's writer passes its own.
+   */
+  forScan(scanId: number, sla: SlaDays, today = isoDate()): StoredFinding[] {
     const rows = this.#s.all<Joined>(
       `SELECT f.*, s.account_id, (SELECT a.provider FROM accounts a WHERE a.id = s.account_id) AS provider, h.first_seen, h.reopen_count, ${TRIAGE_COLUMNS}
        FROM findings f JOIN scans s ON s.id = f.scan_id LEFT JOIN finding_history h ON h.fingerprint = f.fingerprint LEFT JOIN triage t ON t.fingerprint = f.fingerprint
        WHERE f.scan_id = ?`,
       scanId,
     );
-    const today = isoDate();
     return rows.map((r) => toFinding(r, sla, today)).sort(byImportance);
   }
 
@@ -71,6 +76,7 @@ export class FindingRepo {
          due_date = excluded.due_date, accept_until = excluded.accept_until, updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
       );
       const event = this.#s.db.prepare("INSERT INTO triage_events (fingerprint, at, by, changes) VALUES (?, ?, ?, ?)");
+      const changed: string[] = [];
       for (const fp of fingerprints) {
         const cur = this.triageOf(fp) ?? { status: "open" as TriageStatus, owner: null, note: null, dueDate: null, acceptUntil: null };
         const next = { ...cur, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)) } as Triage;
@@ -84,7 +90,9 @@ export class FindingRepo {
         if (!Object.keys(changes).length) continue;
         upsert.run(fp, next.status, next.owner, next.note, next.dueDate, next.acceptUntil, now, user);
         event.run(fp, now, user, JSON.stringify(changes));
+        changed.push(fp);
       }
+      if (changed.length) this.#emit({ kind: "triage", fingerprints: [...new Set(changed)] });
     });
   }
 

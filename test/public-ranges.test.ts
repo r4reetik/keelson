@@ -176,6 +176,17 @@ describe("vendors' address lists", () => {
     assert.ok(second.last().status.every((s) => s.updatedAt === new Date(second.clock.now).toISOString()));
   });
 
+  test("loading twice reads the stored copies once", async () => {
+    const first = ranges(dir);
+    await first.r.load();
+    await first.r.refresh();
+    const second = ranges(dir);
+    // The app loads before it starts the data plane, and start() loads again: the second is the first.
+    await Promise.all([second.r.load(), second.r.load()]);
+    await second.r.load();
+    assert.equal(second.applied.length, 1);
+  });
+
   test("a stored copy is checked again as it is read", async () => {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(

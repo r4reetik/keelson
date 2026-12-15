@@ -22,9 +22,9 @@
 // recorded it (per image, or for the server), so no index is read to rate.
 
 import type { Entity, Repo, Scope } from "../store/repo.ts";
-import { namedById, type Finding, type ProviderLinks } from "../shared/api.ts";
+import { namedById, type Finding } from "../shared/api.ts";
 import { publicExploitText, readPublicExploit, type PublicExploit } from "../shared/exploitation.ts";
-import type { HostVulnLink } from "../shared/hosts.ts";
+import { HOST_VULN_LINKS, type HostVulnLink } from "../shared/hosts.ts";
 import { shortDigest } from "../shared/images.ts";
 import type { MapNode } from "../shared/map.ts";
 import { BUILT_IN } from "../shared/known-addresses.ts";
@@ -64,9 +64,6 @@ import { guardedThings, thingsOf } from "./map.ts";
 import { latestScans, scanMeta } from "./scope.ts";
 
 const RANK: Record<AttackRating, number> = { critical: 0, high: 1, medium: 2, low: 3 };
-
-/** The lists clouds publish of what is inside their servers (`HostVulnLink`). A cloud joins by publishing its own and naming it here. */
-const HOST_VULNS = ["awsHostVulns"] as const satisfies readonly (keyof ProviderLinks)[];
 
 /**
  * The finding behind a way in on one thing and, for an image's finding, the images it names that the thing runs: what
@@ -144,7 +141,7 @@ export function withFound(repo: Repo, m: EntityMap, paths: AttackChain[], inView
     let lists = inside.get(accountId);
     if (!lists) {
       const links = m.scans.find((x) => x.account.id === accountId)?.scan.snap.links ?? {};
-      inside.set(accountId, (lists = HOST_VULNS.flatMap((k) => links[k] ?? [])));
+      inside.set(accountId, (lists = HOST_VULN_LINKS.flatMap((k) => links[k] ?? [])));
     }
     return lists;
   };
@@ -298,9 +295,9 @@ function whyOf(p: ReachPath, thing: MapNode, footholds: Foothold[], identity: At
 }
 
 /** Every attack path into what one entity holds, as this user may see it, worst first. */
-export function entityAttackPaths(repo: Repo, m: EntityMap, entity: Entity): AttackChain[] {
-  const { view, graph, findings } = entityView(repo, m);
-  return pathsFor(graph, view.nodes, footholdsByThing(m, findings), entity);
+export function entityAttackPaths(repo: Repo, m: EntityMap, entity: Entity, findings?: Finding[]): AttackChain[] {
+  const { view, graph, findings: all } = entityView(repo, m, findings);
+  return pathsFor(graph, view.nodes, footholdsByThing(m, all), entity);
 }
 
 /**

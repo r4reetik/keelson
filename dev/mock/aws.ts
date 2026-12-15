@@ -8,21 +8,22 @@
 // for the read actions Keelson names; Amazon Inspector scans one instance and
 // Systems Manager lists both instances' packages. As with the other mocks, the data is
 // deliberately imperfect so every check family has something to find, and dates
-// are relative to now. Answers are XML or JSON in the shapes of the AWS API
-// references.
+// are relative to now on the mocks' clock (./clock.ts). Answers are XML or JSON in
+// the shapes of the AWS API references.
 
 import { MOCK_KNOWN } from "./addresses.ts";
 import { installMockTrivy, MOCK_DIGEST, MOCK_KEV, type MockTrivyOptions } from "./trivy.ts";
 import { installMockAnchore } from "./anchore.ts";
 import { callerOf, createSession, getRole, machine, organizations, sessionOf, sts, stsWebIdentity } from "./aws-identity.ts";
 import { installMockKubernetes, kubeAnswer, MOCK_EKS, MOCK_EKS_CA_DATA, mockKube, type KeyLookup } from "./kubernetes.ts";
+import { mockNow } from "./clock.ts";
 import { EXISTS, LAME, mockDoh, NXDOMAIN, type MockDoh } from "./dns.ts";
 import { lookupPacing } from "../../src/providers/aws/changes.ts";
 import { mockAwsRanges } from "./ranges.ts";
 import { attestationManifest, digestOf, maxStatement } from "./provenance.ts";
 
 const DAY = 86_400_000;
-const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+const ago = (days: number) => new Date(mockNow() - days * DAY).toISOString();
 
 export const MOCK_AWS_ACCOUNT = "111122223333";
 export const MOCK_AWS_KEY_ID = "AKIAMOCKMOCKMOCK0001";
@@ -524,7 +525,7 @@ export const MOCK_AWS_BATCH_IP = "198.51.100.82";
 const BATCH = "i-0batch0000000001";
 
 /** When Systems Manager captured the instances' inventories: fixed, so a second scan finds them unchanged and reads only one page. */
-const INVENTORY_CAPTURED = new Date(Date.now() - 2 * DAY).toISOString().replace(/\.\d{3}Z$/, "Z");
+const INVENTORY_CAPTURED = new Date(mockNow() - 2 * DAY).toISOString().replace(/\.\d{3}Z$/, "Z");
 /**
  * What Systems Manager's inventory lists on each instance (AWS:Application), more than a page of it. web-1 runs PostgreSQL
  * 14.2 from Ubuntu, whose build Shodan's banner guess can't tell from upstream's; worker-1 isn't scanned by Inspector,
@@ -743,7 +744,7 @@ function inspector(path: string, region: string): unknown {
               scanType: "PACKAGE",
               scanMode: "EC2_SSM_AGENT_BASED",
               scanStatus: { statusCode: "ACTIVE", reason: "SUCCESSFUL" },
-              lastScannedAt: Math.floor((Date.now() - DAY) / 1000),
+              lastScannedAt: Math.floor((mockNow() - DAY) / 1000),
               resourceMetadata: { ec2: { platform: "UBUNTU_22_04", amiId: "ami-0mock00000000001" } },
             },
             {
@@ -1420,7 +1421,7 @@ function lambda(path: string, region: string): unknown {
   return name ? { FunctionUrlConfigs: [{ AuthType: name === "thumbnailer" ? "NONE" : "AWS_IAM" }] } : null;
 }
 
-const sec = (daysAgo: number) => Math.floor((Date.now() - daysAgo * DAY) / 1000);
+const sec = (daysAgo: number) => Math.floor((mockNow() - daysAgo * DAY) / 1000);
 const ECR = `${MOCK_AWS_ACCOUNT}.dkr.ecr.${WORK}.amazonaws.com`;
 const ARN = (service: string, resource: string) => `arn:aws:${service}:${WORK}:${MOCK_AWS_ACCOUNT}:${resource}`;
 /** A resource policy that lets anyone in. */
@@ -1670,7 +1671,8 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
         authorizationData: [
           {
             authorizationToken: Buffer.from(`AWS:${MOCK_AWS_REGISTRY_PASSWORD}`).toString("base64"),
-            expiresAt: sec(-0.5),
+            // A login, so it expires on the real clock (./clock.ts), twelve hours from now.
+            expiresAt: Math.floor((Date.now() + DAY / 2) / 1000),
             proxyEndpoint: `https://${MOCK_AWS_ACCOUNT}.dkr.ecr.${region}.amazonaws.com`,
           },
         ],

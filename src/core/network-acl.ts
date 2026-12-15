@@ -294,6 +294,9 @@ export interface NarrowableGroup {
   webFrom?: { cloudflare: boolean; other: boolean; prefixLists: string[] };
 }
 
+/** One rule's key in `whyOf`: its protocol, ports and range. */
+export const ruleKey = (r: Pick<GroupRule, "protocol" | "from" | "to" | "cidr">): string => `${r.protocol}|${r.from}|${r.to}|${r.cidr}`;
+
 /**
  * A security group as something sees it once what stands in front of it has filtered each rule: `through` gives what
  * each way in (a subnet, an interface) leaves of a rule, and a rule reaches when it reaches through any of them. Its
@@ -301,9 +304,6 @@ export interface NarrowableGroup {
  * worked out again from those. Only rules open to anyone explain why something isn't reached (narrower ones are
  * labelled by who they let in), and only when they reach everyone through none of the ways in.
  */
-/** One rule's key in `whyOf`: its protocol, ports and range. */
-export const ruleKey = (r: Pick<GroupRule, "protocol" | "from" | "to" | "cidr">): string => `${r.protocol}|${r.from}|${r.to}|${r.cidr}`;
-
 export function narrowGroup<G extends NarrowableGroup>(
   g: G,
   through: (rule: GroupRule) => Narrowed[],

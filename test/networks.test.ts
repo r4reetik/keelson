@@ -320,7 +320,65 @@ describe("which route a request takes", () => {
       assert.doesNotMatch(code, /from "node:https?"|undici/, `${name} opens connections of its own`);
     }
   });
+
+  test("only net.ts and the PostgreSQL client open sockets of their own", () => {
+    // The rule reads each file's text, so it is first tried on what it must refuse and what it lets through.
+    assert.deepEqual(socketImports('import { connect } from "node:net";'), [["connect"]]);
+    assert.deepEqual(socketImports('import { isIP, type Socket } from "net";\nimport { readFileSync } from "node:fs";'), [["isIP", "Socket"]]);
+    for (const code of [
+      'import tls from "node:tls";',
+      'import * as net from "node:net";',
+      'import net, { isIP } from "node:net";',
+      'export { connect } from "node:net";',
+      'import "node:tls";',
+      'const net = require("net");',
+      'const { connect } = await import("node:tls");',
+      'import { isIP } from "node:tls";',
+    ])
+      assert.deepEqual(socketImports(code), [null], code);
+    assert.deepEqual(socketImports('import { request } from "../core/net.ts";\nconst ip = isIP(host);'), []);
+
+    const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : [join(dir, f)]));
+    // The PostgreSQL client opens its own sockets: the database is the operator's own infrastructure, like the data
+    // folder, so its connections don't follow Networks.
+    const allowed = new Set(["core/net.ts", "data/postgres/wire.ts"]);
+    let checked = 0;
+    for (const file of files(SRC).filter((f) => f.endsWith(".ts"))) {
+      const name = file.slice(SRC.length + 1);
+      if (allowed.has(name)) continue;
+      const code = readFileSync(file, "utf8").replace(/\/\/.*|\/\*[\s\S]*?\*\//g, "");
+      // A SQLite query process writes its rows to the pipe it inherited on fd 4: a Socket, never a connection.
+      const fine = name === "data/sqlite/query-main.ts" ? ["isIP", "Socket"] : ["isIP"];
+      for (const names of socketImports(code)) {
+        assert.ok(
+          names?.every((n) => fine.includes(n)),
+          `${name} takes ${names?.join(", ") ?? "everything"} from node:net or node:tls: only src/core/net.ts and src/data/postgres/wire.ts open connections`,
+        );
+        checked++;
+      }
+      if (name === "data/sqlite/query-main.ts") assert.doesNotMatch(code, /\bconnect\s*\(/, `${name} connects to something`);
+    }
+    // server/validate.ts reads addresses with isIP; a rule that found nothing would be reading the wrong folder.
+    assert.ok(checked > 0);
+  });
 });
+
+/** What each import of node:net or node:tls in a file's code takes: the names of a plain named import of node:net, or null
+ *  for any other form (a default or namespace import, a re-export, require(), import(), anything from node:tls). */
+function socketImports(code: string): (string[] | null)[] {
+  const uses = code.matchAll(
+    /\b(?:import|export)\b[^;]*?\bfrom\s*["'](?:node:)?(?:net|tls)["']|\bimport\s*["'](?:node:)?(?:net|tls)["']|\b(?:require|import)\s*\(\s*["'](?:node:)?(?:net|tls)["']\s*\)/g,
+  );
+  return [...uses].map(([use]) => {
+    const named = /^import\s*\{([^}]*)\}\s*from\s*["'](?:node:)?net["']$/.exec(use.trim());
+    return named
+      ? named[1]
+          .split(",")
+          .map((n) => n.trim().replace(/^type\s+/, ""))
+          .filter(Boolean)
+      : null;
+  });
+}
 
 describe("scanners Keelson runs", () => {
   test("get the route's proxy and certificates, and nothing when there is no network", async () => {

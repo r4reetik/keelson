@@ -68,7 +68,9 @@ import {
 import { ShellContext, publishScanStatus, useScanStatus, useScanStatusPart, useShell, type Shell } from "./shell.tsx";
 import { keepSame } from "../../src/shared/fetched.ts";
 import { NAV_GROUPS, ROUTES, ReportPage, matchRoute, routeShown } from "./routes.tsx";
-import { AppLink, Loading, NoRows, Page, ProviderIcon } from "./components/ui.tsx";
+import { AppLink, Loading, NoRows, Page, ProviderIcon, usePageNameFor } from "./components/ui.tsx";
+import { MSG } from "../../src/shared/data/messages.ts";
+import { forgetDrafts } from "./lib/query.ts";
 import { Wordmark } from "./components/brand.tsx";
 import { FullListProvider } from "./components/full-list.tsx";
 import { ReachProvider } from "./components/reach.tsx";
@@ -256,7 +258,13 @@ function AppShell({ session, refreshSession, standalone }: { session: Session; r
 
   const user = session.user ?? { role: "viewer" as const, entities: null };
   const limited = !!user.entities;
-  const can = useCallback((p: Permission) => allowed({ role: user.role, entities: limited ? [] : null }, p), [user.role, limited]);
+  // Every role may query, but only where this Keelson offers SQL to them: without it, SQL and Dashboards and
+  // every control that needs them hide.
+  const sql = session.sql;
+  const can = useCallback(
+    (p: Permission) => (p === "query" && !sql ? false : allowed({ role: user.role, entities: limited ? [] : null }, p)),
+    [user.role, limited, sql],
+  );
   // One object until something in it changes. The scan status isn't in it (shell.tsx), so a status check draws only what shows the status.
   const shell = useMemo<Shell>(
     () => ({
@@ -314,10 +322,11 @@ const Frame = memo(function Frame() {
 
 function Router() {
   const { path } = useLocation();
-  const { can, empty } = useShell();
+  const { can, empty, session } = useShell();
   const m = matchRoute(path);
-  // Name the tab and history entry after the page.
-  const label = m?.route.label;
+  // Name the tab and history entry after the page, or after what the page says it shows (a dashboard's title).
+  const named = usePageNameFor(path);
+  const label = named ?? m?.route.label;
   useEffect(() => {
     document.title = label ? `${label} · Keelson` : "Keelson";
   }, [label]);
@@ -330,7 +339,14 @@ function Router() {
   if (m.route.permission && !can(m.route.permission))
     return (
       <Page title={m.route.label}>
-        <NoRows>Your role can't open this page. Ask an admin if you need it.</NoRows>
+        <NoRows>
+          {/* Every role may query: when SQL isn't there, it is this Keelson that doesn't offer it, not the role. */}
+          {m.route.permission === "query" && session.sqlReason
+            ? session.sqlReason === "limited"
+              ? MSG.limited
+              : MSG.off
+            : "Your role can't open this page. Ask an admin if you need it."}
+        </NoRows>
       </Page>
     );
   // Before any account is connected, the Overview shows how to start and other pages that need one say so.
@@ -421,6 +437,7 @@ function TopBar() {
   const { path } = useLocation();
   const [mode, setMode] = useMode();
   const route = matchRoute(path)?.route;
+  const named = usePageNameFor(path);
   const parent = route?.parent ? ROUTES.find((r) => r.path === route.parent) : null;
   const running = !!status?.running;
   const name = (id: string | null) => session.accounts?.find((a) => a.id === id)?.display || "account";
@@ -464,7 +481,7 @@ function TopBar() {
                   </span>
                 </>
               )}
-              <Breadcrumbs.Current>{route.label}</Breadcrumbs.Current>
+              <Breadcrumbs.Current>{named ?? route.label}</Breadcrumbs.Current>
             </span>
           )}
         </Breadcrumbs>
@@ -580,6 +597,8 @@ function UserMenu() {
   const user = session.user;
   if (!session.authRequired || !user) return null;
   const signOut = async () => {
+    // The next person on this browser never sees this user's SQL.
+    forgetDrafts(user.id);
     await api("/api/logout", { method: "POST", body: {} }).catch(() => {});
     await refreshSession();
   };

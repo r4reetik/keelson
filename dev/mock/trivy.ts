@@ -18,6 +18,7 @@ import { lastError } from "../../src/core/anchore.ts";
 import { kev } from "../../src/core/kev.ts";
 import { installMockExploitData } from "./exploit-data.ts";
 import { trivy, trivyDbCheck, TrivyError, trivyFailure, type RegistryLogin } from "../../src/core/trivy.ts";
+import { mockNow } from "./clock.ts";
 
 export interface MockTrivyOptions {
   /** Pretend Trivy isn't installed. */
@@ -341,7 +342,7 @@ function report(ref: string, img: MockImage): string {
       RepoDigests: [`${name}@${img.digest}`],
       ImageConfig: {
         architecture: "amd64",
-        created: new Date(Date.now() - img.created * DAY).toISOString(),
+        created: new Date(mockNow() - img.created * DAY).toISOString(),
         os: "linux",
         rootfs: { type: "layers", diff_ids: layers },
         // As a build records it: the base image's layers and its CMD, then the image's own steps.
@@ -537,7 +538,7 @@ export function installMockTrivy(o: MockTrivyOptions = {}): () => void {
     // Support dates as endoflife.date gives them: Node.js 18 ended, 22 has not and has a newer patch release.
     eol.load = async () => ({
       nodejs: [
-        { cycle: "22", eol: new Date(Date.now() + 400 * DAY).toISOString().slice(0, 10), latest: "22.12.1" },
+        { cycle: "22", eol: new Date(mockNow() + 400 * DAY).toISOString().slice(0, 10), latest: "22.12.1" },
         { cycle: "18", eol: "2025-04-30", latest: "18.20.8" },
       ],
     });

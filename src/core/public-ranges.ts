@@ -261,8 +261,19 @@ export class PublicRanges {
 
   #now = () => this.#o.now?.() ?? Date.now();
 
-  /** The copies kept from before, put to use at once. A missing or unreadable file is no copies. */
-  async load(): Promise<void> {
+  #loaded: Promise<void> | null = null;
+
+  /**
+   * The copies kept from before, put to use at once. A missing or unreadable file is no copies. Read once: a second call
+   * returns the first one's promise, so Keelson can wait for them before it starts the SQL data's writer, and start()
+   * doesn't read them again.
+   */
+  load(): Promise<void> {
+    this.#loaded ??= this.#load();
+    return this.#loaded;
+  }
+
+  async #load(): Promise<void> {
     if (this.#o.dir) {
       try {
         const stored = JSON.parse(await readFile(join(this.#o.dir, FILE), "utf8")) as Stored;

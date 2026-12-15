@@ -5,8 +5,17 @@
 // both clouds.
 
 import { workloadLinks } from "./images.ts";
-import { countBySeverity } from "../../shared/severity.ts";
-import type { AwsExposureLink, AwsLoadBalancerLink, AwsOrigin, AwsTargetLink, ProviderLinks, ResourceRow, ResourcesView } from "../../shared/api.ts";
+import {
+  type AwsExposureLink,
+  type AwsLoadBalancerLink,
+  type AwsOrigin,
+  type AwsTargetLink,
+  blockedOf,
+  namedCounts,
+  type ProviderLinks,
+  type ResourceRow,
+  type ResourcesView,
+} from "../../shared/api.ts";
 import type { Result } from "../../core/types.ts";
 import { admitsOn, dash, isServer, opens, opensWeb, usedBy } from "./checks/define.ts";
 import { originRanges, rangesField } from "../../core/admits.ts";
@@ -16,19 +25,6 @@ import { GLOBAL, type AlibabaInventory, type AlibabaLoadBalancer, type AlibabaRe
 
 export { addressHistory } from "../../core/addresses.ts";
 
-/** Severity counts of the open findings on one resource: its zone, and its name, ID or "name (ID)" in the finding's resource. */
-function findingsOn(failures: Result[]) {
-  const byZone = new Map<string, Result[]>();
-  for (const f of failures) byZone.set(f.zone ?? GLOBAL, [...(byZone.get(f.zone ?? GLOBAL) ?? []), f]);
-  return (zone: string, id: string, name: string) =>
-    countBySeverity(
-      (byZone.get(zone) ?? []).filter((f) => {
-        const r = f.resource ?? "";
-        return r === id || r === name || r.includes(`(${id})`) || r.startsWith(`${name} (`);
-      }),
-    );
-}
-
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
@@ -37,7 +33,7 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
  * service-linked roles, which Alibaba Cloud manages.
  */
 export function resourceView(inv: AlibabaInventory, failures: Result[]): ResourcesView {
-  const on = findingsOn(failures);
+  const on = namedCounts(failures);
   const rows: ResourceRow[] = [];
   const add = (r: Omit<ResourceRow, "findings">) => rows.push({ ...r, findings: on(r.region, r.id, r.name) });
   const block = inv.ossBlock;
@@ -393,7 +389,20 @@ export function loadBalancerLinks(inv: AlibabaInventory): AwsLoadBalancerLink[] 
         listeners: (lb.listeners ?? []).map((l) => ({
           port: l.port,
           protocol: l.protocol,
-          ...(lb.internetFacing && firewallReach(inv, lb.address, l.protocol, l.port).reaches === false ? { blocked: true as const } : {}),
+          // Cloud Firewall is all that stands in front of a load balancer (vSwitch ACLs don't filter one): not read, it
+          // isn't known; read and off, nothing keeps the internet out, whatever the address (an ALB's or NLB's isn't
+          // known); on, it depends on whether it guards the address, which needs the address.
+          ...blockedOf(
+            !lb.internetFacing
+              ? false
+              : inv.cloudFirewall == null
+                ? null
+                : !inv.cloudFirewall.on
+                  ? true
+                  : !lb.address || l.port == null
+                    ? null
+                    : (firewallReach(inv, lb.address, l.protocol, l.port).reaches ?? true),
+          ),
           routes: l.rules
             ? l.rules.map((rule) => ({
                 rule: rule.priority,

@@ -81,7 +81,7 @@ import {
 
 const RANK: Record<VulnSeverity, number> = { critical: 4, high: 3, medium: 2, low: 1, unknown: 0 };
 const SEVERITIES: VulnSeverity[] = ["critical", "high", "medium", "low", "unknown"];
-const DNS_LISTS = ["cloudflareDns", "route53Dns", "alidnsDns", "gcpDns"] as const satisfies readonly (keyof ProviderLinks)[];
+export const DNS_LISTS = ["cloudflareDns", "route53Dns", "alidnsDns", "gcpDns"] as const satisfies readonly (keyof ProviderLinks)[];
 const WORKLOAD_LISTS = ["awsWorkloads", "alibabaWorkloads", "gcpWorkloads"] as const satisfies readonly (keyof ProviderLinks)[];
 /** What a row of a list carries of a longer list; the row says how many there are in all. */
 const SHOWN = 3;
@@ -178,8 +178,11 @@ function keptFor(repo: Repo): Kept {
 export const forgetImages = (repo: Repo): void => void keptBy.delete(repo);
 const host = (s: string) => s.toLowerCase().replace(/\.$/, "");
 
-/** Hostnames in the entity's DNS that reach each load balancer name, directly or through other names of the entity (three hops). */
-function hostsByTarget(records: DnsHostRecord[]): (target: string) => string[] {
+/**
+ * Hostnames in the entity's DNS that reach each load balancer name, directly or through other names of the entity (three
+ * hops). Every one of them: the page shows the first ten of a workload's, the SQL data's workload_hosts holds them all.
+ */
+export function hostsByTarget(records: DnsHostRecord[]): (target: string) => string[] {
   const pointing = new Map<string, Set<string>>();
   for (const r of records) {
     if (r.type !== "CNAME" && r.type !== "A" && r.type !== "AAAA") continue;
@@ -312,26 +315,44 @@ function findingRefs(repo: Repo, account: Account, scanId: number, into: Map<str
   }
 }
 
+/** The accounts a view is made from, and its signature: the accounts in view and the latest scan of each account of their entities. */
+function viewSignature(repo: Repo, scope: Scope): { inView: Set<string>; entities: Set<number>; accounts: Account[]; signature: string } {
+  const inView = new Set(scope.accounts.map((a) => a.id));
+  const entities = new Set(scope.accounts.map((a) => a.entityId));
+  const accounts = repo.accounts.list().filter((a) => entities.has(a.entityId));
+  // Scan IDs only, without their snapshots: reading every snapshot on every request is what a view is kept to avoid.
+  const signature = `${[...inView].sort().join(",")}|${accounts.map((a) => `${a.id}:${repo.scans.latestSummary(a.id)?.id ?? 0}`).join(",")}`;
+  return { inView, entities, accounts, signature };
+}
+
 /**
  * The images and workloads of a view, built when one of the scans behind it is new and kept until the next. Images come
  * from the accounts in view; the workloads, repositories and DNS records they are joined with come from every account
  * of their entity, so a view of one account still shows where its images run.
  */
 export function imagesView(repo: Repo, scope: Scope, now = Date.now()): View {
-  const inView = new Set(scope.accounts.map((a) => a.id));
-  const entities = new Set(scope.accounts.map((a) => a.entityId));
-  const accounts = repo.accounts.list().filter((a) => entities.has(a.entityId));
-  // Scan IDs only, without their snapshots: reading every snapshot on every request is what a view is kept to avoid.
-  const signature = `${[...inView].sort().join(",")}|${accounts.map((a) => `${a.id}:${repo.scans.latestSummary(a.id)?.id ?? 0}`).join(",")}`;
+  const signed = viewSignature(repo, scope);
   const { views } = keptFor(repo);
-  const hit = views.get(signature);
+  const hit = views.get(signed.signature);
   if (hit) {
     // The one used last stays longest.
-    views.delete(signature);
-    views.set(signature, hit);
+    views.delete(signed.signature);
+    views.set(signed.signature, hit);
     return hit;
   }
+  const view = buildImagesView(repo, scope, now, signed);
+  views.set(view.signature, view);
+  while (views.size > VIEWS_KEPT) views.delete(views.keys().next().value!);
+  return view;
+}
 
+/**
+ * The view imagesView keeps, made afresh and kept nowhere. The SQL data's writer calls it once per entity, with the
+ * entity's own scope, so the rows it writes are joined exactly as this page joins them, and views it makes never fill
+ * the page's cache or its own memory.
+ */
+export function buildImagesView(repo: Repo, scope: Scope, now: number, signed = viewSignature(repo, scope)): View {
+  const { inView, entities, accounts, signature } = signed;
   const scanned: (Scanned & AccountScan)[] = [];
   const names = new Map(repo.entities.list().map((e) => [e.id, e]));
   for (const account of accounts) {
@@ -365,7 +386,7 @@ export function imagesView(repo: Repo, scope: Scope, now = Date.now()): View {
   const findings = new Map<string, FindingRef[]>();
   for (const s of mine) if (s.images?.images.length) findingRefs(repo, s.account, s.scanId, findings);
 
-  const view: View = {
+  return {
     signature,
     scan: scanMeta(mine),
     coverage: coverage(mine).filter((c) => SOURCES.has(c.key ?? "")),
@@ -378,9 +399,6 @@ export function imagesView(repo: Repo, scope: Scope, now = Date.now()): View {
     results: new Map(),
     pending: new Map(),
   };
-  views.set(signature, view);
-  while (views.size > VIEWS_KEPT) views.delete(views.keys().next().value!);
-  return view;
 }
 
 /**

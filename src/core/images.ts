@@ -1069,6 +1069,7 @@ export function summarize(scan: ImageScan): ImageSummary {
     runtimes: scan.runtimes,
     baseName: scan.baseName,
     fromBase: scan.baseLayers ? { packages: scan.packages.filter((p) => p.base).length, vulns: scan.vulns.filter((v) => v.base).length } : null,
+    dbUpdated: scan.dbUpdated ?? null,
   };
 }
 

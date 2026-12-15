@@ -74,6 +74,18 @@ versions: 0.4.0 can go straight to 0.9.0. **Before it changes anything, it copie
 `<data-dir>/backups/keelson-<date>-schema<N>.db` (owner-only, the newest three are kept) and logs where.
 Tokens in `credentials.json` are never changed by an upgrade.
 
+**The SQL data** (what the SQL and Dashboards pages read) is made from the database, so an upgrade never needs a
+step for it. When a release changes its tables (a new table or column, or a change in how one is filled), Keelson
+rebuilds only the groups of tables that changed, in the background. Queries and dashboards keep answering
+meanwhile, from the data as it was before the upgrade: they say the results are from before the rebuild, and a
+column the release adds says it arrives when the rebuild is done. **Settings → SQL data** shows the rebuild's
+progress to admins. The first start of a version with SQL builds all of it, and the two pages say they are preparing
+until it is ready.
+
+A table or column renamed in a release keeps answering under its old name for the rest of that release line, so
+saved queries and dashboards keep working after the upgrade; they show which name to change. The old name goes in
+the next release line, and a query that still uses it then says what it was renamed to.
+
 ## Rolling back
 
 Going back to an older version on the **same release line** needs nothing special: run the older image.
@@ -88,3 +100,9 @@ Going back across a release line, after the new version changed the database:
 If you start an older version on a database a newer one already migrated, Keelson refuses to start and
 names the backup to restore, rather than misreading your data. Scans and triage made after the upgrade
 aren't in the backup.
+
+The SQL data needs no step of its own within a line: a version that finds it built for other tables rebuilds
+what differs. After restoring the database from a backup, also delete `<data-dir>/datastore/` (or `datastore/` inside
+the folder `KEELSON_DATA_STORE_DIR` names) before you start the older version, so the SQL data holds nothing from after the
+upgrade; Keelson builds it again from the database. With the SQL data in PostgreSQL, an admin chooses
+**Rebuild now** under **Settings → SQL data** instead.

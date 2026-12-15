@@ -9,6 +9,10 @@
 //   repo.networks   the networks requests can leave through, and which one each platform uses
 //   repo.addresses  known addresses: ranges people name with tags, for labelling who rules let in
 //   repo.sso        single sign-on providers, and which of their people is which user
+//   repo.saved      saved SQL queries and dashboards
+//
+// The repositories whose rows the SQL data layer reads say what they changed on
+// repo.changes once the write commits (src/store/changes.ts).
 
 import type { Store } from "./db.ts";
 import { SettingsRepo } from "./settings.ts";
@@ -20,6 +24,8 @@ import { CacheRepo } from "./cache.ts";
 import { NetworkRepo } from "./networks.ts";
 import { AddressRepo } from "./addresses.ts";
 import { SsoRepo } from "./sso.ts";
+import { SavedRepo } from "./saved.ts";
+import { type Change, Changes } from "./changes.ts";
 import { resolveScope, type ResolvedScope } from "../shared/scope.ts";
 
 export type { Account, Entity, EntityNotifications, EntityUpdate } from "./accounts.ts";
@@ -50,19 +56,25 @@ export class Repo {
   readonly networks: NetworkRepo;
   readonly addresses: AddressRepo;
   readonly sso: SsoRepo;
+  readonly saved: SavedRepo;
+  /** What changed in the control store, told after each write commits. */
+  readonly changes = new Changes();
 
   constructor(store: Store) {
     this.store = store;
-    this.settings = new SettingsRepo(store);
-    this.entities = new EntityRepo(store);
-    this.accounts = new AccountRepo(store);
-    this.scans = new ScanRepo(store);
-    this.findings = new FindingRepo(store);
+    // A write's change is told once its transaction commits, and never when it rolls back.
+    const emit = (c: Change): void => store.afterCommit(() => this.changes.emit(c));
+    this.settings = new SettingsRepo(store, emit);
+    this.entities = new EntityRepo(store, emit);
+    this.accounts = new AccountRepo(store, emit);
+    this.scans = new ScanRepo(store, emit);
+    this.findings = new FindingRepo(store, emit);
     this.users = new UserRepo(store);
     this.cache = new CacheRepo(store);
     this.networks = new NetworkRepo(store);
-    this.addresses = new AddressRepo(store);
+    this.addresses = new AddressRepo(store, emit);
     this.sso = new SsoRepo(store);
+    this.saved = new SavedRepo(store);
   }
 
   /**

@@ -10,7 +10,7 @@
 //  - Grids only hold peers of equal height (stat tiles, charts). Everything else
 //    stacks full width.
 
-import { forwardRef, type ReactNode } from "react";
+import { forwardRef, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Badge, Banner, Button, Dialog, Empty, LayerCard, Loader, Meter, cn, type LinkComponentProps } from "@cloudflare/kumo";
 import {
   AddressBookIcon,
@@ -18,6 +18,7 @@ import {
   BuildingsIcon,
   CheckCircleIcon,
   CheckIcon,
+  DatabaseIcon,
   IdentificationCardIcon,
   InfoIcon,
   ListChecksIcon,
@@ -25,6 +26,7 @@ import {
   MinusCircleIcon,
   SealCheckIcon,
   ShieldWarningIcon,
+  SquaresFourIcon,
   StackIcon,
   WarningCircleIcon,
   WarningDiamondIcon,
@@ -256,20 +258,44 @@ export function SettingRows({ children }: { children: ReactNode }) {
   return <div className="divide-y divide-kumo-hairline">{children}</div>;
 }
 
-export function Stat({ label, value, note, onClick, hint }: { label: string; value: ReactNode; note?: ReactNode; onClick?: () => void; hint?: string }) {
+/** A number in a tile: its label, the value, a note under it. A dashboard's number widget is one too, with its menu. */
+export function Stat({
+  label,
+  value,
+  note,
+  onClick,
+  hint,
+  actions,
+  children,
+  className,
+}: {
+  label: string;
+  /** Left out while there is no value to show (a dashboard's number that is loading or can't be drawn). */
+  value?: ReactNode;
+  note?: ReactNode;
+  onClick?: () => void;
+  hint?: string;
+  /** Controls at the end of the label's line, such as a dashboard widget's menu. Not with onClick. */
+  actions?: ReactNode;
+  /** Below the note: what else the tile says, such as why there is no value. */
+  children?: ReactNode;
+  className?: string;
+}) {
   const body = (
-    <LayerCard className={cn("flex h-full flex-col gap-1 p-4", onClick && "transition-shadow group-hover:ring-kumo-line")}>
+    <LayerCard className={cn("flex h-full flex-col gap-1 p-4", onClick && "transition-shadow group-hover:ring-kumo-line", className)}>
       <div className="flex h-5 items-center gap-1.5 text-sm text-kumo-subtle">
-        {label}
+        {actions ? <span className="min-w-0 truncate">{label}</span> : label}
         {/* A title, not a Tooltip: the tile is a button when it leads somewhere, and a Tooltip's trigger would be a button inside it. */}
         {hint && (
           <span className="inline-flex" title={hint}>
             <InfoIcon className="text-kumo-subtle" aria-label={hint} />
           </span>
         )}
+        {actions && <div className="-my-1.5 ml-auto flex shrink-0 items-center gap-1">{actions}</div>}
       </div>
-      <div className="text-2xl font-semibold text-kumo-default tabular-nums">{value}</div>
+      {value !== undefined && <div className="text-2xl font-semibold text-kumo-default tabular-nums">{value}</div>}
       {note && <div className="text-sm text-kumo-subtle">{note}</div>}
+      {children}
     </LayerCard>
   );
   return onClick ? (
@@ -406,8 +432,8 @@ export function ProviderIcon({ provider, className = "h-4 w-4" }: { provider: Pr
 }
 
 /**
- * The words Keelson uses for how things are grouped, widest first, each with the icon it carries elsewhere in
- * the app. Shown where accounts are managed, so the picker in the top bar and the columns in Findings make sense.
+ * The words Keelson uses, widest first, each with the icon it carries elsewhere in the app. Shown where accounts
+ * are managed, so the picker in the top bar, the columns in Findings and the SQL pages make sense.
  */
 export function Terms() {
   const each = (fn: (p: ProviderId) => string, list: readonly ProviderId[] = PROVIDERS) => {
@@ -435,11 +461,13 @@ export function Terms() {
       "Known address",
       "An address range you name with tags, such as a partner's or a zero trust service's. Findings say whose addresses a rule lets in by them.",
     ],
+    [DatabaseIcon, "Query", "A question in SQL about the accounts in view. A saved query can be private or shared."],
+    [SquaresFourIcon, "Dashboard", "Numbers, tables and charts from queries, run in the view you pick. Not a platform's own dashboard."],
   ];
   return (
     <Card
-      title="How things are grouped"
-      description="An entity holds accounts; an account is on one platform and has locations; checks run on what is there, each failure is a finding, and checks indicate how controls stand."
+      title="Words Keelson uses"
+      description="An entity holds accounts; an account is on one platform and has locations; checks run on what is there, each failure is a finding, and checks indicate how controls stand. Queries and dashboards ask about the accounts in view."
     >
       <dl className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2 xl:grid-cols-3">
         {terms.map(([Icon, term, text]) => (
@@ -686,4 +714,39 @@ export function DialogHeader({ title, description }: { title: string; descriptio
       <Dialog.Close aria-label="Close" render={(p) => <Button {...p} variant="ghost" size="sm" shape="square" icon={<XIcon />} aria-label="Close" />} />
     </div>
   );
+}
+
+// ── A page's own name ───────────────────────────────────────────────────────────
+
+/**
+ * Names pages give themselves once their data says it (a dashboard's title), by path. The breadcrumb and the tab's
+ * title read it in place of the route's label; it is forgotten when the page goes away, so a stale name never shows.
+ */
+const pageNames = new Map<string, string>();
+const nameListeners = new Set<() => void>();
+const watchNames = (cb: () => void) => {
+  nameListeners.add(cb);
+  return () => {
+    nameListeners.delete(cb);
+  };
+};
+const namesChanged = () => nameListeners.forEach((l) => l());
+
+/** Tells the breadcrumb and the tab's title what the page at `path` is called, while it is shown. */
+export function usePageName(path: string, name: string | null | undefined): void {
+  useEffect(() => {
+    if (!name) return;
+    pageNames.set(path, name);
+    namesChanged();
+    return () => {
+      if (pageNames.get(path) !== name) return;
+      pageNames.delete(path);
+      namesChanged();
+    };
+  }, [path, name]);
+}
+
+/** The name the page at `path` gave itself, or null. */
+export function usePageNameFor(path: string): string | null {
+  return useSyncExternalStore(watchNames, () => pageNames.get(path) ?? null);
 }

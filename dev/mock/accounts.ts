@@ -14,6 +14,7 @@ import { MOCK_GCP_ACCOUNT, MOCK_GCP_TOKEN } from "./gcp.ts";
 import { MOCK_WORKSPACE_ACCOUNT, MOCK_WORKSPACE_TOKEN } from "./googleworkspace.ts";
 import { MOCK_GITLAB_ACCOUNT, MOCK_GITLAB_TOKEN } from "./gitlab.ts";
 import { MOCK_LEGACY_DOMAIN } from "./internet.ts";
+import { mockNow } from "./clock.ts";
 import { accountIdForEntity } from "../../src/shared/providers.ts";
 import { DAY_MS, isoDate } from "../../src/shared/time.ts";
 import type { ProviderId } from "../../src/shared/providers.ts";
@@ -142,7 +143,7 @@ export function testRepo(): { repo: Repo; vault: TokenVault } {
  */
 export function seedTriageHistory(repo: Repo, accountId: string) {
   const db = repo.store.db;
-  const ago = (days: number) => new Date(Date.now() - days * DAY_MS).toISOString();
+  const ago = (days: number) => new Date(mockNow() - days * DAY_MS).toISOString();
   const scans = db.prepare("SELECT id FROM scans WHERE account_id = ? AND status = 'done' ORDER BY id").all(accountId) as { id: number }[];
   if (scans.length < 2) return;
   const [first, latest] = [scans[0].id, scans[scans.length - 1].id];
@@ -155,7 +156,7 @@ export function seedTriageHistory(repo: Repo, accountId: string) {
     db.prepare("UPDATE triage_events SET at = ? WHERE id = (SELECT MAX(id) FROM triage_events)").run(ago(days));
     db.prepare("UPDATE triage SET updated_at = ? WHERE fingerprint = ?").run(ago(days), fp);
   };
-  const inDays = (n: number) => isoDate(Date.now() + n * DAY_MS);
+  const inDays = (n: number) => isoDate(mockNow() + n * DAY_MS);
   change(fps[0], 18, { status: "in_progress", owner: "sam@mock.example" });
   change(fps[0], 9, { status: "accepted", acceptUntil: inDays(60), note: "Compensating control at the origin firewall" });
   change(fps[1], 15, { owner: "alex@mock.example" });

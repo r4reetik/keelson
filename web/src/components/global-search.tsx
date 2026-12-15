@@ -6,7 +6,8 @@
 // It must never hold up typing, whatever the size of the instance:
 //  - what is typed stays in the box; the server is asked once typing pauses, and
 //    the request for the previous search is dropped when the next starts (useApi);
-//  - pages and accounts are matched in the browser, at low priority;
+//  - pages, accounts, saved queries and dashboards are matched in the browser, at
+//    low priority (the last two from the lists this person sees, fetched as it opens);
 //  - the server is asked for two parts at once, and each shows as it arrives:
 //    what scans hold in memory comes back in milliseconds, what scanners found in
 //    repositories and images may be read from disk first, with a spinner meanwhile;
@@ -25,6 +26,7 @@ import {
   BroadcastIcon,
   BuildingsIcon,
   CubeFocusIcon,
+  DatabaseIcon,
   CubeIcon,
   FileTextIcon,
   GitBranchIcon,
@@ -36,9 +38,11 @@ import {
   PlusIcon,
   ShareNetworkIcon,
   ShieldWarningIcon,
+  SquaresFourIcon,
   StackIcon,
   WarningDiamondIcon,
 } from "@phosphor-icons/react";
+import type { DashboardsResponse, SavedQueriesResponse } from "../../../src/shared/data/api.ts";
 import {
   carryScope,
   haystack,
@@ -55,6 +59,8 @@ import {
   resolveView,
   scopeKeyFor,
   SEARCH_KIND_INFO,
+  SEARCH_TEXT,
+  searchRows,
   searchWords,
   STATUS_LABEL,
   useApi,
@@ -182,6 +188,10 @@ const ICON = "h-4 w-4";
 const BOX_ID = "keelson-search-box";
 /** Pages, accounts and actions listed for a search: these are shortcuts, and the rest of the list is what was looked for. */
 const LOCAL_SHOWN = 4;
+/** Saved queries and dashboards listed for a search, as many as the server lists of a kind; the rest are a row away. */
+const SAVED_SHOWN = 5;
+const NO_QUERIES: SavedQueriesResponse["queries"] = [];
+const NO_DASHBOARDS: DashboardsResponse["dashboards"] = [];
 
 function Palette({ close }: { close: () => void }) {
   const { session, view, can, setScope, startScan, empty, mixed } = useShell();
@@ -340,6 +350,65 @@ function Palette({ close }: { close: () => void }) {
     ].filter((g) => g.items.length);
   }, [words, typed, session, view, can, empty, setScope, startScan, close]);
 
+  // Saved queries and dashboards: matched here like pages and accounts, by the text their own pages search, from the
+  // lists this person sees. They are never in the server's index, which is per account and scan.
+  const sql = can("query");
+  const savedQueries = useApi<SavedQueriesResponse>(sql ? "/api/queries" : null);
+  const dashboards = useApi<DashboardsResponse>(sql ? "/api/dashboards" : null);
+  const saved = useMemo<Group[]>(() => {
+    if (!words.length) return [];
+    const to = (href: string) => (newTab: boolean) => {
+      if (newTab) window.open(carryScope(href), "_blank", "noopener");
+      else navigate(href);
+      close();
+    };
+    const best = <T extends { title: string }>(rows: T[]) =>
+      rows
+        .map((r) => ({ r, rank: matchRank(r.title, words) }))
+        .sort((a, b) => b.rank - a.rank)
+        .map((x) => x.r);
+    const who = (m: { mine: boolean; owner: string | null }) => (m.mine ? "yours" : m.owner ? `by ${m.owner}` : "shared with you");
+    const group = <T extends { title: string }>(id: string, label: string, rows: T[], item: (r: T) => Item, more: { title: string; href: string }) => {
+      const items = rows.slice(0, SAVED_SHOWN).map(item);
+      // The rest are on the kind's own page, with the search applied.
+      if (rows.length > SAVED_SHOWN) items.push({ id: `${id}:more`, title: more.title, icon: <ArrowRightIcon className={ICON} />, go: to(more.href) });
+      return { id, label: `${label} · ${num(rows.length)}`, rank: rows.length ? matchRank(rows[0].title, words) : 0, items };
+    };
+    const q = encodeURIComponent(typed.trim());
+    const queries = best(searchRows(savedQueries.data?.queries ?? NO_QUERIES, typed, SEARCH_TEXT.savedQuery));
+    const boards = best(searchRows(dashboards.data?.dashboards ?? NO_DASHBOARDS, typed, SEARCH_TEXT.dashboard));
+    return [
+      group(
+        "savedQueries",
+        "Saved queries",
+        queries,
+        (r): Item => ({
+          id: `query:${r.id}`,
+          title: r.title,
+          detail: ["Saved query", who(r), r.description].filter(Boolean).join(" · "),
+          icon: <DatabaseIcon className={ICON} />,
+          marks: true,
+          go: to(`/sql?query=${r.id}`),
+        }),
+        { title: `See all ${plural(queries.length, "saved query", "saved queries")}`, href: `/sql?find=${q}` },
+      ),
+      group(
+        "dashboards",
+        "Dashboards",
+        boards,
+        (r): Item => ({
+          id: `dashboard:${r.id}`,
+          title: r.title,
+          detail: ["Dashboard", r.builtin ? "built in" : who(r), plural(r.widgets, "widget")].join(" · "),
+          icon: <SquaresFourIcon className={ICON} />,
+          marks: true,
+          go: to(`/dashboards/${encodeURIComponent(r.id)}`),
+        }),
+        { title: `See all ${plural(boards.length, "dashboard")}`, href: `/dashboards?q=${q}` },
+      ),
+    ].filter((g) => g.items.length);
+  }, [words, typed, savedQueries.data, dashboards.data, close]);
+
   const found = useMemo<Group[]>(() => {
     const go = (href: string) => (newTab: boolean) => {
       // A result belongs to the view that was searched, which the link says when it isn't the one on screen.
@@ -388,8 +457,8 @@ function Palette({ close }: { close: () => void }) {
   const groups = useMemo(() => {
     const pages = local.filter((g) => g.id === "pages");
     const rest = local.filter((g) => g.id !== "pages");
-    return [...pages, ...found, ...rest].sort((a, b) => b.rank - a.rank);
-  }, [local, found]);
+    return [...pages, ...found, ...saved, ...rest].sort((a, b) => b.rank - a.rank);
+  }, [local, found, saved]);
   // Typing is ahead of the search, or the server is still answering.
   const waiting = text.trim().slice(0, MAX_SEARCH) !== term || (asks && (quick.loading || deep.loading));
   const marks = useMemo(() => searchWords(typed), [typed]);

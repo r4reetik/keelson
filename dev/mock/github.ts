@@ -7,16 +7,17 @@
 // one organization, "mock-org" (whose Pages site docs.mock.example also sits in
 // the Cloudflare mock), and on a personal account that Keelson doesn't offer. As
 // with the other mocks, the data is deliberately imperfect so every check family
-// has something to find, and dates are relative to now.
+// has something to find, and dates are relative to now on the mocks' clock (./clock.ts).
 
 import { createHash, createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
 import { installMockAnchore } from "./anchore.ts";
 import { installMockZizmor, type MockZizmorOptions } from "./zizmor.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
+import { mockNow } from "./clock.ts";
 import { attestationManifest, digestOf, minStatement } from "./provenance.ts";
 
 const DAY = 86_400_000;
-const iso = (daysAgo: number) => new Date(Date.now() - daysAgo * DAY).toISOString();
+const iso = (daysAgo: number) => new Date(mockNow() - daysAgo * DAY).toISOString();
 
 export const MOCK_GITHUB_APP_ID = "424242";
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });

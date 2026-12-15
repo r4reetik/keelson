@@ -1,7 +1,8 @@
 // One command for local development: the API server (real or mocked
 // provider data) plus the Vite dev server with hot reload.
 //   npm run dev            real accounts, data in ./.keelson
-//   npm run dev -- --mock  mocked provider APIs, nothing written to disk
+//   npm run dev -- --mock  mocked provider APIs; the SQL data and the control store its writer reads are kept in a temporary
+//                          folder removed on exit, and nothing else is written to disk
 //   npm run dev -- --mock --signup  the same, starting at the admin sign-up instead of with mock users
 //   npm run dev -- --host  either of them, reachable from other machines on your network (--host <addr> for one address)
 

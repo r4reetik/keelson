@@ -308,6 +308,11 @@ export interface ImageSummary {
   baseName?: string | null;
   /** Packages, and vulnerabilities, that came with the base image; null when the base's layers can't be told apart. */
   fromBase?: { packages: number; vulns: number } | null;
+  /**
+   * When Trivy's database its vulnerabilities were matched against was updated (ImageScan.dbUpdated): an old build the
+   * background hasn't checked yet keeps an older database's answer. Absent on scans from before Keelson kept it.
+   */
+  dbUpdated?: string | null;
 }
 
 /** What a scan stores about images: the list, and how the scan went. */

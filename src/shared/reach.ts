@@ -15,7 +15,7 @@
 // thing's paths from the map it already holds.
 
 import type { MapColumn, MapEdge, MapLeg, MapNode, MapReach, MapView, MapVulns } from "./map.ts";
-import { BUILT_IN } from "./known-addresses.ts";
+import { BUILT_IN, sortLabels } from "./known-addresses.ts";
 import type { ProviderId } from "./providers.ts";
 import type { SeverityCounts } from "./severity.ts";
 
@@ -689,18 +689,90 @@ function summaryOf(thing: MapNode, verdict: ReachVerdict, paths: ReachPath[], le
   return "Nothing outside reaches it, as far as the latest scans show.";
 }
 
+/** What the reach dialog says of a thing before it draws anything: its verdict and sentence, who can send it a request, and whether an open way skips something. */
+export interface ReachSummary {
+  verdict: ReachVerdict;
+  summary: string;
+  /**
+   * Who can send a request on its ways: the known addresses' labels of the route diagram's sources ("Internet",
+   * "Cloudflare", "Unknown", a tag), in their order. A request for a name Cloudflare proxies is anyone's.
+   */
+  sources: string[];
+  /** A way anyone can take skips something: Cloudflare's proxy, a load balancer, or an API's custom domain. */
+  bypass: boolean;
+}
+
+/**
+ * Who can send a request to a way's first step, and whether one anyone can send skips something, as routesOf draws it:
+ * through each name that leads there (anyone's, through Cloudflare's proxy, for a proxied name) and at its own address
+ * (unless `only` names the one way in, a name's own record).
+ */
+function entering(g: ReachGraph, head: MapNode, only: MapEdge | null): { sources: string[]; bypass: boolean } {
+  const reach = head.reach;
+  const names = only ? [only] : namesInto(g, head.id);
+  const proxied = names.some((e) => e.proxied);
+  const plain = names.some((e) => !e.proxied);
+  const throughCloudflare = lets(reach, BUILT_IN.internet) || lets(reach, BUILT_IN.cloudflare);
+  const sources: string[] = [];
+  if (proxied && throughCloudflare) sources.push(BUILT_IN.internet);
+  if (plain) for (const r of reach) if (r.source !== BUILT_IN.cloudflare) sources.push(r.source);
+  if (only) return { sources, bypass: false };
+  for (const r of reach) if (!(r.source === BUILT_IN.cloudflare && proxied)) sources.push(r.source);
+  // Anyone at its own address, while a proxied name or a step in front (a load balancer, an API's custom domain) leads there too.
+  const past = (g.into.get(head.id) ?? []).some((e) => e.kind === "route" && e.bypass);
+  return { sources, bypass: lets(reach, BUILT_IN.internet) && (proxied || past) };
+}
+
+/** The first steps a thing is entered at, with the one way in each: a name's own records, else every way to it. */
+function entries(g: ReachGraph, n: MapNode): { head: MapNode; only: MapEdge | null }[] {
+  if (n.column === "names")
+    return chainsFrom(g, n.id)
+      .chains.filter((c) => c.ids.length > 1)
+      .map((c) => ({ head: g.nodes.get(c.ids[1])!, only: c.edges[0] }));
+  return chainsInto(g, n.id, MAX_PATHS).chains.map((c) => ({ head: g.nodes.get(c.ids[0])!, only: null }));
+}
+
+function summarize(g: ReachGraph, n: MapNode, paths: ReachPath[], leads: ReachBranch[], routes: () => RouteMap): ReachSummary {
+  const verdict = verdictOf(n, paths, leads);
+  // The diagram is drawn only for what the sentence counts the routes of.
+  const summary = summaryOf(
+    n,
+    verdict,
+    paths,
+    leads,
+    verdict === "internet" && n.column !== "names" ? routes() : { nodes: [], edges: [], routes: [], more: 0 },
+  );
+  const labels = new Set<string>();
+  let bypass = false;
+  if (n.column !== "code" && !n.outside)
+    for (const { head, only } of entries(g, n)) {
+      const e = entering(g, head, only);
+      for (const s of e.sources) labels.add(s);
+      bypass ||= e.bypass;
+    }
+  return { verdict, summary, sources: sortLabels(labels), bypass };
+}
+
+/** A thing's verdict, sentence, sources and whether an open way skips something; null for a thing the map doesn't hold. The reach dialog says the same (reachOf). */
+export function reachSummary(g: ReachGraph, id: string): ReachSummary | null {
+  const n = g.nodes.get(id);
+  if (!n) return null;
+  const paths = n.column === "names" ? [] : pathsInto(g, id).paths;
+  return summarize(g, n, paths, leadsFrom(g, id).leadsTo, () => routesOf(g, id));
+}
+
 /** How one thing on the map is reached, where it leads, and what it is built from. Null for a thing the map doesn't hold. */
 export function reachOf(g: ReachGraph, id: string): ThingReach | null {
   const n = g.nodes.get(id);
   if (!n) return null;
   const { paths, more: pathsLeft } = n.column === "names" ? { paths: [], more: 0 } : pathsInto(g, id);
   const { leadsTo, more: stepsLeft } = leadsFrom(g, id);
-  const verdict = verdictOf(n, paths, leadsTo);
   const routes = routesOf(g, id);
+  const { verdict, summary } = summarize(g, n, paths, leadsTo, () => routes);
   return {
     thing: { ...hopOf(n, null), facts: n.facts, outside: !!n.outside },
     verdict,
-    summary: summaryOf(n, verdict, paths, leadsTo, routes),
+    summary,
     paths,
     leadsTo,
     builtFrom: (g.out.get(id) ?? []).filter((e) => e.kind === "built" && g.nodes.has(e.to)).map((e) => hopOf(g.nodes.get(e.to)!, e)),

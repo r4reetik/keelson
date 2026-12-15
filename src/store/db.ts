@@ -12,6 +12,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, existsSync, chmodSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { log } from "../log.ts";
 
 /** Backups kept in <data-dir>/backups; older ones are deleted. */
 const BACKUPS_KEPT = 3;
@@ -260,23 +261,100 @@ export const MIGRATIONS: string[] = [
   );
   CREATE UNIQUE INDEX user_identities_user ON user_identities(user_id, provider_id);
   `,
+  `
+  -- Saved SQL queries and dashboards (src/shared/data/api.ts). Definitions only: never results, never a scope.
+  -- Each run uses the viewer's own access. A private item is its owner's alone; an entity item is for everyone who
+  -- may see that entity; an instance item is for every user not limited to some entities.
+  CREATE TABLE saved_queries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    sql TEXT NOT NULL,
+    params TEXT NOT NULL DEFAULT '[]',                -- JSON ParamDef[]
+    visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'entity', 'instance')),
+    entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+    previous TEXT,                                    -- JSON of the definition before the last save, for Undo
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT,
+    deleted_at TEXT,                                  -- set by Delete; purged 30 days later
+    CHECK ((visibility = 'entity') = (entity_id IS NOT NULL)),
+    CHECK (visibility <> 'private' OR owner_id IS NOT NULL)
+  );
+  CREATE INDEX saved_queries_owner ON saved_queries(owner_id);
+  CREATE INDEX saved_queries_entity ON saved_queries(entity_id);
+  CREATE INDEX saved_queries_deleted ON saved_queries(deleted_at) WHERE deleted_at IS NOT NULL;
+  CREATE TABLE dashboards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    definition TEXT NOT NULL,                         -- JSON DashboardDefinition (format 1)
+    visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private', 'entity', 'instance')),
+    entity_id INTEGER REFERENCES entities(id) ON DELETE CASCADE,
+    previous TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    updated_by TEXT,
+    deleted_at TEXT,
+    CHECK ((visibility = 'entity') = (entity_id IS NOT NULL)),
+    CHECK (visibility <> 'private' OR owner_id IS NOT NULL)
+  );
+  CREATE INDEX dashboards_owner ON dashboards(owner_id);
+  CREATE INDEX dashboards_entity ON dashboards(entity_id);
+  CREATE INDEX dashboards_deleted ON dashboards(deleted_at) WHERE deleted_at IS NOT NULL;
+  -- A removed user's private items go with them; their shared items stay, without an owner.
+  CREATE TRIGGER saved_items_user_gone BEFORE DELETE ON users BEGIN
+    DELETE FROM saved_queries WHERE owner_id = OLD.id AND visibility = 'private';
+    DELETE FROM dashboards WHERE owner_id = OLD.id AND visibility = 'private';
+  END;
+  `,
 ];
+
+/** Opens a Store read-only (Store.openReadOnly); only this module can pass it. */
+const READ_ONLY: unique symbol = Symbol("read-only");
 
 export class Store {
   readonly db: DatabaseSync;
 
   readonly #path: string;
   readonly #log: (msg: string) => void;
+  readonly #readOnly: boolean;
 
-  constructor(path: string, opts: { log?: (msg: string) => void } = {}) {
+  constructor(path: string, opts: { log?: (msg: string) => void; [READ_ONLY]?: true } = {}) {
     this.#path = path;
     this.#log = opts.log ?? (() => {});
+    this.#readOnly = opts[READ_ONLY] === true;
+    if (this.#readOnly) {
+      // Another process's view of a database this one keeps: nothing here may write, migrate or change its mode.
+      this.db = new DatabaseSync(path, { readOnly: true });
+      this.db.exec("PRAGMA busy_timeout = 5000;");
+      this.#checkSchema();
+      return;
+    }
     // The database holds member emails and account configuration: owner-only access.
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
     this.db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
     if (path !== ":memory:") for (const f of [path, `${path}-wal`, `${path}-shm`]) if (existsSync(f)) chmodSync(f, 0o600);
     this.#migrate();
+  }
+
+  /**
+   * A connection for another process (the data store's writer): read-only, no migrations, busy_timeout 5000.
+   * Refuses a database whose schema is newer or older than this code's, since that process would misread it.
+   */
+  static openReadOnly(path: string): Store {
+    return new Store(path, { [READ_ONLY]: true });
+  }
+
+  #checkSchema(): void {
+    const known = this.db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'").get();
+    const found = known ? ((this.db.prepare("SELECT MAX(version) AS v FROM schema_migrations").get() as { v: number | null }).v ?? 0) : 0;
+    if (found === MIGRATIONS.length) return;
+    this.db.close();
+    throw new Error(`${this.#path} has database schema ${found}, and this Keelson's code expects schema ${MIGRATIONS.length}.`);
   }
 
   #migrate(): void {
@@ -327,6 +405,8 @@ export class Store {
   }
 
   #depth = 0;
+  /** What afterCommit was given inside the outermost transaction, run once it commits. */
+  #pending: (() => void)[] = [];
 
   /** Runs `fn` in a transaction. A call inside another transaction joins it, so repositories can compose. */
   tx<T>(fn: () => T): T {
@@ -339,15 +419,41 @@ export class Store {
       }
     }
     this.#depth = 1;
+    let out: T;
     try {
-      return this.#outerTx(fn);
+      out = this.#outerTx(fn);
+    } catch (e) {
+      // Nothing was written, so nothing is told.
+      this.#pending = [];
+      throw e;
     } finally {
       this.#depth = 0;
+    }
+    const after = this.#pending;
+    this.#pending = [];
+    for (const step of after) this.#runAfter(step);
+    return out;
+  }
+
+  /** Runs fn after the outermost transaction commits, or at once outside a transaction. Dropped on rollback. */
+  afterCommit(fn: () => void): void {
+    if (this.#depth > 0) this.#pending.push(fn);
+    else this.#runAfter(fn);
+  }
+
+  /** The write has committed whatever fn does, so its failure is logged rather than thrown at the caller. */
+  #runAfter(fn: () => void): void {
+    try {
+      fn();
+    } catch (e) {
+      // The error's class only: its message could hold what was written.
+      log.error(`A step after a database write failed (${e instanceof Error ? e.name : typeof e}).`);
     }
   }
 
   #outerTx<T>(fn: () => T): T {
-    this.db.exec("BEGIN IMMEDIATE");
+    // A read-only connection can't take the write lock BEGIN IMMEDIATE asks for; its transactions only read.
+    this.db.exec(this.#readOnly ? "BEGIN" : "BEGIN IMMEDIATE");
     try {
       const out = fn();
       this.db.exec("COMMIT");

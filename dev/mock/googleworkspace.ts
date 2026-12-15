@@ -9,6 +9,7 @@
 import { installMockGoogleAuth, mockServiceAccount, readToken } from "./google.ts";
 import { WORKSPACE_SCOPES } from "../../src/shared/googleworkspace.ts";
 import { MOCK_GCP_DOMAIN } from "./gcp.ts";
+import { mockNow } from "./clock.ts";
 
 export const MOCK_WORKSPACE_CUSTOMER = "C0mock123";
 export const MOCK_WORKSPACE_ACCOUNT = `gws_${MOCK_WORKSPACE_CUSTOMER}`;
@@ -30,7 +31,7 @@ export interface MockWorkspaceOptions {
 }
 
 const DAY = 86_400_000;
-const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString();
+const ago = (days: number) => new Date(mockNow() - days * DAY).toISOString();
 const ROOT_OU = "03mockroot";
 
 const USERS = [

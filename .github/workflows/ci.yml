@@ -35,6 +35,43 @@ jobs:
       - run: npm test
       - run: npm run build
 
+  postgres:
+    # The tests that need a real PostgreSQL (the SQL data's PostgreSQL backend, test/helpers/postgres.ts) are skipped
+    # in the job above. Here they run against the oldest PostgreSQL Keelson supports and the newest, as a superuser
+    # that signs in with SCRAM, as an operator's server would ask of Keelson. Each test makes and drops its own
+    # database and roles; the password is this throwaway container's only.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: [16, 18]
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_PASSWORD: keelson-ci
+          POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      KEELSON_TEST_POSTGRES_URL: postgres://postgres:keelson-ci@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # release tags, so the tests can compare CHANGELOG.md with what each release shipped
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
   docker:
     runs-on: ubuntu-latest
     steps:
@@ -53,6 +90,20 @@ jobs:
           docker ps -a
           docker logs keelson
           curl -fsS http://127.0.0.1:4318/api/health
+      - name: The SQL data comes up and answers a query
+        # The image keeps the SQL data in SQLite by default. On this empty instance its first build must finish (the
+        # data status says "ready"), and a query over a table every instance fills must run in a query process.
+        run: |
+          state=""
+          for i in $(seq 1 120); do
+            state=$(curl -fsS 'http://127.0.0.1:4318/api/data/status?scope=all' | jq -r .state) || state=""
+            test "$state" = ready && break
+            sleep 1
+          done
+          if test "$state" != ready; then echo "The SQL data is '$state', not ready"; docker logs keelson; exit 1; fi
+          curl -fsS -X POST -H 'content-type: application/json' \
+            --data '{"sql":"SELECT count(*) AS n FROM checks","scope":"all"}' \
+            http://127.0.0.1:4318/api/data/query | jq -e '.rows[0][0] | tonumber > 0'
       - name: The image stays small
         # Keelson ships only as this image (AGENTS.md). Alpine with the Node.js binary and the scanners Keelson runs
         # (Syft, Grype and Grant about 85 MB each, Trivy about 210, Amass about 55, zizmor about 40): no npm, and a size budget that a

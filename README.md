@@ -378,6 +378,7 @@ finding has its own page with a history of each scan and triage change, to share
 - **Map.** One entity's infrastructure as a picture: names, load balancers, what runs, data and code in columns a request crosses from left to right, with a line wherever one leads to the next. The internet, Cloudflare, each tag of your known addresses and public ranges nobody named each have a line across the top, with an arrow into everything their addresses are let into, so "what can the internet reach, and what can only the office reach" is one look. Point at anything to light up its path and see its open findings and the vulnerabilities in what it runs; click it for the rest. Search, show only what one source reaches or only what has findings, and fold or open large groups.
 - **Attack paths.** Where a way into something the internet or a known address reaches (a vulnerability attackers are exploiting, an open admin port or database, an API anyone can call, a stored credential) meets the role it runs as: each path from who can send the request, through the names and load balancers it passes, to what that role can read or do. Rated from how open it is, how sure the way in is and what the role reaches, worst first, with filters, a search, Copy and CSV. A vulnerability the scan confirmed is a sure way in when attackers are exploiting it, when it is critical, or when a public exploit exists for it (a Metasploit module or a nuclei template). A way in that is a vulnerability names it: point at it for the CVEs, the package and the version that fixes each, in the image or server they are in, and click it for the list. A finding that is a way in says which paths it is part of, an image's page does the same, and triaging a finding takes it off them.
 - **Compliance.** ISO/IEC 27001:2022 (all 93 Annex A controls) and PCI DSS v4.0.1 (every section of the twelve requirements) as an indicative checklist for the accounts in view, from Keelson's checks on every connected platform. Each requirement is failing, passing, not enough permission (a credential can't read what a check needs), undetermined (nothing in view to check) or out of scope (policies, people and premises), with the checks behind it and links to their findings. Accepted risks don't fail a requirement. Pick the accounts in your cardholder data environment with the view picker for PCI DSS, and export the checklist as CSV. It's an indication, not an assessment or a certificate.
+- **SQL and dashboards.** Ask your own questions in SQL about your findings, triage, inventory, dependencies, images and DNS, and build dashboards from them. The **SQL** page runs a query over the accounts in view, with every table and column described beside the editor, and shows the result to copy or download as CSV. A query only reads, and sees only the entities you may see. Save your queries, put them on dashboards of numbers, tables and bar, line and donut charts, with parameters people pick when they open one, or start from a built-in dashboard (posture, internet exposure, supply chain, triage, coverage, entities side by side) and make it your own. Share a query or dashboard with an entity or with every entity, and export or import a dashboard as a file; it runs with the access of whoever opens it. Keelson keeps a copy of its data for these pages, in SQLite in its data folder or in a PostgreSQL you run. [docs/data.md](docs/data.md) describes every table and column, and [docs/postgres.md](docs/postgres.md) covers PostgreSQL.
 - **Triaged.** Everything you've triaged in one place: where each finding stands now, a lane showing how its status moved over time (including when a scan stopped finding it), and a feed of every change.
 - **Zones** (Cloudflare). A settings grid for every zone: TLS, HSTS, DNSSEC, WAF, rate limits, bots and more.
 - **Projects** (Vercel). Every project: who can open its previews and *.vercel.app URLs, fork protection, the firewall and its managed rules, how many secrets are Sensitive.
@@ -552,7 +553,7 @@ Copy the key from your [Shodan account](https://account.shodan.io/) when you tur
 ## Run it for a team (Docker)
 
 ```bash
-docker run -d --name keelson -p 4317:4317 \
+docker run -d --name keelson -p 4317:4317 --stop-timeout 30 \
   -v keelson-data:/data \
   ghcr.io/r4reetik/keelson:0.25
 ```
@@ -564,7 +565,9 @@ the browser, and add your team on the **Users** page. Tokens are stored in the v
 If an authenticating proxy such as Cloudflare Access already decides who gets in, you can turn Keelson's own
 sign-in off with `KEELSON_AUTH=none`; everyone the proxy lets through is then an admin. Behind a TLS-terminating
 proxy, also set `KEELSON_TRUST_PROXY=1` so session cookies are marked Secure. Data lives in `/data`; back up that
-volume. [docs/deployment.md](docs/deployment.md) covers Compose, Cloudflare Access, reverse proxies and backups.
+volume (its `datastore/` folder can be left out). `--stop-timeout 30` gives Keelson time to stop the processes behind
+the SQL page cleanly. [docs/deployment.md](docs/deployment.md) covers Compose, Cloudflare Access, reverse proxies,
+backups and sizing.
 
 ## Users and roles
 
@@ -577,17 +580,20 @@ with its role. [docs/sso.md](docs/sso.md) covers setting it up. Every role sees 
 
 | Role | Can |
 |---|---|
-| Viewer | Read everything, and export findings and reports. Changes nothing |
-| Analyst | Also triage findings (status, owner, due date, notes) and run scans |
+| Viewer | Read everything, export findings and reports, run SQL, and keep their own saved queries and dashboards. Changes nothing else |
+| Analyst | Also triage findings (status, owner, due date, notes), run scans, and share queries and dashboards with an entity or with every entity |
 | Manager | Also connect and remove accounts, replace credentials, edit entities and their alerts, keep the known addresses, and turn checks off or change their severity |
-| Admin | Also add and remove users, change their roles, and change Keelson's settings and the networks its requests go through |
+| Admin | Also add and remove users, change their roles, change Keelson's settings and the networks its requests go through, and rebuild the SQL data under **Settings** |
 
 A role applies to every entity, unless the admin limits the person to some entities: an agency can give a client's
 people their own entity and nothing else. Someone limited to some entities sees only those entities' accounts,
 findings, scans, exports and reports ("All accounts" is their entities), and their role applies there. They can't
 create, remove or reorder entities, or change what applies to every entity (turning checks off, settings, networks, users,
-known addresses for every entity); a limited manager keeps their own entities' known addresses.
-Admins always see every entity.
+known addresses for every entity); a limited manager keeps their own entities' known addresses. Their queries see
+only their entities, and they share queries and dashboards only with those entities, never with every entity. When the
+SQL data is in a PostgreSQL that hasn't been hardened as [docs/postgres.md](docs/postgres.md) describes, they can't run
+SQL at all, since PostgreSQL's statistics and activity views would tell them about other entities' data.
+Admins always see every entity. Private queries and dashboards are their owner's alone, admins included.
 
 Each finding's timeline records who triaged it. Locked out? An admin can
 reset anyone's password from the Users page; if nobody can sign in as an admin (the identity provider is down, say),
@@ -618,6 +624,21 @@ Set these on the container:
 | `KEELSON_UPDATE_CHECK=off` | on | Never check GitHub for new releases |
 | `KEELSON_ADDRESS_LISTS=off` | on | Never read the address ranges vendors publish, so known addresses label only with your own entries, Cloudflare's ranges and private addresses |
 | `KEELSON_EXPLOIT_DATA=off` | on | Never read FIRST's EPSS scores, Metasploit's module list or nuclei-templates' list of CVE templates, so image and server vulnerabilities say nothing of how likely they are to be exploited and attack paths count no public exploit (CISA's list of known exploited ones is still read) |
+| `KEELSON_DATA_BACKEND` | `sqlite` | Where the SQL data that the SQL and Dashboards pages read is kept: `sqlite`, `postgres`, or `off` to turn SQL and dashboards off |
+| `KEELSON_DATA_STORE_DIR` | `/data` | Folder that holds the SQLite SQL data, in a `datastore` folder of its own inside it. Put it on a local disk when `/data` is network storage |
+| `KEELSON_DATA_WRITER_MEMORY` | a quarter of the memory, 512 to 2048 | MB of memory for the process that copies Keelson's data into the SQL data, from 256 to 16384 |
+| `KEELSON_POSTGRES_URL` | | With `postgres`: the connection URL of the role that owns Keelson's schemas. [docs/postgres.md](docs/postgres.md) covers the URL and its TLS options |
+| `KEELSON_POSTGRES_PASSWORD_FILE` | | A file holding that role's password, such as a mounted secret, instead of a password in the URL |
+| `KEELSON_POSTGRES_ROLE_PREFIX` | `keelson_<database>` | The start of the names of the roles Keelson makes in PostgreSQL to run queries |
+| `KEELSON_POSTGRES_UNLOGGED` | `true` | `false` makes Keelson's PostgreSQL tables logged, so they are replicated and survive a crash; unlogged ones are faster to write, and Keelson rebuilds them after a crash |
+| `KEELSON_QUERY_TIMEOUT` | `30` | Seconds a query may run, from 1 to 300. A CSV download gets twice this, at most 300 |
+| `KEELSON_QUERY_ROWS` | `10000` | Most rows a query shows, from 100 to 50,000 |
+| `KEELSON_QUERY_RESULT_MB` | `16` | Most MB of one result, from 1 to 64 |
+| `KEELSON_QUERY_EXPORT_ROWS` | `200000` | Most rows in a query's CSV download, from 1,000 to 2,000,000. A download is also limited to 256 MB |
+| `KEELSON_QUERY_PROCESSES` | from the machine, 1 to 4 | With SQLite: how many queries run at once, each in its own process, from 1 to 16 |
+| `KEELSON_QUERY_MEMORY` | `512`, or `256` under 4 GB | With SQLite: MB of memory one query's process may use before its query is stopped, from 128 to 8192 |
+| `KEELSON_QUERY_CONNECTIONS` | `4` | With PostgreSQL: how many queries run at once, each on its own connection and role, from 1 to 32 |
+| `KEELSON_QUERY_TEMP_MB` | `2048` | MB of temporary disk space one query may use for sorts and joins that don't fit in memory, from 256 to 65,536. On PostgreSQL it applies once the hardening script in [docs/postgres.md](docs/postgres.md) has set it |
 
 [docs/deployment.md](docs/deployment.md#configuration) also covers the command-line flags (`--reset-password`, for
 someone locked out) and the defaults when running from a clone.
@@ -641,15 +662,21 @@ Cloud, DigitalOcean, Linode, Fastly, Zscaler, Netskope, GitHub and its webhooks,
 UptimeRobot, Pingdom, and search engines' and AI companies' crawlers), read daily from each vendor's own file and checked before use;
 any other public range is Unknown. A label never changes a finding's severity.
 
+The SQL and Dashboards pages need nothing set up: Keelson keeps a copy of its data for them in SQLite, in
+`datastore/` in the data folder, and keeps it up to date as scans finish and findings are triaged. To keep that copy
+in a PostgreSQL you run and back up instead, set `KEELSON_DATA_BACKEND=postgres` and `KEELSON_POSTGRES_URL`:
+[docs/postgres.md](docs/postgres.md) has the SQL to run first and when it's worth it. Either way, every table and
+column is described in [docs/data.md](docs/data.md).
+
 ## Security and privacy
 
 - **Read-only.** The scanner only sends GET requests to every provider, GraphQL analytics queries to Cloudflare (GraphQL is POST by design, and query-only), to GitHub one request for an installation token limited to read permissions, and to AWS services whose APIs only accept POST (CloudTrail, KMS, ECS and others) the read actions Keelson names: Describe, List and Get calls, refused by the client before they're sent if they aren't on its list. Alibaba Cloud's APIs accept GET for changes too, so there the client sends only the Describe, List and Get actions its RAM policy names, and refuses any other. An EKS cluster that lets Keelson in is sent GET requests only, for the lists Keelson's ClusterRole allows and the aws-auth ConfigMap: never a Secret. Tests run full scans of each provider and fail if any request is anything else. GitHub secret scanning alerts are read without the secret's value, and GitHub webhook URLs are stored without their paths. Vercel environment variables are listed without their values, drain and webhook URLs are stored without their paths or secrets, and AWS and Alibaba Cloud policy documents, secrets' values, environment variables and start-up scripts are never stored (Keelson never asks for a secret's value; environment variables and start-up scripts are scanned for credentials in memory, and only the kind found is kept).
-- **Local.** Findings and tokens stay in the data directory. The database, tokens and backups are readable by your user only, and so is the directory when Keelson creates it.
+- **Local.** Findings and tokens stay in the data directory, and the SQL data's copy of findings, inventory and triage in `datastore/` inside the folder `KEELSON_DATA_STORE_DIR` names if you set it, unless you keep the SQL data in your own PostgreSQL: that copy is made there instead; credentials never leave the data directory. The database, tokens and backups are readable by your user only, and so is the directory when Keelson creates it.
   Tokens live in `credentials.json`, apart from the database, which only holds a reference to each one.
 - **Contained.**
   - Tokens are never sent to the browser or written to logs. Each account is only ever scanned with its own token.
   - Webhook URLs are write-only in the UI.
-  - Outbound traffic goes to the single sign-on provider you add (its discovery document, keys and token endpoint, when someone signs in), to `api.cloudflare.com`, `api.vercel.com`, `*.amazonaws.com`, `*.aliyuncs.com`, `api.github.com`, and the GitLab and Gitea instances whose addresses you enter (for the platforms you connect; with AWS connected that includes AWS's public address-range file at `ip-ranges.amazonaws.com`, read without a credential), to `cloudflare-dns.com` (public DNS lookups), to the files vendors publish their address ranges in, once a day and with no credential or identifying data (the hosts are listed on the Known addresses page; turn it off with `KEELSON_ADDRESS_LISTS=off`), once images or servers are scanned, to `epss.empiricalsecurity.com` for FIRST's EPSS scores and `raw.githubusercontent.com` for the CVEs Metasploit and nuclei-templates have an exploit or a template for, once a day and the same way (each is listed under Settings; turn them off with `KEELSON_EXPLOIT_DATA=off`), to `crt.sh` and Shodan for entities you add Sonar to (below), to any webhook you configure, and to `api.github.com` shortly after start and then daily, to see if there's a newer release (no identifying data; turn it off in Settings or with `KEELSON_UPDATE_CHECK=off`).
+  - Outbound traffic goes to the single sign-on provider you add (its discovery document, keys and token endpoint, when someone signs in), to `api.cloudflare.com`, `api.vercel.com`, `*.amazonaws.com`, `*.aliyuncs.com`, `*.googleapis.com` (with `oauth2.googleapis.com` for Google Cloud's and Google Workspace's access tokens), `api.github.com`, and the GitLab and Gitea instances whose addresses you enter (for the platforms you connect; with AWS connected that includes AWS's public address-range file at `ip-ranges.amazonaws.com`, read without a credential), to `cloudflare-dns.com` (public DNS lookups), to the files vendors publish their address ranges in, once a day and with no credential or identifying data (the hosts are listed on the Known addresses page; turn it off with `KEELSON_ADDRESS_LISTS=off`), once images or servers are scanned, to `epss.empiricalsecurity.com` for FIRST's EPSS scores and `raw.githubusercontent.com` for the CVEs Metasploit and nuclei-templates have an exploit or a template for, once a day and the same way (each is listed under Settings; turn them off with `KEELSON_EXPLOIT_DATA=off`), once images are scanned, to `www.cisa.gov` for CISA's list of known exploited vulnerabilities and `endoflife.date` for runtimes' support dates, once a day, and to the registries images are pulled from (your accounts' own registries, and public registries such as Docker Hub for the images your workloads run from them), when a scan needs them, to the scanners' databases: Grype's from Anchore (`grype.anchore.io`) and Trivy's from `mirror.gcr.io` or `ghcr.io`, downloaded as a scan needs them and checked every 15 minutes for a newer one (a small file from Anchore, the manifest Trivy's database is published under, and a conditional request to CISA), to `crt.sh` and Shodan for entities you add Sonar to (below), to any webhook you configure, to the PostgreSQL in `KEELSON_POSTGRES_URL` when you keep the SQL data there, and to `api.github.com` shortly after start and then daily, to see if there's a newer release (no identifying data; turn it off in Settings or with `KEELSON_UPDATE_CHECK=off`).
   - **Sonar (when you add it to an entity):** the entity's domain names go to `crt.sh` (certificate transparency logs) and Shodan (`api.shodan.io` with a key, `internetdb.shodan.io` without), and its public addresses to Shodan, all with GET requests. Nothing is sent to your hosts. Shodan only accepts a key in the request's address; Keelson never logs it or puts it in an error. Of what Shodan returns, only ports, products, versions, vulnerability IDs and the entity's own hostnames are kept: banners, page content and other companies' hostnames on a shared address are dropped.
   - **Takeover check (on by default):** a `GET /` to each of your own hostnames that points at a cloud provider known for takeovers (S3, GitHub Pages, Heroku, Vercel, Azure…), over HTTPS and then HTTP if that fails, following at most two redirects on the same host. At most 100 hosts per scan, no cookies, the first 64 KB of the answer, and a User-Agent of `Keelson takeover check (+https://github.com/r4reetik/keelson)`. Turn it off under **Settings → Scans → Confirm subdomain takeovers** to keep every request inside Cloudflare's API.
   - **Networks (when you add one):** a platform's requests go through the proxy of the network you chose for it, which sees which hosts Keelson connects to but not what is said, since each request is still TLS to the platform. When you add a network's certificate, that network can read what goes through it, as it does for any machine it inspects; the certificate is trusted only for requests through that network. A proxy's password is stored with the tokens and never shown. **Test** on the Networks page sends one request to each platform without a credential, and one to `www.cloudflare.com/cdn-cgi/trace` to read the address requests come out at.

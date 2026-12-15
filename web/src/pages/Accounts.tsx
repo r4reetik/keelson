@@ -280,7 +280,7 @@ function EntityCard({
           <DropdownMenu.Content align="end">
             {e.accounts.length > 0 && (
               <DropdownMenu.Item icon={EyeIcon} onClick={() => onShow(`e:${e.id}`)}>
-                Show on dashboard
+                Show on the Overview
               </DropdownMenu.Item>
             )}
             {manage && (
@@ -424,7 +424,7 @@ function EntityCard({
                     />
                     <DropdownMenu.Content align="end">
                       <DropdownMenu.Item icon={EyeIcon} onClick={() => onShow(`a:${a.id}`)}>
-                        Show on dashboard
+                        Show on the Overview
                       </DropdownMenu.Item>
                       {onScan && (
                         <DropdownMenu.Item icon={ArrowsClockwiseIcon} disabled={a.busy} onClick={() => onScan(a)}>

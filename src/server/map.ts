@@ -21,6 +21,7 @@
 import { PROVIDER_INFO, type ProviderId } from "../shared/providers.ts";
 import {
   LINK_PROVIDER,
+  namedBy,
   namedById,
   type AwsExposureLink,
   type AwsApiLink,
@@ -260,6 +261,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
           exposure: row.exposure,
           facts: row.facts,
           ...(row.identity ? { identity: row.identity } : {}),
+          madeFrom: { resource: { region: row.region, kind: row.kind, id: row.id } },
         },
         ranges: row.ranges ?? [],
         exposed: !!row.exposure,
@@ -355,6 +357,8 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
           const d = drafts.get(known)!;
           // A load balancer's listeners say what answers there; its groups' rules are in its ranges.
           if (d.node.column !== "edge") d.node.open = unique([...d.node.open, ...open]);
+          // The first public address its own account lists for it.
+          if (d.node.accountId === s.accountId && !d.node.madeFrom?.ip) d.node.madeFrom = { ...d.node.madeFrom, ip: e.ip };
           if (!d.ranges.length) d.ranges = e.ranges ?? [];
           byAddress.set(e.ip, known);
           continue;
@@ -386,6 +390,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
             exposure: `Public address ${e.ip}`,
             facts: [],
             open,
+            madeFrom: { ip: e.ip },
           },
           ranges: e.ranges ?? [],
           exposed: true,
@@ -452,6 +457,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
             `Previews: ${p.previews}`,
             `Deployment addresses: ${p.productionUrls.toLowerCase()}`,
           ].filter(Boolean),
+          madeFrom: { project: p.id },
         },
         ranges: [],
         exposed: open,
@@ -484,6 +490,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
           page: `/repositories/${encodeURIComponent(s.accountId)}/${encodeURIComponent(name)}`,
           exposure: "A public site",
           facts: [],
+          madeFrom: { repository: name },
         },
         ranges: [],
         exposed: true,
@@ -521,6 +528,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
             ? `${deps.vulns.critical} critical and ${deps.vulns.high} high vulnerabilities in its dependencies`
             : "",
         ].filter(Boolean),
+        madeFrom: { repository: row.name },
       },
       ranges: [],
       exposed: false,
@@ -606,6 +614,9 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
       });
     d.node.facts = unique([...d.node.facts, ...facts]);
     d.node.vulns = vulns;
+    // A row it is, or a box of its own: either way, the workload its account lists.
+    if (d.node.accountId === w.accountId)
+      d.node.madeFrom = { ...d.node.madeFrom, workload: { region: w.region, kind: w.kind, group: w.group ?? null, name: w.name } };
     for (const name of w.loadBalancers) {
       const lb = byDnsName.get(host(name));
       if (!lb) continue;
@@ -661,6 +672,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
                   link: null,
                   exposure: t.publicIp ? `Public address ${t.publicIp}` : null,
                   facts: [],
+                  ...(t.publicIp ? { madeFrom: { ip: t.publicIp } } : {}),
                 },
                 ranges: [],
                 exposed: !!t.publicIp,
@@ -683,6 +695,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
                 link: null,
                 exposure: t.publicIp ? `Public address ${t.publicIp}` : null,
                 facts: [],
+                ...(t.publicIp ? { madeFrom: { ip: t.publicIp } } : {}),
               },
               ranges: [],
               exposed: !!t.publicIp,
@@ -852,6 +865,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
           services.length ? `In ${services.join(" and ")}` : h.points ? "Found from outside (Sonar)" : "",
         ].filter(Boolean),
         ...(leads.length ? {} : { outside: true }),
+        madeFrom: { hostname: name },
       },
       ranges: [],
       exposed: false,
@@ -900,15 +914,6 @@ function ruleOf(r: { rule: string; hosts: string[]; paths: string[]; conditions:
 }
 
 /**
- * Whether a finding's resource names this thing: by ID, by name, as "name (ID)", or with the name first or last. It
- * is every platform's way at once, for a thing whose row doesn't say how its platform's findings name it; a row that
- * does (`byId`) is matched by `namedById`, so a service called "web" doesn't take an image repository's findings.
- */
-function names(resource: string, id: string, name: string): boolean {
-  return resource === id || resource === name || resource.includes(`(${id})`) || resource.startsWith(`${name} `) || resource.endsWith(` ${name}`);
-}
-
-/**
  * Whether a finding is about a thing, by the thing's way of being matched: the rule itself, for one thing and one
  * finding. Every finding is placed through `thingsNamed`, which answers the same for every thing at once.
  */
@@ -919,7 +924,7 @@ export function findingNames(m: Match | null, f: Pick<Finding, "accountId" | "zo
   const place = f.zone ?? GLOBAL;
   if (m.by === "zone") return m.zone === place;
   if (m.zone != null && m.zone !== place) return false;
-  return m.byId ? namedById(f.resource, m.id) : names(f.resource, m.id, m.name);
+  return m.byId ? namedById(f.resource, m.id) : namedBy(f.resource, m.id, m.name);
 }
 
 /** The things of one account and place, by what a finding's resource has to say to name them. */

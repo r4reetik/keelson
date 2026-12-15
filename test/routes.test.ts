@@ -88,6 +88,15 @@ describe("triage", () => {
     assert.equal(triage.length, 2);
     assert.deepEqual(triage[1].changes.owner, { from: "sam", to: "alex" });
     assert.equal(detail.events[0].kind, "first_seen");
+    // A day that doesn't exist has the shape, but would roll over to March or stop the data store's triage.
+    for (const dueDate of ["2026-02-30", "2026-04-31", "2026-13-01"])
+      assert.equal((await call(`/api/triage/${a.fingerprint}`, { method: "PUT", body: JSON.stringify({ dueDate }) })).status, 400, dueDate);
+    assert.equal(
+      (await call(`/api/triage/${a.fingerprint}`, { method: "PUT", body: JSON.stringify({ status: "accepted", acceptUntil: "2027-02-29" }) })).status,
+      400,
+      "not a leap year",
+    );
+    assert.equal((await call(`/api/triage/${a.fingerprint}`, { method: "PUT", body: JSON.stringify({ dueDate: "2028-02-29" }) })).status, 200, "a leap day");
     cleanup();
   });
 });

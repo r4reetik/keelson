@@ -12,8 +12,9 @@ import { hashPassword } from "../passwords.ts";
 import { log } from "../../log.ts";
 import { installKind } from "../../env.ts";
 import type { Session, SessionUser } from "../../shared/api.ts";
+import { allowed } from "../../shared/roles.ts";
 
-export function sessionRoutes(r: Routes, { repo, auth, vault, version, updates }: AppContext) {
+export function sessionRoutes(r: Routes, { repo, auth, vault, version, updates, data }: AppContext) {
   const open = r.with(anyone);
   // Someone holding a one-time password may read the session, sign out, and replace it; nothing else.
   const self = r.with(requireSession(auth, { oneTimePassword: true }), anyone);
@@ -25,6 +26,9 @@ export function sessionRoutes(r: Routes, { repo, auth, vault, version, updates }
     const ready = !!user && !user.mustChangePassword;
     // Someone limited to some entities sees only theirs, and "configured" means one of them has an account.
     const { accounts, entities } = repo.view(user?.entities ?? null);
+    // SQL needs a data plane, a role with `query`, and the plane's word that this user may use it (DataPlane.sqlFor).
+    const sqlRole = !!user && allowed(user, "query");
+    const sql = !!user && sqlRole && !!data && data.sqlFor(user);
     return c.json({
       version,
       authRequired: auth.required,
@@ -40,6 +44,8 @@ export function sessionRoutes(r: Routes, { repo, auth, vault, version, updates }
       },
       ...(user ? { user } : {}),
       ...(ready ? { accounts: accounts.map((a) => publicAccount(vault, a)), entities: entities.map(sessionEntity), update: updates?.status() } : {}),
+      sql,
+      ...(sqlRole && !sql ? { sqlReason: data ? ("limited" as const) : ("off" as const) } : {}),
     } satisfies Session);
   });
 

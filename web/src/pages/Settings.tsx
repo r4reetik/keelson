@@ -1,9 +1,12 @@
 // Instance-wide settings. Every control saves as soon as it changes, like the
 // switches on the Accounts and Checks pages; text fields save when they lose focus.
 
-import { useEffect, useState } from "react";
-import { Banner, Button, Input, Link, Select, Switch, Tooltip, useKumoToastManager } from "@cloudflare/kumo";
-import { ArrowCircleUpIcon, ArrowSquareOutIcon, CheckCircleIcon, InfoIcon, WarningIcon } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
+import { Banner, Button, Dialog, Input, Link, Select, Switch, Tooltip, useKumoToastManager } from "@cloudflare/kumo";
+import { ArrowCircleUpIcon, ArrowSquareOutIcon, CheckCircleIcon, CopyIcon, InfoIcon, WarningIcon } from "@phosphor-icons/react";
+import type { DataStatus } from "../../../src/shared/data/api.ts";
+import { copyText } from "../components/selection.tsx";
+import { formatBytes, storeSizeText } from "../lib/query.ts";
 import {
   ago,
   api,
@@ -21,12 +24,13 @@ import {
   type Settings,
   type UpdateStatus,
 } from "../lib.ts";
-import { Card, FormGrid, Page, PageState, SettingRow, SettingRows } from "../components/ui.tsx";
-import { useShell } from "../shell.tsx";
+import { Card, DialogHeader, FormGrid, Page, PageState, SettingRow, SettingRows } from "../components/ui.tsx";
+import { useScopedApi, useShell } from "../shell.tsx";
 
 const TITLE = "Settings";
 const DESCRIPTION = "Scan schedule, history, how findings are tracked, updates, and the scanners Keelson runs. These apply to every account.";
 const UPGRADING_DOCS = "https://github.com/r4reetik/keelson/blob/main/docs/upgrading.md";
+const POSTGRES_DOCS = "https://github.com/r4reetik/keelson/blob/main/docs/postgres.md";
 const HOURS = Object.fromEntries(Array.from({ length: 24 }, (_, h) => [String(h), `${String(h).padStart(2, "0")}:00 UTC`]));
 type Save = (patch: Record<string, unknown>, label: string) => Promise<boolean>;
 
@@ -67,6 +71,7 @@ export function SettingsPage() {
         <UpdatesCard s={data} save={save} locked={!editable} />
       </fieldset>
       <ScannersCard editable={editable} />
+      {editable && <SqlDataCard />}
     </Page>
   );
 }
@@ -154,7 +159,10 @@ function ScansCard({ s, save, locked }: { s: Settings; save: Save; locked: boole
             onCheckedChange={(v: boolean) => save({ probes: { takeover: v } }, v ? "Takeover checks on" : "Takeover checks off")}
           />
         </SettingRow>
-        <SettingRow title="History" description="How long to keep each account's scans. The latest scan is always kept.">
+        <SettingRow
+          title="History"
+          description="How long to keep each account's scans. The latest scan is always kept, and so is the last one that completed before the most recent 90 days (or before this period, when it is shorter), because the finding history in the SQL data starts from it. With 90 days or fewer, a scan that finished on the period's first day can stay a day longer."
+        >
           <NumberField
             key={s.retentionDays}
             label="Days of history"
@@ -539,5 +547,323 @@ function DatabaseLine({ r }: { r: ScannerRow }) {
         <span>Keelson checks for a newer one every 15 minutes{d.builtAt ? "" : " once a scan has downloaded it"}.</span>
       )}
     </>
+  );
+}
+
+// ── SQL data ────────────────────────────────────────────────────────────────────
+
+const STATE_TEXT: Record<DataStatus["state"], string> = {
+  building: "Building its SQL data. Queries wait until it is done.",
+  rebuilding: "Rebuilding. Queries keep working on the data from before.",
+  updating: "Ready. Some accounts' latest scans are on their way in.",
+  ready: "Ready.",
+  failed: "Failed. Queries and dashboards can't run until it is fixed.",
+  off: "Off.",
+  stopping: "Stopping.",
+};
+const WRITER_TEXT: Record<"running" | "restarting" | "stopped", string> = { running: "Running", restarting: "Restarting", stopped: "Stopped" };
+const KILLED_TEXT: Record<string, string> = {
+  timeout: "took too long",
+  memory: "used too much memory",
+  disk: "wrote too much to disk",
+  cancel: "were stopped by the person who ran them",
+  crash: "crashed",
+  pressure: "were stopped to keep the machine responsive",
+};
+const ms = (n: number | null) => (n == null ? "—" : `${Math.round(n).toLocaleString()} ms`);
+/** How long since a time, without "ago": "under a minute", "12 min", "3 h", "2 d". */
+const waited = (iso: string) => {
+  const since = ago(iso);
+  return since === "just now" ? "under a minute" : since.replace(/ ago$/, "");
+};
+/** How long something took, in the largest unit that reads well: "850 ms", "42 s", "3 min 20 s". */
+const took = (n: number) =>
+  n < 1000 ? ms(n) : n < 60_000 ? `${Math.round(n / 1000)} s` : `${Math.floor(n / 60_000)} min ${Math.round((n % 60_000) / 1000)} s`;
+
+/**
+ * Admins only: where Keelson keeps its SQL data and how it is doing, from GET /api/data/status. A rebuild keeps
+ * queries working on the current data; on PostgreSQL, whether its query roles are hardened, with the script that does
+ * it while they aren't.
+ */
+function SqlDataCard() {
+  const status = useScopedApi<DataStatus>("/api/data/status");
+  const toasts = useKumoToastManager();
+  const toast = useRef(toasts);
+  toast.current = toasts;
+  const [confirming, setConfirming] = useState(false);
+  // What was asked for, and what the status said when it was asked: it shows as running until the status moves on.
+  const [asked, setAsked] = useState<{ what: "rebuild" | "check"; before: string | null } | null>(null);
+  const d = status.data;
+  const a = d?.admin;
+  const size = d && a ? storeSizeText(d.backend, a) : null;
+  const progress = a?.progress ?? d?.progress ?? null;
+  const { reload } = status;
+  // While something moves (a build, a restart, something asked for), ask every 5 s; otherwise every minute.
+  const moving = !!d && (d.state === "building" || d.state === "rebuilding" || a?.writer.state === "restarting" || asked != null);
+  useEffect(() => {
+    const timer = setInterval(() => void reload(), moving ? 5000 : 60_000);
+    return () => clearInterval(timer);
+  }, [moving, reload]);
+  const checkedAt = a?.postgres?.checkedAt ?? null;
+  const builtAt = d?.builtAt ?? null;
+  const state = d?.state;
+  useEffect(() => {
+    if (asked?.what === "check" && checkedAt !== asked.before) setAsked(null);
+    if (asked?.what === "rebuild" && (state === "rebuilding" || state === "building" || state === "failed" || builtAt !== asked.before)) setAsked(null);
+  }, [asked, checkedAt, builtAt, state]);
+  useEffect(() => {
+    if (!asked) return;
+    const timer = setTimeout(() => setAsked(null), 60_000);
+    return () => clearTimeout(timer);
+  }, [asked]);
+
+  const post = async (what: "rebuild" | "check") => {
+    const before = what === "check" ? checkedAt : builtAt;
+    try {
+      await api(`/api/data/${what}`, { method: "POST", body: {} });
+      setAsked({ what, before });
+      toast.current.add({ title: what === "rebuild" ? "Keelson is rebuilding its SQL data" : "Keelson is checking PostgreSQL again", variant: "success" });
+      void reload();
+    } catch (e) {
+      toast.current.add({
+        title: what === "rebuild" ? "Couldn't start the rebuild" : "Couldn't check again",
+        description: (e as Error).message,
+        variant: "error",
+      });
+    }
+  };
+  const copyScript = async (sql: string) => {
+    try {
+      await copyText(sql);
+      toast.current.add({ title: "Copied the script", variant: "success" });
+    } catch (e) {
+      toast.current.add({ title: "Couldn't copy", description: (e as Error).message, variant: "error" });
+    }
+  };
+
+  return (
+    <div id="sql-data" className="scroll-mt-6">
+      <Card
+        title="SQL data"
+        description="The copy of Keelson's data that the SQL page and dashboards read. Keelson keeps it up to date as scans finish; queries only read it."
+        actions={
+          d && d.backend !== "off" ? (
+            <Button size="sm" variant="secondary" loading={asked?.what === "rebuild"} onClick={() => setConfirming(true)}>
+              Rebuild now
+            </Button>
+          ) : undefined
+        }
+      >
+        {status.error ? (
+          <p className="text-sm text-kumo-danger">Couldn't read the SQL data's status: {status.error.message}</p>
+        ) : !d ? (
+          <p className="text-sm text-kumo-subtle">Reading the SQL data's status…</p>
+        ) : d.backend === "off" ? (
+          <p className="m-0 text-sm text-kumo-default">SQL and dashboards are turned off (KEELSON_DATA_BACKEND=off).</p>
+        ) : (
+          <div className="flex flex-col gap-4">
+            {a?.message && <Banner variant="error" icon={<WarningIcon weight="fill" />} title="The SQL data failed" description={a.message} />}
+            {a && a.warnings.length > 0 && (
+              <Banner
+                variant="alert"
+                icon={<WarningIcon weight="fill" />}
+                title={a.warnings.length === 1 ? a.warnings[0] : `${a.warnings.length} things to look at`}
+                description={
+                  a.warnings.length > 1 ? (
+                    <ul className="m-0 list-disc pl-5">
+                      {a.warnings.map((w) => (
+                        <li key={w}>{w}</li>
+                      ))}
+                    </ul>
+                  ) : undefined
+                }
+              />
+            )}
+            <SettingRows>
+              <SettingRow title="Where it is" description={a?.target}>
+                <span className="text-sm text-kumo-default">
+                  {d.backend === "postgres" ? "PostgreSQL" : "SQLite"}: {STATE_TEXT[d.state]}
+                </span>
+              </SettingRow>
+              <SettingRow
+                title="Last update"
+                description={
+                  [
+                    d.generation != null ? `Generation ${d.generation}` : null,
+                    d.builtAt ? `built ${ago(d.builtAt)}` : null,
+                    a?.lastBuild ? `the last full build took ${took(a.lastBuild.ms)} for ${a.lastBuild.rows.toLocaleString()} rows` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(", ") || undefined
+                }
+              >
+                <span className="text-sm text-kumo-default">{d.updatedAt ? ago(d.updatedAt) : "Nothing yet"}</span>
+              </SettingRow>
+              {(progress || (a && a.pending > 0)) && (
+                <SettingRow title="Work in progress">
+                  <span className="text-sm text-kumo-default">
+                    {[
+                      progress && `Building: ${progress.done.toLocaleString()} of ${progress.total.toLocaleString()} accounts`,
+                      a && a.pending > 0 && `${a.pending.toLocaleString()} changes waiting`,
+                    ]
+                      .filter(Boolean)
+                      .join(". ")}
+                  </span>
+                </SettingRow>
+              )}
+              {size && (
+                <SettingRow title="Size" description={size.description}>
+                  <span className="text-sm text-kumo-default">{size.value}</span>
+                </SettingRow>
+              )}
+              {a && (
+                <SettingRow
+                  title="Writer"
+                  description={
+                    [
+                      a.writer.restarts ? `Restarted ${a.writer.restarts.toLocaleString()} ${a.writer.restarts === 1 ? "time" : "times"}` : "Never restarted",
+                      a.writer.lastExit ? `last stopped: ${a.writer.lastExit}` : null,
+                      a.writer.pausedUntil ? `updates paused until ${new Date(a.writer.pausedUntil).toLocaleTimeString()}` : null,
+                    ]
+                      .filter(Boolean)
+                      .join("; ") || undefined
+                  }
+                >
+                  <span className="text-sm text-kumo-default">
+                    {WRITER_TEXT[a.writer.state]}
+                    {a.writer.rssBytes != null ? `, using ${formatBytes(a.writer.rssBytes)}` : ""}
+                    {a.writer.heapUsedBytes != null ? ` (${formatBytes(a.writer.heapUsedBytes)} of ${formatBytes(a.writer.heapLimitBytes)} heap)` : ""}
+                  </span>
+                </SettingRow>
+              )}
+              {a && (
+                <SettingRow
+                  title="Accounts behind"
+                  description={
+                    a.behind.oldestSince
+                      ? `Their latest scans aren't in the SQL data yet. The oldest has waited ${waited(a.behind.oldestSince)}.`
+                      : "Every account's latest scan is in the SQL data."
+                  }
+                >
+                  <span className="text-sm text-kumo-default">{a.behind.accounts.toLocaleString()}</span>
+                </SettingRow>
+              )}
+              {a && a.skipped.length > 0 && (
+                <SettingRow title="Skipped" description="What the writer stopped on twice and now leaves out, until the account's next scan or a restart.">
+                  <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm text-kumo-default">
+                    {a.skipped.map((x) => (
+                      <li key={`${x.account}:${x.reason}`}>
+                        {x.account}: <span className="text-kumo-subtle">{x.reason}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </SettingRow>
+              )}
+              {a && (
+                <SettingRow
+                  title="Queries, last 15 minutes"
+                  description={
+                    Object.entries(a.pool.killed)
+                      .filter(([, n]) => n > 0)
+                      .map(([k, n]) => `${n.toLocaleString()} ${KILLED_TEXT[k] ?? k}`)
+                      .join(", ") || "None was stopped."
+                  }
+                >
+                  <span className="text-sm text-kumo-default">
+                    {a.pool.served.toLocaleString()} served (p50 {ms(a.pool.p50Ms)}, p95 {ms(a.pool.p95Ms)}), {a.pool.refused.toLocaleString()} refused,{" "}
+                    {a.pool.running.toLocaleString()} running, {a.pool.waiting.toLocaleString()} waiting
+                  </span>
+                </SettingRow>
+              )}
+              {a?.postgres && (
+                <SettingRow
+                  title="Hardened"
+                  description={
+                    <span className="flex flex-col gap-1">
+                      <span>
+                        PostgreSQL {a.postgres.serverVersion}, {a.postgres.connections.toLocaleString()} connections ({a.postgres.busy.toLocaleString()} busy)
+                        {a.postgres.checkedAt ? `. Checked ${ago(a.postgres.checkedAt)}` : ""}.
+                      </span>
+                      <Link href={POSTGRES_DOCS} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
+                        Running Keelson's SQL data on PostgreSQL <ArrowSquareOutIcon />
+                      </Link>
+                    </span>
+                  }
+                >
+                  <div className="flex items-center gap-3">
+                    <span className={a.postgres.hardened === false ? "text-sm text-kumo-danger" : "text-sm text-kumo-default"}>
+                      {a.postgres.hardened == null ? "Not checked yet" : a.postgres.hardened ? "Yes" : "No"}
+                    </span>
+                    <Button size="sm" variant="secondary" loading={asked?.what === "check"} onClick={() => void post("check")}>
+                      Check again
+                    </Button>
+                  </div>
+                </SettingRow>
+              )}
+            </SettingRows>
+            {a?.postgres && (a.postgres.hardened === false || (a.postgres.hardened === true && a.postgres.hardeningSql)) && (
+              <div className="flex flex-col gap-3 rounded-lg border border-kumo-hairline p-4">
+                <p className="m-0 text-sm text-kumo-default">
+                  {a.postgres.hardened === false
+                    ? "Until it is hardened, people limited to some entities can't use SQL."
+                    : "Some of Keelson's PostgreSQL roles are missing the settings the hardening script gives them."}
+                </p>
+                {a.postgres.leaks.length > 0 && (
+                  <div className="text-sm text-kumo-default">
+                    What Keelson's query roles could read:
+                    <ul className="m-0 mt-1 list-disc pl-5 text-kumo-subtle">
+                      {a.postgres.leaks.map((l) => (
+                        <li key={l}>{l}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {a.postgres.hardeningSql && (
+                  <div className="flex flex-col gap-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm text-kumo-default">Run this as a superuser, then Check again:</span>
+                      <Button size="sm" variant="secondary" icon={<CopyIcon />} onClick={() => void copyScript(a.postgres!.hardeningSql!)}>
+                        Copy
+                      </Button>
+                    </div>
+                    <pre className="m-0 max-h-64 overflow-auto rounded-md bg-kumo-tint p-3 font-mono text-xs leading-5 whitespace-pre text-kumo-default">
+                      {a.postgres.hardeningSql}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </Card>
+      {confirming && (
+        <Dialog.Root open onOpenChange={(o) => !o && setConfirming(false)}>
+          <Dialog size="base" className="p-6">
+            <DialogHeader
+              title="Rebuild the SQL data?"
+              description="Keelson builds its SQL data again from scratch. Queries and dashboards keep working on the current data while it runs, and switch to the new data when it is done."
+            />
+            <div className="mt-6 flex justify-end gap-2">
+              <Dialog.Close
+                render={(p) => (
+                  <Button {...p} variant="secondary">
+                    Cancel
+                  </Button>
+                )}
+              />
+              <Button
+                variant="primary"
+                onClick={() => {
+                  setConfirming(false);
+                  void post("rebuild");
+                }}
+              >
+                Rebuild
+              </Button>
+            </div>
+          </Dialog>
+        </Dialog.Root>
+      )}
+    </div>
   );
 }

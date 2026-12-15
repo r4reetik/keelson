@@ -100,14 +100,14 @@ export function dependencyRoutes(r: Routes, { repo }: AppContext) {
   });
 }
 
+/** Rows a selection may name, which keeps the address under Node's header limit; a larger one is "every row that matches", sent without keys. */
+export const MAX_KEYS = 200;
+
 /**
  * The Dependencies page, for the view's scope: a summary (GET /api/sbom), and filtered pages of packages,
  * vulnerabilities and licenses (the Grant report), with the packages as CSV, and the repositories a selection affects
  * (GET /api/sbom/affected). Filters are query parameters.
  */
-/** Rows a selection may name, which keeps the address under Node's header limit; a larger one is "every row that matches", sent without keys. */
-export const MAX_KEYS = 200;
-
 export function sbomRoutes(r: Routes, { repo }: AppContext) {
   const filters = (c: Context<AppEnv>): SbomFilters => {
     const q = (k: string) => c.req.query(k) || undefined;

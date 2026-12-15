@@ -20,7 +20,10 @@ A false positive or missed finding in a check is not a vulnerability; use the
 ## Threat model
 
 Keelson holds the credentials of the platforms you connect (Cloudflare API tokens, Vercel access tokens,
-AWS access keys, Alibaba Cloud AccessKeys, Google service account keys, GitHub App private keys, GitLab and Gitea access tokens, a Shodan API key), and a database describing accounts' configuration, including member and user email addresses. It is designed to:
+AWS access keys, Alibaba Cloud AccessKeys, Google service account keys, GitHub App private keys, GitLab and Gitea access tokens, a Shodan API key), and a database describing accounts' configuration, including member and user email addresses.
+For the SQL and Dashboards pages it also keeps a copy of what scans and triage stored, the SQL data: in SQLite in the
+data directory (`<data-dir>/datastore/`) by default, or in a PostgreSQL database the operator runs
+(`KEELSON_DATA_BACKEND=postgres`, [docs/postgres.md](docs/postgres.md)). It is designed to:
 
 - **Only read.** The scanner issues GET requests, plus Cloudflare GraphQL analytics queries (GraphQL is sent
   as POST, as Cloudflare requires, and only ever queries). Use a Cloudflare token with read permissions;
@@ -94,6 +97,31 @@ AWS access keys, Alibaba Cloud AccessKeys, Google service account keys, GitHub A
   - Removing an account deletes its scans, findings and triage. Copies of the database made before
     upgrades (`<data-dir>/backups/`, the newest three) keep older data until they're replaced.
   - Webhook URLs are treated as secrets as well.
+  - The SQL data never holds a credential: nothing from the vault, no user, session, network, single sign-on
+    provider, alert address or external ID, and nothing scans never keep ([docs/data.md](docs/data.md#what-is-never-in-the-data-store)).
+    Tests seed a marker in each of those places and fail when any table, export, log line or byte of the SQLite
+    store's files holds one.
+  - With PostgreSQL, every entity's findings, inventory and triage are copied to the operator's database, outside the
+    data directory: whoever can read that database reads them, so its access control, backups and TLS are the
+    operator's to keep. The owner role's password is the operator's configuration (`KEELSON_POSTGRES_URL` or
+    `KEELSON_POSTGRES_PASSWORD_FILE`), not a vault secret; it is never logged, returned by the API or put in the
+    environment of a process Keelson starts. The query roles' passwords are made at every start and kept only in
+    Keelson's memory.
+- **Keep user SQL to what its user may see.** Every role can run SQL on the SQL page and through dashboards, and a
+  query only reads, and only the accounts of the view it runs in, among the entities its user may see, resolved again
+  on every run; one entity's query never sees another entity's rows, names or counts. Within one entity, narrowing the
+  view to some accounts is a filter, not a boundary: anyone who may see one of an entity's accounts may see all of it.
+  - On SQLite, each query runs in a child process on a read-only connection, inside a read transaction over views of
+    exactly its scope's tables, behind an authorizer that allows only `SELECT`, a list of functions and reads of
+    those views. User SQL never runs in the server's own process and never reaches the database of users, sessions
+    and settings.
+  - On PostgreSQL, each query signs in as a query role that can only read, in a read-only transaction with a time
+    limit, and row-level security on every table lets it see only its own view's rows. Users limited to some entities
+    get no SQL at all until the database is hardened with the script in [docs/postgres.md](docs/postgres.md#hardening).
+  - A query's log line holds who ran it, the kind of view, how long it took, how many rows and how it ended, never its
+    SQL, a parameter, a value, an error's text or an account ID. Saved queries and
+    dashboards keep their definitions only, never results, and a shared one runs with the access of whoever opens it.
+    A private one is its owner's alone, admins included.
 - **Resist browser-based attacks.**
   - Host-header allowlisting stops DNS rebinding when sign-in is off on loopback, and the setup code stops a rebound page from creating the first admin.
   - Same-origin JSON is required for state changes (CSRF).
@@ -104,4 +132,5 @@ AWS access keys, Alibaba Cloud AccessKeys, Google service account keys, GitHub A
   - Sessions are HttpOnly, SameSite=Strict cookies.
   - Passwords are stored as scrypt hashes. Sign-in and setup-code attempts are rate-limited per IP and overall.
 
-Out of scope: an attacker who can already read the data directory or run code as the same user.
+Out of scope: an attacker who can already read the data directory, read the PostgreSQL database that holds the SQL
+data, sign in to that database as its owner, or run code as the same user.

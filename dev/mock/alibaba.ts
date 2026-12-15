@@ -9,17 +9,18 @@
 // the mock signs each one again with the mock secret (V3, or OSS's V4) and refuses
 // a mismatch, so the signing code is exercised end to end. As with the other mocks,
 // the data is deliberately imperfect so every check has something to find, dates
-// are relative to now, and answers are in the shapes of Alibaba Cloud's API
-// metadata.
+// are relative to now on the mocks' clock (./clock.ts), and answers are in the
+// shapes of Alibaba Cloud's API metadata.
 
 import { MOCK_KNOWN } from "./addresses.ts";
 import { signAcs3, signOss4 } from "../../src/providers/alibaba/sign.ts";
 import { productOfHost } from "../../src/providers/alibaba/client.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
+import { mockNow } from "./clock.ts";
 import { EXISTS, LAME, mockDoh, NXDOMAIN, type MockDoh } from "./dns.ts";
 
 const DAY = 86_400_000;
-const ago = (days: number) => new Date(Date.now() - days * DAY).toISOString().replace(/\.\d{3}Z$/, "Z");
+const ago = (days: number) => new Date(mockNow() - days * DAY).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 export const MOCK_ALIBABA_ACCOUNT = "5000000000000001";
 export const MOCK_ALIBABA_KEY_ID = "LTAIMOCKMOCKMOCK0001";
@@ -228,9 +229,9 @@ const SYSTEM_ATTACHED: Record<string, { users?: string[]; groups?: string[]; rol
 const GROUPS: Record<string, string[]> = { admins: ["alex"] };
 
 const users = [
-  { UserPrincipalName: `alex@${MOCK_ALIBABA_ACCOUNT}.onaliyun.com`, CreateDate: ago(700), LastLoginDate: String(Date.now() - 1 * DAY) },
+  { UserPrincipalName: `alex@${MOCK_ALIBABA_ACCOUNT}.onaliyun.com`, CreateDate: ago(700), LastLoginDate: String(mockNow() - 1 * DAY) },
   { UserPrincipalName: `ci-deploy@${MOCK_ALIBABA_ACCOUNT}.onaliyun.com`, CreateDate: ago(500) },
-  { UserPrincipalName: `sam@${MOCK_ALIBABA_ACCOUNT}.onaliyun.com`, CreateDate: ago(600), LastLoginDate: String(Date.now() - 200 * DAY) },
+  { UserPrincipalName: `sam@${MOCK_ALIBABA_ACCOUNT}.onaliyun.com`, CreateDate: ago(600), LastLoginDate: String(mockNow() - 200 * DAY) },
 ];
 const KEYS: Record<string, { id: string; age: number; used: number }[]> = {
   alex: [{ id: "LTAIMOCKALEX0000A1B2", age: 400, used: 2 }],
@@ -802,7 +803,7 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
         const tags = Array.from({ length: Math.max(0, Math.min(size, total - from)) }, (_, i) => ({
           Tag: `b${from + i}`,
           Digest: `${repo.toString(16).padStart(8, "0")}${(from + i).toString(16).padStart(56, "0")}`,
-          ImageUpdate: String(Date.now() - (30 + i) * DAY),
+          ImageUpdate: String(mockNow() - (30 + i) * DAY),
           Status: "NORMAL",
         }));
         return { TotalCount: String(total), Images: tags };
@@ -810,8 +811,8 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
       return {
         TotalCount: "2",
         Images: [
-          { Tag: "3.2.0", Digest: MOCK_DIGEST.acrShop.replace("sha256:", ""), ImageUpdate: String(Date.now() - 200 * DAY), Status: "NORMAL" },
-          { Tag: "stable", Digest: MOCK_DIGEST.acrShop.replace("sha256:", ""), ImageUpdate: String(Date.now() - 200 * DAY), Status: "NORMAL" },
+          { Tag: "3.2.0", Digest: MOCK_DIGEST.acrShop.replace("sha256:", ""), ImageUpdate: String(mockNow() - 200 * DAY), Status: "NORMAL" },
+          { Tag: "stable", Digest: MOCK_DIGEST.acrShop.replace("sha256:", ""), ImageUpdate: String(mockNow() - 200 * DAY), Status: "NORMAL" },
         ],
       };
     }

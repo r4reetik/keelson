@@ -8,6 +8,7 @@
 // Center can publish theirs in it. Only conclusions: package names, versions and
 // vulnerability IDs, never anything else read from the server.
 
+import type { LinkKey, ProviderLinks } from "./api.ts";
 import type { ProviderId } from "./providers.ts";
 import type { MaybeExploitation } from "./exploitation.ts";
 
@@ -62,6 +63,15 @@ export interface HostVulnLink {
   /** The inside view is incomplete (a limit, or a list that failed part way): a CVE not in `ids` may still be there. */
   truncated: boolean;
 }
+
+/** The link keys whose lists are in the HostVulnLink shape. */
+export type HostVulnLinkKey = { [K in LinkKey]-?: NonNullable<ProviderLinks[K]> extends HostVulnLink[] ? K : never }[LinkKey];
+
+/**
+ * Every list of what clouds read inside their servers, by link key: what reads them (the SQL data's servers tables,
+ * attack paths) takes every list named here, so another cloud joins by publishing its own and adding it.
+ */
+export const HOST_VULN_LINKS: readonly HostVulnLinkKey[] = ["awsHostVulns"];
 
 /** At most this many vulnerabilities are published in full per server; `ids` names every one. */
 export const MAX_HOST_VULNS = 200;

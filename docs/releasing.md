@@ -108,6 +108,9 @@ How the repository is set up on GitHub. It is done; this is the record, and what
   release commit and tag to `main` as you, and so do your own pushes. The workflow itself needs no extra token.
   The ruleset names the checks, so when a CI job is renamed, change its required checks too
   (`test/release.test.ts` names the three).
+  The `postgres (16)` and `postgres (18)` jobs, which run the SQL data's tests against a real PostgreSQL, run on every
+  pull request and every push to `main` but aren't required checks on `main`: look at them before approving a pull
+  request, until they are added to the ruleset.
 - **Release tags** (two rulesets on `v*`): only an admin can create one, and nobody can move or delete one,
   admins included. Releases are immutable, so a published release's tag and assets are locked as well. A tag
   whose release can't be published isn't taken back: fix `main` and release the next patch. To remove a tag

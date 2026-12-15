@@ -47,9 +47,5 @@ export const slug = (s: string) =>
     .replace(/^-|-$/g, "")
     .slice(0, 40) || "account";
 
-export function csvCell(v: unknown): string {
-  let s = v == null ? "" : String(v);
-  // Neutralize spreadsheet formula injection.
-  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
-  return `"${s.replace(/"/g, '""')}"`;
-}
+// Moved to src/shared/csv.ts, so the SQL data layer's exports write cells the same way.
+export { csvCell } from "../shared/csv.ts";

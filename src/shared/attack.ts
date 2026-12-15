@@ -166,6 +166,9 @@ export const FOOTHOLD_TEXT: Record<FootholdKind, { short: string; phrase: string
   metadata: { short: "Metadata without a token", phrase: "hands its role's credentials to any request it can be made to send" },
 };
 
+/** Every kind of way in, in FOOTHOLD_TEXT's order: the values of the SQL data's checks.way_in. */
+export const FOOTHOLD_KINDS = Object.keys(FOOTHOLD_TEXT) as FootholdKind[];
+
 /** The order ways in are named in, most direct first. */
 const FOOTHOLD_ORDER: FootholdKind[] = ["exploited", "vulnerable", "remote", "api", "metadata", "credential"];
 

@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { accountIdOf } from "../../src/providers/gitea/client.ts";
 import { installMockAnchore } from "./anchore.ts";
+import { mockNow } from "./clock.ts";
 import { installMockZizmor, type MockZizmorOptions } from "./zizmor.ts";
 
 export const MOCK_GITEA_BASE = "https://git.mock-group.example";
@@ -196,7 +197,7 @@ const repo = (name: string, extra: Record<string, unknown> = {}, more: Partial<O
     fork: false,
     mirror: false,
     default_branch: "main",
-    updated_at: new Date(Date.now() - 3 * 86_400_000).toISOString(),
+    updated_at: new Date(mockNow() - 3 * 86_400_000).toISOString(),
     html_url: `${MOCK_GITEA_BASE}/${ORG.username}/${name}`,
     ...extra,
   },

@@ -18,14 +18,21 @@ const tickFmt = (points: Point[]) => (points.length && Date.parse(points[points.
 
 /**
  * Severity series colors, checked with the dataviz palette validator for each
- * mode (lightness band, chroma, color-blind and normal-vision separation).
+ * mode (lightness band, chroma, color-blind and normal-vision separation, and
+ * contrast against the card's surface, white and Kumo's dark base).
  * Red and orange for the two urgent levels, then distinct hues, so no two lines
  * collapse for deuteranopes. The legend names every series and shows its
  * current count, so color is never the only signal.
+ *
+ * Info and unknown are for dashboards, whose results can hold them (the Overview
+ * leaves both out): a steel blue, and a quiet mauve that recedes on either
+ * surface. All six pass on adjacent pairs in both modes; on every pair, mauve
+ * against teal sits in the validator's floor band in light mode (a separation
+ * of 6.0), which the legend's names cover.
  */
 const SEVERITY_SERIES = {
-  light: { critical: "#c62828", high: "#e8740c", medium: "#7b61ff", low: "#2a9d8f" },
-  dark: { critical: "#e5484d", high: "#c08a00", medium: "#8e7ff0", low: "#16a08f" },
+  light: { critical: "#c62828", high: "#e8740c", medium: "#7b61ff", low: "#2a9d8f", info: "#2a669f", unknown: "#b07bbc" },
+  dark: { critical: "#e5484d", high: "#c08a00", medium: "#8e7ff0", low: "#16a08f", info: "#316ca5", unknown: "#924d7d" },
 } as const;
 
 export const severityColors = (dark: boolean): Record<string, string> => SEVERITY_SERIES[dark ? "dark" : "light"];

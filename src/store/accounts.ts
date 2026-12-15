@@ -2,6 +2,7 @@
 // accounts in them, in the order the user arranged them.
 
 import type { Store } from "./db.ts";
+import type { Change } from "./changes.ts";
 import { deleteOrphans } from "./findings.ts";
 import type { AccountRecord, EntityRecord } from "./rows.ts";
 import type { Severity } from "../shared/severity.ts";
@@ -45,21 +46,24 @@ export interface Account {
 
 type Direction = "up" | "down";
 
-/** Swaps an item with its neighbour and renumbers the list, so positions stay unique after deletes. */
-function reorder<T extends { id: string | number }>(s: Store, list: T[], id: T["id"], dir: Direction, sql: string): void {
+/** Swaps an item with its neighbour and renumbers the list, so positions stay unique after deletes. Whether it moved. */
+function reorder<T extends { id: string | number }>(s: Store, list: T[], id: T["id"], dir: Direction, sql: string): boolean {
   const i = list.findIndex((x) => x.id === id);
   const j = dir === "up" ? i - 1 : i + 1;
-  if (i < 0 || j < 0 || j >= list.length) return;
+  if (i < 0 || j < 0 || j >= list.length) return false;
   [list[i], list[j]] = [list[j], list[i]];
   s.tx(() => list.forEach((x, n) => s.run(sql, n, x.id)));
+  return true;
 }
 
 const nextPosition = (s: Store, sql: string, ...params: (string | number)[]) => (s.get<{ p: number | null }>(sql, ...params)?.p ?? -1) + 1;
 
 export class EntityRepo {
   readonly #s: Store;
-  constructor(store: Store) {
+  readonly #emit: (c: Change) => void;
+  constructor(store: Store, emit: (c: Change) => void = () => {}) {
     this.#s = store;
+    this.#emit = emit;
   }
 
   list(): Entity[] {
@@ -81,11 +85,12 @@ export class EntityRepo {
       nextPosition(this.#s, "SELECT MAX(position) AS p FROM entities"),
       new Date().toISOString(),
     );
+    this.#emit({ kind: "accounts" });
     return this.get(Number(r.lastInsertRowid))!;
   }
 
   update(id: number, next: EntityUpdate): void {
-    this.#s.run(
+    const { changes } = this.#s.run(
       "UPDATE entities SET name = ?, include_in_all = ?, org_domains = ?, notifications = ? WHERE id = ?",
       next.name,
       next.includeInAll ? 1 : 0,
@@ -93,21 +98,29 @@ export class EntityRepo {
       JSON.stringify(next.notifications),
       id,
     );
+    if (Number(changes) > 0) this.#emit({ kind: "accounts" });
   }
 
   move(id: number, dir: Direction): void {
-    reorder(this.#s, this.list(), id, dir, "UPDATE entities SET position = ? WHERE id = ?");
+    if (reorder(this.#s, this.list(), id, dir, "UPDATE entities SET position = ? WHERE id = ?")) this.#emit({ kind: "accounts" });
   }
 
   delete(id: number): void {
-    this.#s.run("DELETE FROM entities WHERE id = ?", id);
+    const { changes } = this.#s.run("DELETE FROM entities WHERE id = ?", id);
+    if (Number(changes) > 0) {
+      this.#emit({ kind: "accounts" });
+      // Its known addresses go with it (ON DELETE CASCADE).
+      this.#emit({ kind: "addresses", entityIds: [id] });
+    }
   }
 }
 
 export class AccountRepo {
   readonly #s: Store;
-  constructor(store: Store) {
+  readonly #emit: (c: Change) => void;
+  constructor(store: Store, emit: (c: Change) => void = () => {}) {
     this.#s = store;
+    this.#emit = emit;
   }
 
   /** Every account, in entity order then the user's order within each entity. */
@@ -134,6 +147,7 @@ export class AccountRepo {
       nextPosition(this.#s, "SELECT MAX(position) AS p FROM accounts WHERE entity_id = ?", a.entityId),
       new Date().toISOString(),
     );
+    this.#emit({ kind: "accounts" });
   }
 
   update(id: string, next: Partial<Pick<Account, "name" | "alias" | "tokenId" | "tokenKind" | "scheduled">>): void {
@@ -149,36 +163,42 @@ export class AccountRepo {
       m.scheduled ? 1 : 0,
       id,
     );
+    this.#emit({ kind: "accounts" });
   }
 
   /** Moves an account to another entity, at the end of its list. */
   setEntity(id: string, entityId: number): void {
-    this.#s.run(
+    const { changes } = this.#s.run(
       "UPDATE accounts SET entity_id = ?, position = ? WHERE id = ?",
       entityId,
       nextPosition(this.#s, "SELECT MAX(position) AS p FROM accounts WHERE entity_id = ?", entityId),
       id,
     );
+    if (Number(changes) > 0) this.#emit({ kind: "accounts" });
   }
 
   move(id: string, dir: Direction): void {
     const a = this.get(id);
-    if (a)
+    if (
+      a &&
       reorder(
         this.#s,
         this.list().filter((x) => x.entityId === a.entityId),
         id,
         dir,
         "UPDATE accounts SET position = ? WHERE id = ?",
-      );
+      )
+    )
+      this.#emit({ kind: "accounts" });
   }
 
   /** Removes an account with its scans, findings, triage and history. */
   remove(id: string): void {
     this.#s.tx(() => {
       this.#s.run("DELETE FROM scans WHERE account_id = ?", id);
-      this.#s.run("DELETE FROM accounts WHERE id = ?", id);
+      const { changes } = this.#s.run("DELETE FROM accounts WHERE id = ?", id);
       deleteOrphans(this.#s);
+      if (Number(changes) > 0) this.#emit({ kind: "accounts" });
     });
   }
 }

@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, Checkbox, DropdownMenu, Link, useKumoToastManager } from "@cloudflare/kumo";
 import { CopyIcon, DownloadSimpleIcon } from "@phosphor-icons/react";
 import { num, plural } from "../lib.ts";
+import { csvFile } from "../lib/csv.ts";
 
 export interface Selection {
   keys: Set<string>;
@@ -182,16 +183,9 @@ export function CopyMenu({ items, label = "Copy", variant = "secondary" }: { ite
   );
 }
 
-const csvCell = (v: unknown) => {
-  const s = v == null ? "" : String(v);
-  // A leading =, +, - or @ would run as a formula in a spreadsheet.
-  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
-  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-};
-
 /** Saves rows as a CSV file, made in the browser from what the page already has. */
 export function downloadCsv(name: string, rows: unknown[][]) {
-  const csv = `﻿${rows.map((r) => r.map(csvCell).join(",")).join("\r\n")}`;
+  const csv = csvFile(rows);
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
   a.download = name.endsWith(".csv") ? name : `${name}.csv`;

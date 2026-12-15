@@ -5,11 +5,11 @@ import "./warnings.ts";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { spawn } from "node:child_process";
 
 const { start, isLoopback, networkUrls, webMissing, VERSION } = await import("./main.ts");
 const { defaultDataDir, defaultHost, env } = await import("./env.ts");
 const { providerList } = await import("./shared/providers.ts");
+const { openBrowser } = await import("./open-browser.ts");
 
 const HELP = `Keelson ${VERSION}: security posture tracker for ${providerList()}
 
@@ -128,19 +128,9 @@ for (const sig of ["SIGINT", "SIGTERM"] as const) {
     if (stopping) process.exit(1);
     stopping = true;
     void running.close().then(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
+    // Long enough for the SQL data layer to stop its processes (about 7 s at worst, DataPlane.close in src/data/plane.ts).
+    setTimeout(() => process.exit(0), 10_000).unref();
   });
-}
-
-function openBrowser(url: string) {
-  const [cmd, argv] = process.platform === "darwin" ? ["open", [url]] : process.platform === "win32" ? ["cmd", ["/c", "start", "", url]] : ["xdg-open", [url]];
-  try {
-    spawn(cmd, argv as string[], { stdio: "ignore", detached: true })
-      .on("error", () => {})
-      .unref();
-  } catch {
-    /* no browser available */
-  }
 }
 
 /** For someone locked out, the last admin included: a one-time password they replace when they sign in. */
