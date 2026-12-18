@@ -2593,37 +2593,42 @@ describe("the writer process", () => {
     });
     const got: FromWriter[] = [];
     const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
-    child.on("message", (m: FromWriter) => {
-      got.push(m);
-      if (m.t === "building") {
-        writeCurrent(w.storeDir, { generation: 0, file: "", building: m.file });
+    // The writer waits for its next message until it is stopped: it goes whatever happens here.
+    try {
+      child.on("message", (m: FromWriter) => {
+        got.push(m);
+        if (m.t === "building") {
+          writeCurrent(w.storeDir, { generation: 0, file: "", building: m.file });
+        }
+        if (m.t === "generation" && m.file) writeCurrent(w.storeDir, { generation: m.generation, file: m.file, building: null });
+      });
+      child.send({
+        t: "init",
+        controlPath: w.path,
+        migrations,
+        tempDir: w.tempDir,
+        floorBytes: 0,
+        skip: [],
+        published: [],
+        backend: "sqlite",
+        storeDir: w.storeDir,
+      } satisfies ToWriter);
+      const end = Date.now() + 30_000;
+      while (!got.some((m) => m.t === "status" && m.state === "ready")) {
+        assert.ok(Date.now() < end, `the writer becomes ready (${JSON.stringify(got.filter((m) => m.t !== "metrics").slice(-3))})`);
+        await sleep(20);
       }
-      if (m.t === "generation" && m.file) writeCurrent(w.storeDir, { generation: m.generation, file: m.file, building: null });
-    });
-    child.send({
-      t: "init",
-      controlPath: w.path,
-      migrations,
-      tempDir: w.tempDir,
-      floorBytes: 0,
-      skip: [],
-      published: [],
-      backend: "sqlite",
-      storeDir: w.storeDir,
-    } satisfies ToWriter);
-    const end = Date.now() + 30_000;
-    while (!got.some((m) => m.t === "status" && m.state === "ready")) {
-      assert.ok(Date.now() < end, `the writer becomes ready (${JSON.stringify(got.filter((m) => m.t !== "metrics").slice(-3))})`);
-      await sleep(20);
+      assert.ok(got.some((m) => m.t === "generation" && m.generation === 1));
+      assert.ok(got.some((m) => m.t === "placement"));
+      child.send({ t: "stop" } satisfies ToWriter);
+      assert.equal(await exited, 0);
+      assert.equal(
+        got.some((m) => m.t === "fatal"),
+        false,
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
-    assert.ok(got.some((m) => m.t === "generation" && m.generation === 1));
-    assert.ok(got.some((m) => m.t === "placement"));
-    child.send({ t: "stop" } satisfies ToWriter);
-    assert.equal(await exited, 0);
-    assert.equal(
-      got.some((m) => m.t === "fatal"),
-      false,
-    );
   });
 
   test("a start that fails says why and exits", async () => {
@@ -2635,22 +2640,26 @@ describe("the writer process", () => {
     });
     const got: FromWriter[] = [];
     const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
-    child.on("message", (m: FromWriter) => got.push(m));
-    child.send({
-      t: "init",
-      controlPath: join(w.dir, "missing", "keelson.db"),
-      migrations: 0,
-      tempDir: w.tempDir,
-      floorBytes: 0,
-      skip: [],
-      published: [],
-      backend: "sqlite",
-      storeDir: w.storeDir,
-    } satisfies ToWriter);
-    assert.equal(await exited, 1);
-    assert.ok(
-      got.some((m) => m.t === "fatal" && m.error.length > 0),
-      "the host is told why",
-    );
+    try {
+      child.on("message", (m: FromWriter) => got.push(m));
+      child.send({
+        t: "init",
+        controlPath: join(w.dir, "missing", "keelson.db"),
+        migrations: 0,
+        tempDir: w.tempDir,
+        floorBytes: 0,
+        skip: [],
+        published: [],
+        backend: "sqlite",
+        storeDir: w.storeDir,
+      } satisfies ToWriter);
+      assert.equal(await exited, 1);
+      assert.ok(
+        got.some((m) => m.t === "fatal" && m.error.length > 0),
+        "the host is told why",
+      );
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    }
   });
 });

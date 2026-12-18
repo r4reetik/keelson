@@ -229,10 +229,11 @@ const processesOf = (pool: QueryPool): { proc: ChildProcess; dir: string; job: u
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function until(what: string, ready: () => boolean, ms = 5000): Promise<void> {
+/** Polls until ready() is true; fails after ms, saying what it waited for and, from `detail`, what it saw. */
+async function until(what: string, ready: () => boolean, ms = 5000, detail?: () => string): Promise<void> {
   const start = Date.now();
   while (!ready()) {
-    if (Date.now() - start > ms) throw new Error(`Timed out waiting for ${what}.`);
+    if (Date.now() - start > ms) throw new Error(`Timed out waiting for ${what}.${detail ? ` ${detail()}` : ""}`);
     await sleep(10);
   }
 }
@@ -1201,20 +1202,17 @@ describe("query processes", () => {
 
   test("a query process whose parent is killed is gone within 2 s", async () => {
     const tempDir = mkdtempSync(join(root, "orphan-"));
+    // The parent starts a query process, writes its pid, and stays until it is killed. It writes the pid as text:
+    // console.log would print the number in colour whenever FORCE_COLOR is set, as node --test sets it for every
+    // file when run in a colour terminal, and the pid would never be read.
     const code = `
       import { forkChild } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "../src/data/child/fork.ts")).href)};
       const child = forkChild(${JSON.stringify(QUERY_ENTRY)}, { heapMb: 64, tempDir: ${JSON.stringify(tempDir)}, resultPipe: true });
-      child.on("spawn", () => console.log(child.pid));
+      child.on("spawn", () => process.stdout.write(\`\${child.pid}\\n\`));
       setInterval(() => {}, 1000);
     `;
     const parent = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
-    let out = "";
-    parent.stdout.on("data", (b: Buffer) => {
-      out += b.toString();
-    });
-    await until("the query process to start", () => /\d+\n/.test(out), 10_000);
-    const pid = Number(out.trim());
-    const alive = () => {
+    const alive = (pid: number) => {
       try {
         process.kill(pid, 0);
         return true;
@@ -1222,16 +1220,41 @@ describe("query processes", () => {
         return false;
       }
     };
-    // Give its watchdog time to start.
-    await sleep(300);
-    assert.ok(alive());
-    parent.kill("SIGKILL");
-    const killed = Date.now();
+    let pid: number | null = null;
+    // The parent and its query process go whatever happens here: either left running would hold this file open.
     try {
-      await until("the orphan to exit", () => !alive(), 2500);
+      let out = "";
+      parent.stdout.setEncoding("utf8");
+      parent.stdout.on("data", (chunk: string) => {
+        out += chunk;
+      });
+      let ended: string | null = null;
+      parent.once("exit", (exitCode, signal) => {
+        ended = `exited (${exitCode ?? signal})`;
+      });
+      parent.once("error", (e: NodeJS.ErrnoException) => {
+        ended = `couldn't be started (${e.code ?? e.message})`;
+      });
+      await until(
+        "the parent to start its query process",
+        () => /^\d+\n/.test(out) || ended !== null,
+        10_000,
+        () => `It wrote ${JSON.stringify(out)}.`,
+      );
+      const written = /^(\d+)\n/.exec(out);
+      assert.ok(written, `The parent ${ended} before starting a query process.`);
+      const child = Number(written[1]);
+      pid = child;
+      // Give its watchdog time to start.
+      await sleep(300);
+      assert.ok(alive(child), "the query process runs");
+      parent.kill("SIGKILL");
+      const killed = Date.now();
+      await until("the orphan to exit", () => !alive(child), 2500);
       assert.ok(Date.now() - killed <= 2500);
     } finally {
-      if (alive()) process.kill(pid, "SIGKILL");
+      parent.kill("SIGKILL");
+      if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
     }
   });
 

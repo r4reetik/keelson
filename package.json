@@ -22,7 +22,7 @@
     "docs": "node scripts/docs.ts",
     "release": "node scripts/release.ts release",
     "sync": "node scripts/release.ts sync",
-    "test": "node --test --test-reporter=spec --test-timeout=300000 'test/**/*.test.ts'",
+    "test": "node --import ./test/helpers/file-process.ts --test --test-reporter=spec --test-timeout=300000 --test-force-exit 'test/**/*.test.ts'",
     "check": "npm run typecheck && npm run lint && npm test",
     "start": "node dist/bin.js"
   },

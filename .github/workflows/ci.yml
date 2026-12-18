@@ -32,7 +32,11 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
+      # In colour, as in a terminal, where node --test sets FORCE_COLOR in every test file. A test that read a child's
+      # output passed here and failed in every run from a terminal, releases included (test/test-runner.test.ts).
       - run: npm test
+        env:
+          FORCE_COLOR: "1"
       - run: npm run build
 
   postgres:
@@ -71,6 +75,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+        env:
+          FORCE_COLOR: "1"
 
   docker:
     runs-on: ubuntu-latest
