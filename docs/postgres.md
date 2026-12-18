@@ -34,7 +34,10 @@ differences in SQL are in [data.md](data.md#sqlite-and-postgresql).
 
 ## What you need
 
-- **PostgreSQL 16 or later**, reached directly: not through a connection pooler such as PgBouncer or RDS Proxy.
+- **PostgreSQL 16 or later, in a version PostgreSQL still supports** (16 to 19 today, by
+  [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/)), reached directly: not through a
+  connection pooler such as PgBouncer or RDS Proxy. PostgreSQL 15 is still supported by PostgreSQL itself, but lacks
+  the role options Keelson uses to keep each query role to the reader role alone.
 - **A database of its own**, owned by a role Keelson signs in as. That role needs `CREATEROLE` and shouldn't be a
   superuser. The database must use UTF8 and have no extensions besides `plpgsql`. One Keelson per database.
 - **Passwords checked with SCRAM-SHA-256.** Keelson never sends an MD5 or plain-text password.
