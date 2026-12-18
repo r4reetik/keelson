@@ -4,6 +4,7 @@ import { getHeapStatistics } from "node:v8";
 import type { Store } from "./db.ts";
 import type { Change } from "./changes.ts";
 import { deleteOrphans } from "./findings.ts";
+import { forgetOwnAddresses } from "./own-addresses.ts";
 import type { ScanRecord, ScanSummaryRecord } from "./rows.ts";
 import type { Result, CategoryTotals } from "../core/types.ts";
 import type { ScanSnapshot } from "../shared/api.ts";
@@ -186,6 +187,7 @@ export class ScanRepo {
   forget(): void {
     this.#latest.clear();
     this.#kept = 0;
+    forgetOwnAddresses(this.#s);
   }
 
   #drop(accountId: string, e = this.#latest.get(accountId)): void {

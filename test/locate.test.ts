@@ -7,7 +7,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { locate, portsOf, type EntityScan, type LocateInput } from "../src/server/locate.ts";
-import type { ScanSnapshot } from "../src/shared/api.ts";
+import { exposedAddresses, type ScanSnapshot } from "../src/shared/api.ts";
+import { AddressBook, type HeldAddress } from "../src/shared/known-addresses.ts";
 
 const HELD = "203.0.113.10";
 const OUTSIDER = "198.51.100.20";
@@ -143,6 +144,43 @@ test("an address no connected account holds is outside the entity, and one an ac
   assert.match(released.steps[1].value, /released, around 2026-11-01/);
   const unknown = locate(finding({ resource: "x", detail: `Points to ${OUTSIDER}.` }), [cloudflare]).items;
   assert.deepEqual(unknown, [], "with no cloud listing its addresses, there is nothing to conclude");
+});
+
+test("an address that is the entity's own outside its clouds says what it is for, and who else may be behind it", () => {
+  const own = (seen: boolean): HeldAddress => ({
+    ip: OUTSIDER,
+    what: seen ? "CI runner desk-1" : "Cloudflare Gateway's dedicated egress",
+    region: "",
+    kind: seen ? "runner" : "egress",
+    accountId: "elsewhere",
+    account: "Example",
+    ...(seen ? { seen: true as const } : {}),
+  });
+  const at = (h: HeldAddress, f = finding({ resource: "rule", detail: `Admits ${OUTSIDER}.` })) => locate(f, SCANS, new AddressBook([], [], [h])).items[0];
+  const egress = at(own(false));
+  assert.deepEqual([egress.status, egress.summary], ["found", `Cloudflare Gateway's dedicated egress goes out through ${OUTSIDER} (Example)`]);
+  assert.deepEqual(egress.steps, [], "not also that no account holds it");
+  const runner = at(own(true));
+  assert.equal(runner.status, "outside");
+  assert.equal(
+    runner.summary,
+    `CI runner desk-1 connects from ${OUTSIDER} (Example). No connected account holds the address, so others may connect from it too`,
+  );
+  // The finding's own account: the finding already says.
+  assert.equal(at({ ...own(false), accountId: finding({}).accountId }), undefined);
+  // What a cloud holds is said as before.
+  assert.match(at({ ...own(true), ip: HELD }, finding({ resource: "rule", detail: `Admits ${HELD}.` })).summary, /^Alibaba Cloud: ECS instance win-1/);
+});
+
+test("the addresses a resource has aren't the ones it lets in", () => {
+  assert.deepEqual(exposedAddresses("Public address 203.0.113.7, authorized 198.51.100.90/32, 198.51.100.9"), ["203.0.113.7"]);
+  assert.deepEqual(exposedAddresses("Public address 203.0.113.7, 203.0.113.8, but its subnet's route table sends 198.51.100.0/24 elsewhere"), [
+    "203.0.113.7",
+    "203.0.113.8",
+  ]);
+  assert.deepEqual(exposedAddresses("External address 203.0.113.7 on tcp 443"), ["203.0.113.7"]);
+  for (const none of ["Public endpoint, whitelist 0.0.0.0/0", "Public address on each task", "Anyone can read it", null])
+    assert.deepEqual(exposedAddresses(none), []);
 });
 
 test("a CNAME goes to the load balancer it names, and one to another company's service is outside", () => {

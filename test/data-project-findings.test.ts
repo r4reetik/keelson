@@ -314,7 +314,7 @@ describe("rows the pages answer", () => {
         const ranges = rowsOf(tables, "finding_ranges").filter((r) => r.fingerprint === f.fingerprint);
         assert.deepEqual(
           ranges.map((r) => ({ range: r.cidr, labels: r.labels, whole: r.whole })),
-          f.admits?.ranges ?? [],
+          (f.admits?.ranges ?? []).map(({ range, labels, whole }) => ({ range, labels, whole })),
         );
         if (t) triaged++;
         if (f.admits) labelled++;

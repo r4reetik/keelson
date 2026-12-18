@@ -95,7 +95,7 @@ export const rangeColumns = (source: string): ColumnDef[] => [
   col(
     "labels",
     "json",
-    'Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors\' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them) and the tags of the known addresses the entity sees.',
+    'Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors\' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them), "Own NAT gateway", "Own CI runner", "Own egress address", "Own address" and "Own network" for the entity\'s own public addresses (own_addresses), and the tags of the known addresses the entity sees.',
     "computed: AddressBook(entity).admits(ranges).ranges[].labels",
     {
       role: "labels",
@@ -104,7 +104,7 @@ export const rangeColumns = (source: string): ColumnDef[] => [
   col(
     "whole",
     "boolean",
-    "Every address in the range is in a known address or a built-in range. False when part of it is Unknown.",
+    "Every address in the range is in a known address or a built-in range, or is one of the entity's own. False when part of it is Unknown.",
     "computed: AddressBook(entity).admits(ranges).ranges[].whole",
   ),
 ];

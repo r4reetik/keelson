@@ -687,7 +687,7 @@ export function ownOrigins(inv: AwsInventory): AwsOrigin[] | null {
 }
 
 /** What an interface or instance is, as AWS's checks name it. */
-function resourceOf(r: AwsRegion, kind: string, owner: string | null, id: string): string {
+export function resourceOf(r: AwsRegion, kind: string, owner: string | null, id: string): string {
   const inst = kind === "instance" ? r.instances?.find((x) => x.id === owner) : undefined;
   if (inst) return `instance ${inst.name ? `${inst.name} (${inst.id})` : inst.id}`;
   // "ELB app/web-alb/0001" names the load balancer an interface belongs to.

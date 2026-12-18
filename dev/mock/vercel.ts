@@ -8,6 +8,7 @@
 // the Cloudflare mock, the data is deliberately imperfect so every check family
 // has something to find, and dates are relative to now on the mocks' clock (./clock.ts).
 
+import { MOCK_OWN } from "./addresses.ts";
 import { mockNow } from "./clock.ts";
 
 import { EXISTS, mockDoh, NXDOMAIN, type MockDoh } from "./dns.ts";
@@ -356,6 +357,8 @@ export function installMockVercel(o: MockOptions = {}): () => void {
     if (path === "/v8/certs") return json({ certs: data?.certs ?? [], pagination: { count: data?.certs.length ?? 0, next: null, prev: null } });
     if (path === "/v1/drains") return json({ drains: data?.drains ?? [] });
     if (path === "/v1/webhooks") return json(data?.webhooks ?? []);
+    if (path === "/v1/connect/networks")
+      return json(teamId ? [{ id: "net_mock", name: "payments", region: "iad1", status: "ready", egressIpAddresses: [MOCK_OWN.vercel] }] : []);
     if (path === "/v1/integrations/configurations")
       return json(
         teamId

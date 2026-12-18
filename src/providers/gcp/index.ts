@@ -4,6 +4,7 @@
 
 import { collectGcp } from "./inventory.ts";
 import { scanGcpImages } from "./images.ts";
+import { addressHolders, machines } from "./holders.ts";
 import { evaluateGcp } from "./engine.ts";
 import { GCP_CHECKS } from "./catalog.ts";
 import { GcpClient } from "./client.ts";
@@ -38,6 +39,8 @@ export const gcp: Provider = {
           links: gcpLinks(inv),
           ownedDomains: hostedDomains(inv),
           addressHistory: history,
+          addressHolders: addressHolders(inv),
+          machines: machines(inv),
           images: inv.containerImages?.snapshot,
           securityCenter: evaluation.securityCenter,
         },

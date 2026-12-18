@@ -7,6 +7,7 @@
 
 import { createHash } from "node:crypto";
 import { accountIdOf } from "../../src/providers/gitlab/client.ts";
+import { MOCK_OWN } from "./addresses.ts";
 import { installMockAnchore } from "./anchore.ts";
 import { installMockTrivy, type MockTrivyOptions } from "./trivy.ts";
 import { mockNow } from "./clock.ts";
@@ -172,6 +173,34 @@ const MEMBERS = [
   user("group_42_bot_0123abcd", 50),
 ];
 
+const runner = (id: number, description: string, runner_type: string, o: Record<string, unknown> = {}) => ({
+  id,
+  description,
+  runner_type,
+  ip_address: "",
+  active: true,
+  paused: false,
+  online: true,
+  status: "online",
+  ...o,
+});
+// The group's own: one online at an address of its own, with a second machine that stopped; one that is offline; one paused.
+// And the instance's, whose machines only its administrators see.
+const RUNNERS = [
+  runner(90, "desk-runner", "group_type"),
+  runner(91, "old-runner", "group_type", { online: false, status: "offline" }),
+  runner(92, "paused-runner", "group_type", { paused: true }),
+  runner(93, "shared-runner", "instance_type"),
+];
+const MANAGERS: Record<number, unknown[]> = {
+  90: [
+    { id: 1, system_id: "s_1", status: "online", ip_address: MOCK_OWN.gitlabRunner },
+    { id: 2, system_id: "s_2", status: "offline", ip_address: "198.51.100.98" },
+  ],
+  // On the instance's own network: an address nobody outside comes from.
+  94: [{ id: 3, system_id: "s_3", status: "online", ip_address: "10.4.0.9" }],
+};
+
 /** Answers requests to the mock instance. Returns a function that puts the real fetch back. */
 export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
   const real = globalThis.fetch;
@@ -228,6 +257,11 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
     if (path === `/groups/${GROUP_ID}/members/all`) return paged(MEMBERS);
     if (path === `/groups/${GROUP_ID}/hooks`) return !premium ? fail(404, "404 Not Found") : owner ? paged([]) : fail(403, "403 Forbidden");
     if (path === `/groups/${GROUP_ID}/projects`) return paged(PROJECTS.map((p) => p.body));
+    if (path === `/groups/${GROUP_ID}/runners`)
+      return owner ? paged(RUNNERS.filter((r) => r.runner_type === url.searchParams.get("type"))) : fail(403, "403 Forbidden");
+    const machines = /^\/runners\/(\d+)\/managers$/.exec(path);
+    // An instance runner's machines are told only to the instance's administrators.
+    if (machines) return machines[1] === "93" ? fail(403, "403 Forbidden") : paged(MANAGERS[Number(machines[1])] ?? []);
     const m = /^\/projects\/(\d+)(\/.*)?$/.exec(path);
     const p = m ? (PROJECTS.find((x) => x.body.id === Number(m[1])) ?? bulk.find((x) => x.body.id === Number(m[1]))) : undefined;
     if (!m || !p) return fail(404, "404 Not Found");
@@ -237,7 +271,8 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
     if (rest === "/approval_rules") return premium ? paged(p.approvalRules) : fail(404, "404 Not Found");
     if (rest === "/approvals") return premium ? json(p.approvals) : fail(404, "404 Not Found");
     // Maintainers and up only.
-    if (["/hooks", "/deploy_keys", "/deploy_tokens", "/pages/domains"].includes(rest) && !owner) return fail(403, "403 Forbidden");
+    if (["/hooks", "/deploy_keys", "/deploy_tokens", "/pages/domains", "/runners"].includes(rest) && !owner) return fail(403, "403 Forbidden");
+    if (rest === "/runners") return paged(p.body.id === 1 ? [runner(94, "web-docs", "project_type")] : []);
     if (rest === "/hooks") return paged(p.hooks);
     if (rest === "/deploy_keys") return paged(p.keys);
     if (rest === "/deploy_tokens") return paged(p.tokens);

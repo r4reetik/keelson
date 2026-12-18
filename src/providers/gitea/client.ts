@@ -136,10 +136,17 @@ export class GiteaClient {
     }
   }
 
-  /** Every page of a list, or null (and a coverage gap) when it couldn't be read. `optional`: a 404 is an empty list, for what an older Gitea doesn't have. */
-  async list<T = Json>(source: GiteaSourceKey, path: string, { max = 10_000, optional = false } = {}): Promise<T[] | null> {
+  /**
+   * Every page of a list, or null (and a coverage gap) when it couldn't be read. `optional`: a 404 is an empty list, for
+   * what an older Gitea doesn't have. `key` picks the list out of a wrapped body ({ runners: [...], total_count }).
+   */
+  async list<T = Json>(
+    source: GiteaSourceKey,
+    path: string,
+    { max = 10_000, optional = false, key }: { max?: number; optional?: boolean; key?: string } = {},
+  ): Promise<T[] | null> {
     try {
-      const out = await this.#pages(path, max);
+      const out = await this.#pages(path, max, key);
       this.note(source, true);
       return out as T[];
     } catch (e) {
@@ -177,12 +184,14 @@ export class GiteaClient {
    * over at the first page that isn't full, or that repeats the one before: some lists aren't paged at all and answer
    * every page with everything.
    */
-  async #pages(path: string, max: number): Promise<Json[]> {
+  async #pages(path: string, max: number, key?: string): Promise<Json[]> {
     const out: Json[] = [];
     const size = await this.#pageSize();
     let last = "";
     for (let page = 1; out.length < max && page <= 400; page++) {
-      const { body, total } = await this.#send(`${path}${path.includes("?") ? "&" : "?"}page=${page}&limit=${size}`, true);
+      const { body: answer, total: counted } = await this.#send(`${path}${path.includes("?") ? "&" : "?"}page=${page}&limit=${size}`, true);
+      const body = key ? answer?.[key] : answer;
+      const total = key && typeof answer?.total_count === "number" ? answer.total_count : counted;
       const items: Json[] = Array.isArray(body) ? body : [];
       const text = JSON.stringify(items);
       if (!items.length || text === last) break;

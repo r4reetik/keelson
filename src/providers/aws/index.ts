@@ -12,6 +12,7 @@ import { collectAws } from "./inventory.ts";
 import { withOrgLimits } from "./limits.ts";
 import { scanAwsImages } from "./images.ts";
 import { scanAwsHosts } from "./hosts.ts";
+import { addressHolders, machines } from "./holders.ts";
 import { readChanges } from "./changes.ts";
 import { evaluateAws } from "./engine.ts";
 import { AWS_CHECKS } from "./catalog.ts";
@@ -60,6 +61,8 @@ export const aws: Provider = {
           links: awsLinks(inv),
           ownedDomains: hostedDomains(inv),
           addressHistory: history,
+          addressHolders: addressHolders(inv),
+          machines: machines(inv),
           images: inv.images?.snapshot,
           securityCenter: evaluation.securityCenter,
           changes,

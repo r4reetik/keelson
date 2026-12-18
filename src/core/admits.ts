@@ -6,6 +6,7 @@
 // internet". Ranges are configuration, not secrets; labels are never stored.
 
 import type { AwsOrigin } from "../shared/api.ts";
+import { coveredBy, parseCidr, type Cidr } from "../shared/cidr.ts";
 import { CLOUDFLARE_RANGES, inCloudflare, isInternal } from "./cloudflare-ranges.ts";
 
 /** At most this many ranges per finding or origin: enough to name whose they are, without one rule filling a scan. */
@@ -40,6 +41,23 @@ export const originAdmits = (o: AwsOrigin): string[] => [
   ...(o.others ?? []),
   ...(o.web === "cloudflare" || o.cloudflare ? CLOUDFLARE_RANGES : []),
 ];
+
+/**
+ * Whether the only public ranges an origin's rules admit besides Cloudflare's are addresses the entity itself holds (its
+ * NAT gateways, its servers): nobody else can reach it directly. Never when the list of ranges was cut short.
+ */
+export function admitsOnlyOwn(o: AwsOrigin, own: Cidr[]): boolean {
+  const others = o.others ?? [];
+  return (
+    o.web === "other" &&
+    others.length > 0 &&
+    others.length < MAX_ORIGIN_OTHERS &&
+    others.every((range) => {
+      const r = parseCidr(range);
+      return !!r && coveredBy(r, own);
+    })
+  );
+}
 
 const MAX_LINK_RANGES = 50;
 

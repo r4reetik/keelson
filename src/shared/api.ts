@@ -8,7 +8,7 @@ import type { ProviderId } from "./providers.ts";
 import type { Role } from "./roles.ts";
 import type { ImageBuildLink, ImagesSnapshot, WorkloadLink } from "./images.ts";
 import type { ScannerToolKey } from "./tools.ts";
-import type { AdmitsView } from "./known-addresses.ts";
+import type { AddressHolder, AdmitsView, CloudMachine } from "./known-addresses.ts";
 import type { SightingsView } from "./sightings.ts";
 import type { ChangesView, LastChange } from "./changes.ts";
 import type { AttackChain, AttackRating, IdentityReach } from "./attack.ts";
@@ -828,6 +828,17 @@ export interface ScanSnapshot {
   surface?: SurfaceView;
   /** AWS and Alibaba Cloud: the public addresses the account held at its last complete scan, and the ones seen to leave it since. */
   addressHistory?: AddressHistory;
+  /**
+   * Each public address the account has and what it is for, so a rule that lets one in can be said to let in the entity's
+   * own machines: what a cloud account holds, GitHub's larger runners and GitLab's, Cloudflare Gateway's dedicated egress
+   * and locations and the tunnels' connectors, Vercel's Secure Compute networks. From all a scan could read, even when
+   * other parts refused it.
+   */
+  addressHolders?: AddressHolder[];
+  /** AWS, Alibaba Cloud and Google Cloud: the machines whose public addresses are known, by the names a CI runner on one could carry. */
+  machines?: CloudMachine[];
+  /** GitHub, GitLab and Gitea: the names of the self-hosted CI runners the platform gives no address for. */
+  runners?: string[];
   /** AWS: who last changed the resources of the scan's failing findings, from CloudTrail's event history (src/providers/aws/changes.ts). */
   changes?: ChangesView;
   /** Domains the account owns, when no other part of the snapshot lists them (AWS's public hosted zones, Alibaba Cloud DNS's domains). */
@@ -1320,6 +1331,17 @@ export interface ResourceRow {
    */
   byId?: true;
 }
+
+const IPV4 = /\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b/g;
+
+/**
+ * The addresses a row's exposure line says are its own: "Public address 203.0.113.7, 203.0.113.8". What follows is about
+ * others: the networks a database lets in ("…, authorized 198.51.100.0/24"), or why nobody gets through ("…, but …").
+ */
+export const exposedAddresses = (exposure: string | null): string[] =>
+  exposure && /^(Public address|External address|Internet-facing at)/.test(exposure)
+    ? (exposure.split(/, (?:authorized|whitelist|but)\b/)[0].match(IPV4) ?? [])
+    : [];
 
 /** A listener's `blocked`, from whether the internet reaches it: absent when that isn't known, never false for it. */
 export const blockedOf = (reaches: boolean | null): Pick<AwsListenerLink, "blocked"> => (reaches === null ? {} : { blocked: !reaches });

@@ -146,6 +146,8 @@ export interface AlibabaSecurityGroup {
 export interface AlibabaInstance {
   id: string;
   name: string | null;
+  /** Its hostname, which a CI runner on it is called by default. Absent in older scans. */
+  hostname?: string | null;
   running: boolean;
   publicIp: string | null;
   privateIp: string | null;
@@ -165,6 +167,13 @@ export interface AlibabaInstance {
   role: string | null;
   /** The kind of credential found in its start-up script (user data). null: none. undefined: not read. The script itself is never kept. */
   userDataSecret: string | null | undefined;
+}
+
+/** An EIP and what it is bound to, in the VPC API's words ("EcsInstance", "SlbInstance", "Nat", "HaVip", "NetworkInterface"). */
+export interface AlibabaEip {
+  ip: string;
+  name: string | null;
+  boundTo: { type: string; id: string } | null;
 }
 
 /** A network interface or address holder: what a security group is really attached to, and whether it has a public address. */
@@ -382,6 +391,8 @@ export interface AlibabaRegion {
   interfaces: AlibabaInterface[] | null;
   /** EIPs the account holds in the region, bound or not. */
   addresses: string[] | null;
+  /** The same EIPs with what each is bound to (holders.ts). Undefined in scans from before it was kept. */
+  eips?: AlibabaEip[] | null;
   disks: AlibabaDisk[] | null;
   /** Disks are encrypted by default; null when unknown. */
   diskEncryptionByDefault: boolean | null;

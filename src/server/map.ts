@@ -20,6 +20,7 @@
 
 import { PROVIDER_INFO, type ProviderId } from "../shared/providers.ts";
 import {
+  exposedAddresses,
   LINK_PROVIDER,
   namedBy,
   namedById,
@@ -35,7 +36,7 @@ import {
 } from "../shared/api.ts";
 import type { ImageBuildRef, WorkloadLink, WorkloadRow } from "../shared/images.ts";
 import type { MapColumn, MapEdge, MapFinding, MapNode, MapReach, MapSource, MapView, MapVulns } from "../shared/map.ts";
-import { BUILT_IN, sortLabels, type AddressBook } from "../shared/known-addresses.ts";
+import { BUILT_IN, isOwnLabel, onlyOwn, sortLabels, type AddressBook } from "../shared/known-addresses.ts";
 import { countBySeverity, emptyCounts, SEVERITY_WEIGHT } from "../shared/severity.ts";
 import { alibabaEndpointOf, awsEndpointOf, gcpEndpointOf } from "../core/links.ts";
 import { isInternal } from "../core/cloudflare-ranges.ts";
@@ -149,10 +150,6 @@ function columnOf(row: ResourceRow): MapColumn | null {
       return null;
   }
 }
-
-/** The addresses a row's exposure line names: "Public address 203.0.113.7", "External address 203.0.113.7, 203.0.113.8". */
-const addressesIn = (exposure: string | null): string[] =>
-  exposure && /^(Public address|External address|Internet-facing at)/.test(exposure) ? (exposure.match(IPV4) ?? []) : [];
 
 /**
  * Whether a row's exposure is decided by address ranges (a server's security groups, a database's whitelist): then
@@ -269,7 +266,7 @@ export function mapStructure({ scans, workloads, buildersOf }: MapInput): MapStr
         match: { by: "resource", accountId: s.accountId, zone: row.region, id: row.id, name: row.name, byId: row.byId },
         ...(row.guardedBy?.length ? { guardedBy: row.guardedBy } : {}),
       });
-      for (const ip of addressesIn(row.exposure)) byAddress.set(ip, d.node.id);
+      for (const ip of exposedAddresses(row.exposure)) byAddress.set(ip, d.node.id);
       if (column === "compute") {
         byInstance.set(`${s.accountId}|${row.id}`, d.node.id);
         byFunction.set(`${s.accountId}|${row.region}|${row.name}`.toLowerCase(), d.node.id);
@@ -1056,7 +1053,15 @@ export function guardedThings(structure: MapStructure, f: Pick<Finding, "account
 }
 
 const sourceKind = (label: string): MapSource["kind"] =>
-  label === BUILT_IN.internet ? "internet" : label === BUILT_IN.cloudflare ? "cloudflare" : label === BUILT_IN.unknown ? "unknown" : "known";
+  label === BUILT_IN.internet
+    ? "internet"
+    : label === BUILT_IN.cloudflare
+      ? "cloudflare"
+      : label === BUILT_IN.unknown
+        ? "unknown"
+        : isOwnLabel(label)
+          ? "own"
+          : "known";
 
 /**
  * The map as it reads now: the structure, with who each thing lets in by the entity's known addresses and its open
@@ -1081,18 +1086,21 @@ export function mapView(structure: MapStructure, book: AddressBook, findings: Fi
   const spelled = new Map<string, string>();
   let nodes = structure.drafts.map((d, at): MapNode => {
     const reach = new Map<string, Set<string>>();
-    const let_in = (label: string, how: string[]) => {
+    // Sources someone outside the entity is behind: the others are only its own public addresses.
+    const outside = new Set<string>();
+    const let_in = (label: string, how: string[], own = false) => {
       // Tags are the same whatever their capitals: the first spelling seen names the source.
       const source = spelled.get(label.toLowerCase()) ?? label;
       spelled.set(label.toLowerCase(), source);
       const set = reach.get(source) ?? new Set<string>();
       for (const h of how) set.add(h);
       reach.set(source, set);
+      if (!own) outside.add(source);
     };
     if (d.exposed) {
       for (const f of d.fixed) let_in(f.source, f.how);
       for (const r of book.admits(d.ranges)?.ranges ?? [])
-        for (const label of r.labels) if (label !== BUILT_IN.private) let_in(label, label === BUILT_IN.internet ? [] : [r.range]);
+        for (const label of r.labels) if (label !== BUILT_IN.private) let_in(label, label === BUILT_IN.internet ? [] : [r.range], onlyOwn(r, label));
       // What a scan saw open to anyone, where its ranges don't say so (a scan from before ranges were kept).
       if (d.node.open.length && d.node.column !== "edge" && !reach.has(BUILT_IN.internet)) let_in(BUILT_IN.internet, []);
       const anyone = reach.get(BUILT_IN.internet);
@@ -1103,7 +1111,7 @@ export function mapView(structure: MapStructure, book: AddressBook, findings: Fi
       ...d.node,
       // Only what the internet can reach is "open to anyone": a rule open to anyone on a thing nobody outside reaches isn't.
       open: reach.has(BUILT_IN.internet) ? d.node.open : [],
-      reach: sortLabels(reach.keys()).map((source) => ({ source, how: [...reach.get(source)!] })),
+      reach: sortLabels(reach.keys()).map((source) => ({ source, how: [...reach.get(source)!], ...(outside.has(source) ? {} : { own: true as const }) })),
       findings: mine.length ? countBySeverity(mine) : emptyCounts(),
       top: mine.slice(0, TOP_FINDINGS).map((f): MapFinding => ({ fingerprint: f.fingerprint, checkId: f.checkId, title: f.title, severity: f.severity })),
       findingsHref: mine.length ? hrefOf(d.match) : null,
@@ -1141,11 +1149,16 @@ export function mapView(structure: MapStructure, book: AddressBook, findings: Fi
   }
 
   const reaches = new Map<string, number>();
-  for (const n of nodes) for (const r of n.reach) reaches.set(r.source, (reaches.get(r.source) ?? 0) + 1);
-  // The internet first, then Cloudflare, then the names people gave, then addresses nobody named.
-  const rank = (s: MapSource) => ({ internet: 0, cloudflare: 1, known: 2, unknown: 3 })[s.kind];
+  const shared = new Set<string>();
+  for (const n of nodes)
+    for (const r of n.reach) {
+      reaches.set(r.source, (reaches.get(r.source) ?? 0) + 1);
+      if (!r.own && isOwnLabel(r.source)) shared.add(r.source);
+    }
+  // The internet first, then Cloudflare, then the names people gave, the entity's own addresses, and addresses nobody named.
+  const rank = (s: MapSource) => ({ internet: 0, cloudflare: 1, known: 2, own: 3, unknown: 4 })[s.kind];
   const sources = [...reaches]
-    .map(([label, n]): MapSource => ({ label, kind: sourceKind(label), reaches: n }))
+    .map(([label, n]): MapSource => ({ label, kind: sourceKind(label), reaches: n, ...(shared.has(label) ? { shared: true as const } : {}) }))
     .sort((a, b) => rank(a) - rank(b) || b.reaches - a.reaches || a.label.localeCompare(b.label));
   return { sources, nodes, edges, notes: structure.notes };
 }

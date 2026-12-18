@@ -20,10 +20,30 @@ import type {
 } from "../../shared/api.ts";
 import type { ProviderId } from "../../shared/providers.ts";
 import { displayName } from "../../shared/scope.ts";
+import { parseCidr } from "../../shared/cidr.ts";
+import { joinOwn } from "../../store/own-addresses.ts";
 import type { Account } from "../../store/repo.ts";
-import { absent, canonicalIp, host, isoTime, Keyed, KeyMaker, missing, out, plural, present, projector, refusedCause, type Status } from "./inventory.ts";
+import {
+  absent,
+  appliesTo,
+  canonicalIp,
+  host,
+  isoTime,
+  Keyed,
+  KeyMaker,
+  missing,
+  out,
+  plural,
+  present,
+  projector,
+  refusedCause,
+  tableDef,
+  type Status,
+} from "./inventory.ts";
 import { resourceKeyFinder } from "./keys.ts";
-import type { ProjectorSet, TableOutput } from "./types.ts";
+import { byAccount } from "./entity.ts";
+import { NOT_SCANNED } from "./core.ts";
+import type { EntityInput, EntityProjector, ProjectorSet, TableOutput } from "./types.ts";
 
 // ── DNS ─────────────────────────────────────────────────────────────────────────────
 
@@ -141,6 +161,45 @@ export const CLOUD_LISTS: Readonly<
 };
 
 const CLOUD_TABLES = ["public_addresses", "address_open_rules", "address_ranges", "released_addresses", "origins", "origin_ranges", "endpoints"] as const;
+
+/**
+ * `own_addresses`, in the entity pass: what holds each public address, as the pages read it (joinOwn in
+ * src/store/own-addresses.ts), since a runner GitHub only names is found among the entity's cloud machines. Kept for
+ * every region and source a scan could read, so a refused one makes it partial, not unknown.
+ */
+const own: EntityProjector = {
+  tables: ["own_addresses"],
+  *project(input: EntityInput): Iterable<TableOutput & { accountId: string }> {
+    const def = tableDef("own_addresses");
+    const held = byAccount(
+      joinOwn(
+        input.accounts.flatMap((a) => {
+          const snap = input.scans.get(a.id)?.snap;
+          return snap ? [{ id: a.id, name: "", parts: snap }] : [];
+        }),
+      ),
+    );
+    for (const a of input.accounts) {
+      if (!appliesTo(def, a.provider)) continue;
+      const snap = input.scans.get(a.id)?.snap;
+      const rows = new Keyed("own_addresses");
+      if (!snap) {
+        yield { accountId: a.id, ...missing(rows, NOT_SCANNED) };
+        continue;
+      }
+      // Gitea names its runners and nothing else, so either list says the scan kept this.
+      if (!snap.addressHolders && !snap.runners) {
+        yield { accountId: a.id, ...missing(rows, absent(snap, def)) };
+        continue;
+      }
+      for (const h of held.get(a.id) ?? []) {
+        const range = parseCidr(h.ip);
+        if (range) rows.add({ cidr: range.text, ip: canonicalIp(h.ip), location: h.region, held_by: h.what, kind: h.kind, exclusive: !h.seen });
+      }
+      yield { accountId: a.id, ...out(rows, present(snap, def, { regions: true })) };
+    }
+  },
+};
 
 const cloud = projector("network", CLOUD_TABLES, (input, snap) => {
   const lists = CLOUD_LISTS[input.account.provider as keyof typeof CLOUD_LISTS];
@@ -576,4 +635,5 @@ const surface = projector("network", SURFACE_TABLES, (input, snap) => {
 
 export const projectors: ProjectorSet = {
   account: [dns, cloud, loadBalancers, apis, surface],
+  entity: [own],
 };

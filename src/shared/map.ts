@@ -24,18 +24,25 @@ export type MapColumn = (typeof MAP_COLUMNS)[number]["id"];
 
 /** Who can reach things: a label of the known addresses (src/shared/known-addresses.ts). */
 export interface MapSource {
-  /** The label itself: "Internet", "Cloudflare", "Unknown", or a tag people gave. */
+  /** The label itself: "Internet", "Cloudflare", "Unknown", one of the entity's own addresses' labels, or a tag people gave. */
   label: string;
-  kind: "internet" | "cloudflare" | "unknown" | "known";
+  kind: "internet" | "cloudflare" | "unknown" | "known" | "own";
   /** How many things on the map let it in. */
   reaches: number;
+  /** On one of the entity's own labels: others may be behind it too, so it counts as outside somewhere on the map. */
+  shared?: true;
 }
 
 /** One source a thing lets in, and how: the ports anyone can reach, or the ranges of that label its rules name. */
 export interface MapReach {
   source: string;
   how: string[];
+  /** Only the entity's own public addresses are behind it (its NAT gateways, its servers): nobody from outside comes in this way. */
+  own?: true;
 }
+
+/** Who from outside a thing lets in: every source but the ones that are only the entity's own addresses. */
+export const fromOutside = (reach: readonly MapReach[]): MapReach[] => reach.filter((r) => !r.own);
 
 /** An open finding on a thing, in one line. */
 export interface MapFinding {

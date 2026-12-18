@@ -257,7 +257,7 @@ export function helperSql(schema: "keelson" | "keelson_next", n: PgNames): strin
   });
 }
 
-/** The USING expression exactly as pg_get_expr prints it (read on PostgreSQL 16; the CI job on 18 checks it there);
+/** The USING expression exactly as pg_get_expr prints it (read on PostgreSQL 16; CI's job on the newest version Keelson supports checks it there);
  *  null for a global table. Used by checkRelations. */
 export function policyText(t: TableDef): string | null {
   const accounts = "(account_id = ANY (keelson_private.scope_accounts_fold()))";

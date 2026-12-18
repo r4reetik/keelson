@@ -110,15 +110,15 @@ export class VercelClient {
 
   /**
    * Like get(), but a 404 means "not set up" (null) rather than unreadable (undefined),
-   * and isn't a coverage gap.
+   * and isn't a coverage gap. `absent`: the statuses that say so, where a plan without the feature answers another.
    */
-  async getOptional<T = Json>(source: VercelSourceKey, path: string): Promise<T | null | undefined> {
+  async getOptional<T = Json>(source: VercelSourceKey, path: string, absent: number[] = [404]): Promise<T | null | undefined> {
     try {
       const body = await this.raw(this.path(path));
       this.note(source, true);
       return body as T;
     } catch (e) {
-      if ((e as VercelError).status === 404) {
+      if (absent.includes((e as VercelError).status)) {
         this.note(source, true);
         return null;
       }

@@ -57,6 +57,13 @@ export interface SelfHostedRunner {
   groupId: number | null;
 }
 
+/** A larger runner GitHub hosts for the organization, with the address ranges only its jobs come from. */
+export interface HostedRunner {
+  name: string;
+  /** CIDR ranges, when it was given static addresses; empty without. */
+  ranges: string[];
+}
+
 /** An organization's runner group: which repositories may send jobs to its runners. */
 export interface RunnerGroup {
   id: number;
@@ -114,7 +121,7 @@ export interface GithubRepo {
   codeScanning: boolean | null;
   /** The Pages site: null when there is none, undefined when it couldn't be read. */
   pages: { cname: string | null; httpsEnforced: boolean | null } | null | undefined;
-  /** Public repositories only: the repository's own self-hosted runners; null when not read. */
+  /** The repository's own self-hosted runners; null when not read. */
   runners: SelfHostedRunner[] | null;
   /** Public repositories only: whether it has published a release; null when not read. */
   releases: boolean | null;
@@ -191,6 +198,8 @@ export interface GithubInventory {
   runnerGroups: RunnerGroup[] | null;
   /** The organization's self-hosted runners. */
   runners: SelfHostedRunner[] | null;
+  /** GitHub's larger runners; empty when the plan has none, null when unreadable, undefined in scans from before they were read. */
+  hostedRunners?: HostedRunner[] | null;
   repos: GithubRepo[];
   dependabot: DependabotAlert[] | null;
   codeScanning: CodeScanningAlert[] | null;

@@ -290,6 +290,7 @@ export class Scanner {
             disabledChecks: overrides.disabled,
             severityOverrides: overrides.severity,
             related: siblings.related,
+            ownAddresses: this.#repo.addresses.ownAddresses(account.entityId).flatMap((h) => (h.seen ? [] : [h.ip])),
           },
           onProgress: (p) => {
             this.state = { ...this.state, phase: p.phase, done: p.done ?? null, total: p.total ?? null };

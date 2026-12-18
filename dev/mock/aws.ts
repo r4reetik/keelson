@@ -11,7 +11,7 @@
 // are relative to now on the mocks' clock (./clock.ts). Answers are XML or JSON in
 // the shapes of the AWS API references.
 
-import { MOCK_KNOWN } from "./addresses.ts";
+import { MOCK_AWS_NAT_IP, MOCK_KNOWN, MOCK_OWN } from "./addresses.ts";
 import { installMockTrivy, MOCK_DIGEST, MOCK_KEV, type MockTrivyOptions } from "./trivy.ts";
 import { installMockAnchore } from "./anchore.ts";
 import { callerOf, createSession, getRole, machine, organizations, sessionOf, sts, stsWebIdentity } from "./aws-identity.ts";
@@ -79,6 +79,7 @@ const policy = (name: string) => x("PolicyName", name) + x("PolicyArn", `arn:aws
 
 const WORK = "eu-west-1";
 const VPC = "vpc-0a1b2c3d4e5f60001";
+const NAT = "nat-0mock000000000001";
 const SG = {
   web: "sg-0web0000000000001",
   admin: "sg-0admin00000000001",
@@ -487,6 +488,8 @@ export const MOCK_AWS_OLD_IP = "198.51.100.99";
 export const mockAws = {
   released: false,
   cloudflareOnly: false,
+  /** The NAT gateway was deleted and its address given back: the allowlists that still name it let in whoever gets it next. */
+  natGone: false,
   /** The web repository's build before the current one was pulled two days ago: something still runs it that Keelson can't see. */
   oldBuildPulled: false,
   /**
@@ -806,13 +809,13 @@ const instance = (
     ),
   );
 
-const eni = (id: string, groups: string[], o: { ip?: string; privateIp?: string; instance?: string; description?: string; subnet?: string }) =>
+const eni = (id: string, groups: string[], o: { ip?: string; privateIp?: string; instance?: string; description?: string; subnet?: string; type?: string }) =>
   x(
     "item",
     x("networkInterfaceId", id),
     x("subnetId", o.subnet ?? SUBNET.public),
     x("description", o.description ?? ""),
-    x("interfaceType", "interface"),
+    x("interfaceType", o.type ?? "interface"),
     x("groupSet", ...groups.map((g) => x("item", x("groupId", g)))),
     o.privateIp ? x("privateIpAddress", o.privateIp) : "",
     o.ip ? x("association", x("publicIp", o.ip)) : "",
@@ -921,6 +924,14 @@ const ec2: Record<string, (region: string) => string> = {
         ? [
             eni("eni-0web0000000000001", [SG.admin, SG.web], { ip: MOCK_AWS_IP, privateIp: "10.0.1.10", instance: WEB }),
             eni("eni-0worker00000000001", [SG.web], { instance: "i-0worker0000000001", subnet: SUBNET.private }),
+            mockAws.natGone
+              ? ""
+              : eni("eni-0nat0000000000001", [], {
+                  ip: MOCK_AWS_NAT_IP,
+                  privateIp: "10.0.1.20",
+                  description: `Interface for NAT Gateway ${NAT}`,
+                  type: "nat_gateway",
+                }),
             eni("eni-0alb0000000000001", [SG.web], { ip: LB_IP, description: "ELB app/web-alb/0001" }),
             eni("eni-0rds0000000000001", [SG.db], { ip: DB_IP, description: "RDSNetworkInterface" }),
             eni("eni-0reports0000000001", [SG.reports], { ip: MOCK_AWS_REPORTS_IP, privateIp: "10.0.3.10", instance: REPORTS, subnet: SUBNET.reports }),
@@ -976,8 +987,24 @@ const ec2: Record<string, (region: string) => string> = {
               "rtb-0private000000001",
               false,
               [SUBNET.private, SUBNET.batch],
-              [route("10.0.0.0/16", "gatewayId", "local"), route("0.0.0.0/0", "natGatewayId", "nat-0mock000000000001")],
+              [route("10.0.0.0/16", "gatewayId", "local"), route("0.0.0.0/0", "natGatewayId", NAT)],
             )
+        : "",
+    ),
+  // The private subnets' way out, whose address other clouds' allowlists name; and one being deleted, which holds nothing.
+  DescribeNatGateways: (r) =>
+    x(
+      "natGatewaySet",
+      r === WORK
+        ? x(
+            "item",
+            x("natGatewayId", NAT),
+            x("state", mockAws.natGone ? "deleted" : "available"),
+            x("connectivityType", "public"),
+            x("vpcId", VPC),
+            x("natGatewayAddressSet", x("item", x("publicIp", MOCK_AWS_NAT_IP), x("networkInterfaceId", "eni-0nat0000000000001"), x("privateIp", "10.0.1.20"))),
+            x("tagSet", x("item", x("key", "Name"), x("value", "egress"))),
+          ) + x("item", x("natGatewayId", "nat-0mock000000000009"), x("state", "deleted"), x("natGatewayAddressSet", x("item", x("publicIp", "198.51.100.91"))))
         : "",
     ),
   // The second Elastic IP is there until `mockAws.released` is set: then DNS that points at it is left dangling.
@@ -985,7 +1012,10 @@ const ec2: Record<string, (region: string) => string> = {
     x(
       "addressesSet",
       r === WORK
-        ? x("item", x("publicIp", MOCK_AWS_IP), x("allocationId", "eipalloc-0mock0001")) +
+        ? x("item", x("publicIp", MOCK_AWS_IP), x("allocationId", "eipalloc-0mock0001"), x("networkInterfaceId", "eni-0web0000000000001")) +
+            (mockAws.natGone
+              ? ""
+              : x("item", x("publicIp", MOCK_AWS_NAT_IP), x("allocationId", "eipalloc-0mock0003"), x("networkInterfaceId", "eni-0nat0000000000001"))) +
             (mockAws.released ? "" : x("item", x("publicIp", MOCK_AWS_OLD_IP), x("allocationId", "eipalloc-0mock0002")))
         : "",
     ),
@@ -1519,6 +1549,14 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
       ]);
     case "cloudtrail:GetTrailStatus":
       return { IsLogging: true };
+    // What EC2 doesn't list: a Lightsail instance (its answer names its key and user, which a scan must not keep) and an
+    // accelerator, at Global Accelerator's one endpoint.
+    case "lightsail:GetInstances":
+      return list("instances", [{ name: "old-blog", publicIpAddress: "198.51.100.97", username: "bitnami", sshKeyName: "mock-lightsail-key" }]);
+    case "lightsail:GetStaticIps":
+      return list("staticIps", [{ name: "old-blog-ip", ipAddress: "198.51.100.97", isAttached: true, attachedTo: "old-blog" }]);
+    case "globalaccelerator:ListAccelerators":
+      return { Accelerators: [{ Name: "shop", Status: "DEPLOYED", IpSets: [{ IpFamily: "IPv4", IpAddresses: [MOCK_OWN.accelerator] }] }] };
     // CloudTrail's event history: who last changed the database's security group and the public bucket.
     case "cloudtrail:LookupEvents": {
       const name = String((body.LookupAttributes as { AttributeValue?: string }[] | undefined)?.[0]?.AttributeValue ?? "");

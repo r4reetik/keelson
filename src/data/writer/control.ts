@@ -123,6 +123,8 @@ export interface ControlBatch {
   book(entityId: number): AddressBook;
   /** The same expression AddressRepo uses, then "|lists:" and the vendors' lists' version: either changing relabels. */
   addressesVersion(): string;
+  /** A hash of the entity's own public addresses, from its accounts' latest scans: it changes exactly when the labels they give do. "" for none. */
+  ownVersion(entityId: number): string;
 }
 
 /** As FindingRepo maps a triage row. */
@@ -305,6 +307,7 @@ export class ControlReader {
       },
       addressesVersion: () =>
         `${store.get<{ v: string }>("SELECT COUNT(*) || '|' || IFNULL(MAX(id), 0) || '|' || IFNULL(MAX(updated_at), '') AS v FROM known_addresses")?.v ?? ""}|lists:${listsVersion}`,
+      ownVersion: (entityId) => repo.addresses.ownVersion(entityId),
     };
     return fn(c);
   }

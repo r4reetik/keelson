@@ -9,6 +9,7 @@ import {
   installMockGitea,
   MOCK_GITEA_ACCOUNT,
   MOCK_GITEA_BASE,
+  MOCK_GITEA_RUNNER,
   MOCK_GITEA_SECRETS,
   MOCK_GITEA_SOURCE_CONTENT,
   MOCK_GITEA_SOURCE_FILE,
@@ -340,6 +341,12 @@ describe("a scan", () => {
     assert.ok(limited.snapshot.repos!.every((r) => r.protection === null));
   });
 
+  test("Actions runners are kept by name, all Gitea says of where they are", async () => {
+    mock({});
+    const out = await scan();
+    assert.deepEqual(out.snapshot.runners, [MOCK_GITEA_RUNNER], "one turned off takes no jobs");
+  });
+
   test("an older instance that ignores the two-factor question is never taken to say nobody has it", async () => {
     mock({ legacy: true });
     const out = await scan();
@@ -347,8 +354,10 @@ describe("a scan", () => {
     assert.equal(gap.ok, false);
     assert.match(gap.message!, /doesn't say who has two-factor/);
     assert.ok(!out.evaluation.results.some((r) => r.checkId === "TEI-001"));
-    // It has no push mirrors either: that is "none", not a gap.
+    // It has no push mirrors either, nor a list of runners: that is "none", not a gap.
     assert.equal(out.coverage.find((c) => c.key === "pushMirrors")!.ok, true);
+    assert.equal(out.coverage.find((c) => c.key === "runners")!.ok, true);
+    assert.deepEqual(out.snapshot.runners, []);
     assert.ok(!failed(out).some((f) => f.startsWith("TER-002")));
   });
 

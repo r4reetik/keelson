@@ -17,6 +17,7 @@ import {
   GitBranchIcon,
   GlobeIcon,
   GraphIcon,
+  HouseLineIcon,
   LockSimpleIcon,
   QuestionIcon,
   ShieldWarningIcon,
@@ -24,6 +25,7 @@ import {
 } from "@phosphor-icons/react";
 import {
   BUILT_IN,
+  isOwnLabel,
   dashboardName,
   num,
   plural,
@@ -48,7 +50,11 @@ export const VERDICT: Record<ReachVerdict, { text: string; variant: "orange" | "
     variant: "warning",
     hint: "Only the addresses its rules name can reach it: a tag, Cloudflare's ranges, or ranges nobody named",
   },
-  internal: { text: "Not reachable from outside", variant: "neutral", hint: "Nothing outside can connect to it, as far as the latest scans show" },
+  internal: {
+    text: "Not reachable from outside",
+    variant: "neutral",
+    hint: "Nothing outside can connect to it, as far as the latest scans show: at most the entity's own NAT gateways and servers do",
+  },
   none: { text: "Not reached by requests", variant: "outline", hint: "A repository, or a name that leads outside the connected accounts" },
 };
 
@@ -59,6 +65,7 @@ function SourceIcon({ label }: { label: string }) {
   if (label === BUILT_IN.internet) return <GlobeIcon size={14} className="shrink-0 text-kumo-warning" aria-hidden />;
   if (label === BUILT_IN.unknown) return <QuestionIcon size={14} className="shrink-0 text-kumo-subtle" aria-hidden />;
   if (label === BUILT_IN.cloudflare) return <ProviderIcon provider="cloudflare" className="h-3.5 w-3.5" />;
+  if (isOwnLabel(label)) return <HouseLineIcon size={14} className="shrink-0 text-kumo-subtle" aria-hidden />;
   return <TagIcon size={14} className="shrink-0 text-kumo-subtle" aria-hidden />;
 }
 

@@ -2,6 +2,7 @@
 // egress ranges, a bank they allowlist, their offices), so findings say whose
 // addresses a security group, firewall rule or allowlist lets in: "open to
 // Netskope, ICICI and the internet". Entries are for every entity or for one.
+// The entity's own public addresses are labels too, found by its scans.
 // Pasting a vendor's list, or a CSV, adds many at once; the export reads back in.
 // A label only names; it never changes a finding's severity.
 
@@ -31,6 +32,8 @@ import {
   haystack,
   holds,
   holdsWords,
+  isOwnLabel,
+  OWN_LABELS,
   knownAddressesCsv,
   parseCidr,
   parsePaste,
@@ -46,6 +49,8 @@ import {
   type KnownAddressesResponse,
   type KnownAddressInput,
   type KnownAddressRow,
+  type OwnAddressesResponse,
+  type OwnAddressRow,
   type PublicListGroup,
   type PublicListStatus,
   type PublishedRangesResponse,
@@ -54,12 +59,12 @@ import { SearchBox } from "../components/search.tsx";
 import { useShell } from "../shell.tsx";
 import { DialogHeader, FormGrid, ListCard, Page, PageState } from "../components/ui.tsx";
 import { CopyMenu, DownloadCsvButton, downloadCsv, SelectionBar, SelectPage, SelectRow, useSelection } from "../components/selection.tsx";
-import { MoreLink, MoreNames, namesList } from "../components/full-list.tsx";
+import { MoreLink, MoreNames, namesList, type FullListColumn } from "../components/full-list.tsx";
 import { LabelBadge } from "../components/admits.tsx";
 
 const TITLE = "Known addresses";
 const DESCRIPTION =
-  "Name the address ranges your rules let in: a zero trust service's egress ranges, a bank or partner you allowlist, your offices. Wherever a security group, firewall rule, allowlist or WAF rule admits them, findings say whose they are, for example “open to Netskope, ICICI and the internet”. A label only names: it never changes a finding's severity.";
+  "Name the address ranges your rules let in: a zero trust service's egress ranges, a bank or partner you allowlist, your offices. Wherever a security group, firewall rule, allowlist or WAF rule admits them, findings say whose they are, for example “open to Netskope, ICICI and the internet”. Your own NAT gateways, servers, CI runners and other public addresses need no entry: scans find them. A tag only names: it never changes a finding's severity.";
 const PER_PAGE = 100;
 const EVERYONE = "everyone";
 
@@ -294,13 +299,15 @@ export function AddressesPage() {
                 <Table.Cell>
                   <LabelBadge label={b.label} />
                 </Table.Cell>
-                <Table.Cell className="max-w-md text-kumo-default">{b.description}</Table.Cell>
+                <Table.Cell className="min-w-64 max-w-md text-kumo-default">{b.description}</Table.Cell>
                 <Table.Cell className="font-mono text-sm">
                   {b.ranges.length ? (
                     <>
                       {b.ranges.slice(0, 2).join(", ")}
                       <MoreNames names={b.ranges} shown={2} title={`${b.label} ranges`} noun={["range", "ranges"]} />
                     </>
+                  ) : isOwnLabel(b.label) ? (
+                    <OwnAddresses label={b.label} count={data.own[b.label] ?? 0} entityName={entityName} />
                   ) : (
                     <span className="font-sans text-kumo-subtle">Whatever no entry names</span>
                   )}
@@ -779,6 +786,36 @@ function RemoveDialog({ entries, onClose, onConfirm }: { entries: KnownAddressRo
  * with like Cloudflare's: what each is, where it is read from, how many ranges it holds (opening them all, from the
  * server), and when it was last read or what went wrong.
  */
+/** How many of the entity's own addresses a label stands for, opening what holds each of them. */
+function OwnAddresses({ label, count, entityName }: { label: string; count: number; entityName: (id: number) => string }) {
+  if (!count) return <span className="font-sans text-kumo-subtle">None found by the latest scans</span>;
+  return (
+    <span className="font-sans whitespace-nowrap">
+      <MoreLink
+        list={() => ({
+          title: label,
+          description: "As each account's latest scan found them. Nobody keeps this list by hand.",
+          noun: ["address", "addresses"] as [string, string],
+          columns: OWN_COLUMNS(entityName),
+          rows: () => api<OwnAddressesResponse>("/api/addresses/own").then((r) => r.addresses.filter((a) => OWN_LABELS[a.kind] === label)),
+          keyOf: (a: OwnAddressRow) => `${a.entityId}|${a.accountId}|${a.ip}`,
+          file: `keelson-${label.toLowerCase().replaceAll(" ", "-")}`,
+        })}
+      >
+        {num(count)} {count === 1 ? "address" : "addresses"}
+      </MoreLink>
+    </span>
+  );
+}
+
+const OWN_COLUMNS = (entityName: (id: number) => string): FullListColumn<OwnAddressRow>[] => [
+  { label: "Address", value: (a) => a.ip, copy: { label: "Addresses", what: ["address", "addresses"] }, className: "font-mono text-sm" },
+  { label: "What it is", value: (a) => a.what },
+  { label: "Where", value: (a) => a.region },
+  { label: "Account", value: (a) => a.account },
+  { label: "Entity", value: (a) => entityName(a.entityId) },
+];
+
 function VendorLists({ lists }: { lists: PublicListStatus[] }) {
   const groups = (Object.keys(PUBLIC_LIST_GROUPS) as PublicListGroup[])
     .map((g) => ({ group: g, lists: lists.filter((l) => l.group === g) }))

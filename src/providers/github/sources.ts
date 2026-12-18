@@ -40,6 +40,11 @@ const DEFS = {
     permission: "Organization permissions → Self-hosted runners: Read-only",
     probe: (c) => c.raw(`/orgs/${c.org}/actions/runner-groups?per_page=1`),
   },
+  // No check requires it: it names the organization's own addresses where a rule or an allowlist lets them in.
+  hostedRunners: {
+    label: "GitHub-hosted larger runners and their static address ranges",
+    permission: ORG_ADMIN,
+  },
   repos: {
     label: "Repositories",
     permission: "Repository permissions → Metadata: Read-only (always granted)",
@@ -52,6 +57,8 @@ const DEFS = {
   repoHooks: { label: "Repository webhooks", permission: "Repository permissions → Webhooks: Read-only" },
   pages: { label: "GitHub Pages sites", permission: "Repository permissions → Pages: Read-only" },
   repoRunners: { label: "Public repositories' own self-hosted runners", permission: REPO_ADMIN },
+  // Apart from the public ones, which a check judges: these only name addresses.
+  privateRunners: { label: "Private repositories' own self-hosted runners", permission: REPO_ADMIN },
   releases: { label: "Whether public repositories publish releases", permission: "None: a public repository's releases are public" },
   immutableReleases: { label: "Whether releases are immutable", permission: REPO_ADMIN },
   dependabotSetup: { label: "Whether Dependabot alerts are on", permission: REPO_ADMIN },

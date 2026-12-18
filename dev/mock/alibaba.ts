@@ -12,7 +12,7 @@
 // are relative to now on the mocks' clock (./clock.ts), and answers are in the
 // shapes of Alibaba Cloud's API metadata.
 
-import { MOCK_KNOWN } from "./addresses.ts";
+import { MOCK_AWS_NAT_IP, MOCK_KNOWN, MOCK_OWN } from "./addresses.ts";
 import { signAcs3, signOss4 } from "../../src/providers/alibaba/sign.ts";
 import { productOfHost } from "../../src/providers/alibaba/client.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
@@ -269,6 +269,7 @@ const instance = (
 ) => ({
   InstanceId: id,
   InstanceName: name,
+  HostName: id === WEB ? "iZmockweb0001Z" : "",
   OSType: "linux",
   KeyPairName: o.keyPair ?? "",
   Status: "Running",
@@ -676,7 +677,15 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
       };
     case "rds:DescribeDBInstanceIPArrayList":
       return {
-        Items: { DBInstanceIPArray: [{ DBInstanceIPArrayName: "default", SecurityIPList: `10.0.0.0/8,0.0.0.0/0,${MOCK_KNOWN.bank}`, SecurityIPType: "IPv4" }] },
+        Items: {
+          DBInstanceIPArray: [
+            {
+              DBInstanceIPArrayName: "default",
+              SecurityIPList: `10.0.0.0/8,0.0.0.0/0,${MOCK_KNOWN.bank},${MOCK_AWS_NAT_IP},${MOCK_OWN.gateway},${MOCK_OWN.gitlabRunner},${MOCK_OWN.branch}`,
+              SecurityIPType: "IPv4",
+            },
+          ],
+        },
       };
     case "rds:DescribeDBInstanceNetInfo":
       return { DBInstanceNetInfos: { DBInstanceNetInfo: [{ ConnectionString: "rm-mockorders.mysql.rds.aliyuncs.com", IPType: "Public" }] } };

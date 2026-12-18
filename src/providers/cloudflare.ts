@@ -8,6 +8,7 @@ import { CHECKS } from "../core/catalog.ts";
 import { listAccounts, probePermissions, tokenTemplateUrl, verifyToken } from "../core/permissions.ts";
 import { activityView, valueView, zoneGrid } from "../core/views.ts";
 import { cloudflareLinks } from "../core/links.ts";
+import { addressHolders } from "../core/holders.ts";
 import { fetchEc2Prefixes } from "../core/aws-ranges.ts";
 import { PROVIDER_INFO } from "../shared/providers.ts";
 import type { Provider } from "./types.ts";
@@ -39,6 +40,7 @@ export const cloudflare: Provider = {
           securityCenter: evaluation.securityCenter,
           probes: { takeover: inv.takeover ? { probed: inv.takeover.length, unclaimed: inv.takeover.filter((p) => p.unclaimed).length } : null },
           links: cloudflareLinks(inv),
+          addressHolders: addressHolders(inv),
         },
         coverage: [...cf.coverage.values()].map((c) =>
           c.ok ? c : { ...c, skippedChecks: CHECKS.filter((ch) => ch.requires?.includes(c.key)).map((ch) => ch.id) },

@@ -38,6 +38,8 @@ const DEFS = {
   webhooks: { label: "Webhooks", permission: "Member or Owner", probe: () => "/v1/webhooks" },
   integrations: { label: "Installed integrations", permission: ANY_ROLE, probe: () => "/v1/integrations/configurations?view=account" },
   sharedEnv: { label: "Shared environment variable names and types", permission: "Developer, Member or Owner", probe: () => "/v1/env?limit=1", teamOnly: true },
+  // No check requires it: it names the team's own addresses where a rule or an allowlist lets them in.
+  networks: { label: "Secure Compute networks and their dedicated egress addresses (Enterprise)", permission: ANY_ROLE, teamOnly: true },
   doh: {
     label: "Public DNS lookups of Vercel DNS's CNAME targets and delegated subdomains (cloudflare-dns.com)",
     permission: "None: public DNS queries, sent without the token",

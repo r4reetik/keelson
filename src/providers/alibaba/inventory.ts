@@ -29,6 +29,7 @@ import type {
   AlibabaCluster,
   AlibabaDatabase,
   AlibabaDomain,
+  AlibabaEip,
   AlibabaEscalation,
   AlibabaFirewallRule,
   AlibabaFunction,
@@ -691,6 +692,7 @@ async function readRegion(client: AlibabaClient, region: string): Promise<Alibab
     instances,
     interfaces: network && instances ? toInterfaces(network.enis, network.eips, instances, loadBalancers ?? []) : null,
     addresses: network ? network.eips.flatMap((e) => (e.IpAddress ? [String(e.IpAddress)] : [])) : null,
+    eips: network ? network.eips.map(toEip).filter((e) => e != null) : null,
     disks: disks ? disks.list.map((k) => ({ id: String(k.DiskId), encrypted: k.Encrypted === true, inUse: k.Status === "In_use" })) : null,
     diskEncryptionByDefault: disks?.byDefault ?? null,
     images,
@@ -719,6 +721,7 @@ async function readInstances(client: AlibabaClient, region: string): Promise<Ali
     return {
       id: String(i.InstanceId),
       name: str(i.InstanceName),
+      hostname: str(i.HostName),
       running: i.Status === "Running",
       publicIp: publicIps[0] ?? null,
       privateIp: listOf<string>(i.VpcAttributes?.PrivateIpAddress?.IpAddress)[0] ?? listOf<string>(i.InnerIpAddress?.IpAddress)[0] ?? null,
@@ -744,6 +747,12 @@ async function readInstances(client: AlibabaClient, region: string): Promise<Ali
     }
   }
   return instances;
+}
+
+/** An EIP with what it is bound to: an instance, a load balancer, a NAT gateway, an interface. */
+function toEip(e: Json): AlibabaEip | null {
+  if (!e.IpAddress) return null;
+  return { ip: String(e.IpAddress), name: str(e.Name), boundTo: e.InstanceId ? { type: String(e.InstanceType ?? ""), id: String(e.InstanceId) } : null };
 }
 
 /**

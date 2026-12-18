@@ -85,6 +85,10 @@ export async function collectInventory(
     devicePosture: cf.get<Api[]>("devicePosture", accountPath("devices/posture")),
     gatewayRules: cf.list<CF.GatewayRule>("gatewayRules", accountPath("gateway/rules")),
     gatewayConfig: cf.getOptional<CF.GatewayConfig>("gatewayConfig", accountPath("gateway/configuration")),
+    // Dedicated egress is an Enterprise add-on, and what an account without it is told isn't documented. A refusal is read
+    // as not having it: a token without the permission is already a gap for the rules and locations beside this.
+    gatewayEgress: cf.getOptional<CF.GatewayEgress[]>("gatewayEgress", accountPath("gateway/egress_cidr_pairs"), [400, 403]),
+    gatewayLocations: cf.list<CF.GatewayLocation>("gatewayLocations", accountPath("gateway/locations")),
     accountIpRules: cf.list<CF.IpAccessRule>("accountIpRules", accountPath("firewall/access_rules/rules"), { perPage: 100, max: 2000 }),
     mtlsCertificates: cf.get<CF.ExpiringCertificate[]>("mtlsCertificates", accountPath("mtls_certificates")),
     lbPools: cf.get<CF.LbPool[]>("lbPools", accountPath("load_balancers/pools")),
@@ -195,6 +199,8 @@ export async function collectInventory(
     devicePosture: a.devicePosture,
     gatewayRules: a.gatewayRules,
     gatewayConfig: a.gatewayConfig ?? null,
+    gatewayEgress: a.gatewayEgress ?? null,
+    gatewayLocations: a.gatewayLocations,
     alertPolicies: a.alertPolicies,
     availableAlerts: a.availableAlerts,
     webhooks: a.webhooks,

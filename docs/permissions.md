@@ -41,6 +41,8 @@ skipped rather than passed. Add accounts tests a token against each source befor
 | Device posture rules | Account · Zero Trust · Read | ZT-020 |
 | Gateway rules | Account · Zero Trust · Read | ZT-016, ZT-017 |
 | Gateway configuration | Account · Zero Trust · Read | ZT-016, ZT-017 |
+| Cloudflare Gateway's dedicated egress addresses | Account · Zero Trust · Read | Supporting data for other checks |
+| Gateway locations (the offices' address ranges) | Account · Zero Trust · Read | Supporting data for other checks |
 | Workers | Account · Workers Scripts · Read | PLT-001 |
 | Worker settings | Account · Workers Scripts · Read | PLT-003 |
 | Worker custom domains | Account · Workers Scripts · Read | Supporting data for other checks |
@@ -110,6 +112,7 @@ scoped to the team you want to scan (or Full Account for every team), with an ex
 | Webhooks | Member or Owner | VMN-003 |
 | Installed integrations | Any team role (Viewer or higher) | VID-009 |
 | Shared environment variable names and types | Developer, Member or Owner | Supporting data for other checks |
+| Secure Compute networks and their dedicated egress addresses (Enterprise) | Any team role (Viewer or higher) | Supporting data for other checks |
 | Public DNS lookups of Vercel DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) | None: public DNS queries, sent without the token | VDM-004, VDM-005 |
 
 ## AWS
@@ -157,6 +160,9 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | Security groups (every enabled region) | `ec2:DescribeSecurityGroups` | ANW-001, ANW-002, ANW-003, AEC-007, ADB-001, XP-006 |
 | Managed prefix lists that security groups admit web traffic from (every enabled region) | `ec2:GetManagedPrefixListEntries` | Supporting data for other checks |
 | Network interfaces and Elastic IPs (every enabled region) | `ec2:DescribeNetworkInterfaces`, `ec2:DescribeAddresses` | ANW-001, ANW-002, ANW-003, ADN-002, ADN-003, XP-006 |
+| NAT gateways (which of the account's own addresses private machines go out through) (every enabled region) | `ec2:DescribeNatGateways` | Supporting data for other checks |
+| Lightsail instances and static IP addresses (the account's own public addresses) (every enabled region) | `lightsail:GetInstances`, `lightsail:GetStaticIps` | Supporting data for other checks |
+| Global Accelerator's static addresses (the account's own public addresses) | `globalaccelerator:ListAccelerators` | Supporting data for other checks |
 | EC2 instances (every enabled region) | `ec2:DescribeInstances` | AEC-001, AEC-002, AEC-007, AEC-008, AEK-006, AEC-016, AEC-017, AMO-001, AMO-002, AMO-006 |
 | EBS encryption, public snapshots and public images (every enabled region) | `ec2:GetEbsEncryptionByDefault`, `ec2:DescribeSnapshots`, `ec2:DescribeImages` | AEC-002, AEC-003, AEC-004 |
 | VPCs and flow logs (every enabled region) | `ec2:DescribeVpcs`, `ec2:DescribeFlowLogs` | AMO-002 |
@@ -405,6 +411,7 @@ runs, when installed, and aren't GitHub permissions: without one, its source bel
 | Installed GitHub Apps | Organization permissions → Administration: Read-only | GHK-004 |
 | Workflow policy for fork pull requests | Organization permissions → Administration: Read-only | GAC-004 |
 | Self-hosted runners and runner groups | Organization permissions → Self-hosted runners: Read-only | GAC-005 |
+| GitHub-hosted larger runners and their static address ranges | Organization permissions → Administration: Read-only | Supporting data for other checks |
 | Repositories | Repository permissions → Metadata: Read-only (always granted) | Supporting data for other checks |
 | Code security settings | Repository permissions → Administration: Read-only | GSC-001, GSC-002, GSC-006 |
 | Branch protection | Repository permissions → Administration: Read-only | GBR-001, GBR-002, GBR-004, GBR-003 |
@@ -413,6 +420,7 @@ runs, when installed, and aren't GitHub permissions: without one, its source bel
 | Repository webhooks | Repository permissions → Webhooks: Read-only | GHK-001, GHK-002 |
 | GitHub Pages sites | Repository permissions → Pages: Read-only | GPG-001 |
 | Public repositories' own self-hosted runners | Repository permissions → Administration: Read-only | GAC-005 |
+| Private repositories' own self-hosted runners | Repository permissions → Administration: Read-only | Supporting data for other checks |
 | Whether public repositories publish releases | None: a public repository's releases are public | GRL-001 |
 | Whether releases are immutable | Repository permissions → Administration: Read-only | GRL-001 |
 | Whether Dependabot alerts are on | Repository permissions → Administration: Read-only | GSC-004, GSC-007 |
@@ -454,6 +462,7 @@ Networks page ([Networks](networks.md)).
 | Deploy keys | Token scope read_api, on a token with at least the Maintainer role in the project (an Owner of the group has it) | GLH-003 |
 | Deploy tokens (never their values) | Token scope read_api, on a token with at least the Maintainer role in the project (an Owner of the group has it) | GLH-004 |
 | GitLab Pages custom domains | Token scope read_api, on a token with at least the Maintainer role in the project (an Owner of the group has it) | Supporting data for other checks |
+| CI runners, and the addresses the ones online connect from | Token scope read_api, on a token with the Owner role in the group (Maintainer for a project's own runners) | Supporting data for other checks |
 | Manifest and lock files and CI configuration, for each project's SBOM (never the code) | Token scope read_api, on a token with at least the Reporter role | GLD-001, GLD-002, GLD-003, GLD-004, GLD-005, GLD-006 |
 | Software bill of materials (Anchore Syft) | Syft: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_SYFT | GLD-001, GLD-002, GLD-003, GLD-006 |
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | GLD-001, GLD-002, GLD-003 |
@@ -489,6 +498,7 @@ runs, when installed, and aren't token scopes.
 | Deploy keys | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TEH-002 |
 | Collaborators outside the organization | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TEI-004 |
 | Push mirrors | Token scope repository: Read, on a token of someone who administers the repository (an owner of the organization does) | TER-002 |
+| The names of Gitea Actions runners | Token scope organization: Read and repository: Read, on a token of an owner of the organization | Supporting data for other checks |
 | Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code) | Token scope repository: Read, with access to all repositories | TED-001, TED-002, TED-003, TED-004, TED-005, TED-006, TEA-001, TEA-002, TEA-003, TEA-004, TEA-005, TEA-006, TEA-007, TEA-008, TEA-009, TEA-010, TEA-011 |
 | Software bill of materials (Anchore Syft) | Syft: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_SYFT | TED-001, TED-002, TED-003, TED-006 |
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | TED-001, TED-002, TED-003 |

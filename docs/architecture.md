@@ -433,6 +433,19 @@ so coverage is computed over their union (`coveredBy` in `src/shared/cidr.ts`). 
 named reads as theirs alone ("VPN pool", not "VPN pool and private addresses"). IPv4 and IPv6 are compared as
 numbers; the two families never match each other.
 
+The entity's own public addresses are labels as well, and nobody keeps them by hand. Every scan stores what its
+platform says of where the entity's traffic comes from (`addressHolders` in its snapshot, from each provider's
+`holders.ts` or `runners.ts`): a cloud's NAT gateways, instances, load balancers and reserved addresses, GitHub's larger
+runners, GitLab's runners, Cloudflare Gateway's dedicated egress, tunnel connectors and offices, Vercel Secure Compute
+networks. A range that names one, in a rule of any account of the same entity, is labelled with what it is ("Own NAT
+gateway", "Own CI runner", "Own egress address", "Own address", "Own network"), and says which and in which account. A
+self-hosted runner GitHub or Gitea only names is looked for by that name among the entity's cloud machines (`machines`),
+and takes the address the machine it finds goes out through. An address held for the entity alone isn't outside, on the
+map or on an attack path; one a runner, tunnel or office was only seen at may be shared, so it is named and still counts.
+They are read from each account's latest scan (`src/store/own-addresses.ts`), so when a gateway is gone from the next
+scan, the label goes from every account's ranges with it. An internet gateway has no address of its own: it translates
+those of the instances behind it.
+
 Vendors' own lists are built-in labels too (`src/shared/public-ranges.ts` lists them, with where each is read from).
 `PublicRanges` (`src/core/public-ranges.ts`, started by `src/main.ts`) reads each vendor's file (for Netskope, which
 publishes no file, the first table of its documentation page) a little after start
@@ -473,7 +486,8 @@ and every hostname the entity's DNS, projects or Sonar know), the lines between 
 it, followed through other names for up to five hops; a load balancer forwards to its targets; what runs is built
 from a repository), and the address ranges each thing's own rules name. It is made once per entity and set of scans
 and kept in memory. **The reading** is joined on every request: who those ranges are, by the entity's known addresses
-(the internet, Cloudflare, a tag, or Unknown; private ranges aren't a way in from outside), and the open findings on
+(the internet, Cloudflare, a tag, the entity's own addresses, or Unknown; private ranges aren't a way in from outside,
+and neither is a range that holds only the entity's own addresses, which is drawn but doesn't count as outside), and the open findings on
 each thing, matched by its ID or name in its account and location (by its ID alone where its platform's findings
 carry it, as AWS's do), by its name for a hostname, or by its location for a project or a repository. So an edit to the known addresses or to triage shows on the map at once.
 

@@ -158,7 +158,7 @@ describe("Vercel scan against the mocked API", () => {
   test("a source the role can't read is a coverage gap and its checks are skipped, not passed", async () => {
     restore();
     const cf = installMockCloudflare();
-    const v = installMockVercel({ deny: [/\/v10\/projects\/[^/]+\/env$/] });
+    const v = installMockVercel({ deny: [/\/v10\/projects\/[^/]+\/env$/, /\/v1\/connect\/networks$/] });
     restore = () => {
       v();
       cf();
@@ -169,6 +169,9 @@ describe("Vercel scan against the mocked API", () => {
     const gap = snap.coverage.find((c: { key: string }) => c.key === "env");
     assert.equal(gap.ok, false);
     assert.ok(gap.skippedChecks.includes("VEN-002"));
+    // Secure Compute is an Enterprise product: a team refused there doesn't have it.
+    assert.equal(snap.coverage.find((c: { key: string }) => c.key === "networks").ok, true);
+    assert.deepEqual(snap.addressHolders, []);
     assert.equal(snap.checks["VEN-002"], undefined, "no pass is recorded for a skipped check");
     const ids = new Set(repo.findings.forScan(result.scanId, repo.settings.get().slaDays).map((f) => f.checkId));
     assert.ok(!ids.has("VEN-002") && ids.has("VDP-001"));

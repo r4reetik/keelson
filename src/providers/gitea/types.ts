@@ -86,6 +86,11 @@ export interface GiteaInventory {
   noTwoFactor: string[] | null;
   hooks: GiteaHook[] | null;
   repos: GiteaRepo[];
+  /**
+   * The names of the organization's and its repositories' own Actions runners, all that Gitea says of where they are. Null
+   * when none could be read, undefined in inventories from before they were read.
+   */
+  runners?: string[] | null;
   /** What each repository depends on (src/core/sbom); null when dependency files weren't read. */
   dependencies: DependencyInventory | null;
   /** The instance showed a public repository to a request without a token; null when there was none to ask for. */

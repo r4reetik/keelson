@@ -43,6 +43,8 @@ export const FOLD_OVER = 6;
 /** Rails drawn: the internet, Cloudflare, addresses nobody named, and the tags that reach the most. The rest share one. */
 export const MAX_TAG_RAILS = 4;
 export const OTHER_TAGS = "Other known addresses";
+/** The line the entity's NAT gateways and its other public addresses share. */
+export const OWN_ADDRESSES = "Own addresses";
 
 export interface MapFilter {
   /** Words: only things whose text holds every one, with what leads to and from them. */
@@ -62,8 +64,10 @@ export interface RailSource {
   /** Which of the tag colours it wears (0 to MAX_TAG_RAILS - 1); null for the built-in sources and the shared rail. */
   slot: number | null;
   reaches: number;
-  /** The tags that share this rail, when it is the one for the rest. */
+  /** The labels that share this rail, when it is the one for the rest of the tags or for the entity's own addresses. */
   folded: string[];
+  /** Others may be behind some of the entity's own addresses it stands for. */
+  shared?: true;
 }
 
 /** A box on the map: one thing, or every thing of one kind in a section, folded. */
@@ -147,9 +151,27 @@ export function railsOf(sources: MapSource[]): RailSource[] {
     ...(rest.length
       ? [{ label: OTHER_TAGS, kind: "known" as const, slot: null, reaches: rest.reduce((n, s) => n + s.reaches, 0), folded: rest.map((s) => s.label) }]
       : []),
+    ...ownRail(one("own")),
     ...one("unknown").map((s) => plain(s)),
   ];
 }
+
+/** The entity's own addresses on one line, whether they are NAT gateways' or not: none of it comes from outside. */
+const ownRail = (own: MapSource[]): RailSource[] => {
+  if (!own.length) return [];
+  const shared = own.some((s) => s.shared) ? { shared: true as const } : {};
+  const reaches = own.reduce((n, s) => n + s.reaches, 0);
+  return [
+    {
+      label: own.length > 1 ? OWN_ADDRESSES : own[0].label,
+      kind: "own",
+      slot: null,
+      reaches,
+      folded: own.length > 1 ? own.map((s) => s.label) : [],
+      ...shared,
+    },
+  ];
+};
 
 /** Which rail a source's label is drawn on. */
 export function railIndex(rails: RailSource[], label: string): number {

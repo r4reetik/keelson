@@ -41,6 +41,8 @@ const DEFS = {
   deployKeys: { label: "Deploy keys", permission: REPO_ADMIN },
   collaborators: { label: "Collaborators outside the organization", permission: REPO_ADMIN },
   pushMirrors: { label: "Push mirrors", permission: REPO_ADMIN },
+  // No check requires it: a runner named like one of the entity's cloud machines tells which of its addresses are CI's.
+  runners: { label: "The names of Gitea Actions runners", permission: `${ORG} and repository: Read, on a token of an owner of the organization` },
   manifests: {
     label: "Manifest and lock files and workflows, for each repository's SBOM and workflow checks (never the code)",
     permission: "Token scope repository: Read, with access to all repositories",

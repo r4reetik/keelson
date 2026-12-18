@@ -33,7 +33,7 @@ Account tables apply to the platforms they list; a table that applies to none of
 - **Inventory**: [resources](#resources), [resource_ranges](#resource_ranges), [resource_findings](#resource_findings), [resource_regions](#resource_regions), [resource_identity_data](#resource_identity_data), [resource_guards](#resource_guards), [servers](#servers), [server_addresses](#server_addresses), [server_vulnerabilities](#server_vulnerabilities), [aws_regions](#aws_regions), [cloudflare_zones](#cloudflare_zones), [vercel_projects](#vercel_projects), [vercel_project_domains](#vercel_project_domains), [repositories](#repositories), [workspace_users](#workspace_users), [workspace_groups](#workspace_groups), [account_identifiers](#account_identifiers), [cloudflare_audit_events](#cloudflare_audit_events)
 - **Code and dependencies**: [dependencies](#dependencies), [dependency_usages](#dependency_usages), [dependency_vulnerabilities](#dependency_vulnerabilities), [dependency_vulnerability_aliases](#dependency_vulnerability_aliases), [dependency_licenses](#dependency_licenses), [repository_parts](#repository_parts), [repository_actions](#repository_actions), [image_builds](#image_builds), [pages_sites](#pages_sites)
 - **Images and workloads**: [images](#images), [image_tags](#image_tags), [image_builders](#image_builders), [image_build_inputs](#image_build_inputs), [image_components](#image_components), [image_vulnerabilities](#image_vulnerabilities), [image_secrets](#image_secrets), [image_runtimes](#image_runtimes), [workloads](#workloads), [workload_hosts](#workload_hosts), [workload_load_balancers](#workload_load_balancers), [workload_target_groups](#workload_target_groups), [workload_containers](#workload_containers)
-- **Network, DNS and Sonar**: [dns_zones](#dns_zones), [dns_records](#dns_records), [public_addresses](#public_addresses), [address_open_rules](#address_open_rules), [address_ranges](#address_ranges), [released_addresses](#released_addresses), [load_balancers](#load_balancers), [lb_listeners](#lb_listeners), [lb_routes](#lb_routes), [lb_targets](#lb_targets), [lb_ranges](#lb_ranges), [origins](#origins), [origin_ranges](#origin_ranges), [endpoints](#endpoints), [apis](#apis), [api_domains](#api_domains), [api_routes](#api_routes), [surface_domains](#surface_domains), [surface_hostnames](#surface_hostnames), [surface_host_targets](#surface_host_targets), [surface_addresses](#surface_addresses), [surface_address_services](#surface_address_services), [surface_address_hosts](#surface_address_hosts), [surface_lb_hosts](#surface_lb_hosts)
+- **Network, DNS and Sonar**: [dns_zones](#dns_zones), [dns_records](#dns_records), [public_addresses](#public_addresses), [own_addresses](#own_addresses), [address_open_rules](#address_open_rules), [address_ranges](#address_ranges), [released_addresses](#released_addresses), [load_balancers](#load_balancers), [lb_listeners](#lb_listeners), [lb_routes](#lb_routes), [lb_targets](#lb_targets), [lb_ranges](#lb_ranges), [origins](#origins), [origin_ranges](#origin_ranges), [endpoints](#endpoints), [apis](#apis), [api_domains](#api_domains), [api_routes](#api_routes), [surface_domains](#surface_domains), [surface_hostnames](#surface_hostnames), [surface_host_targets](#surface_host_targets), [surface_addresses](#surface_addresses), [surface_address_services](#surface_address_services), [surface_address_hosts](#surface_address_hosts), [surface_lb_hosts](#surface_lb_hosts)
 - **Reach and attack paths**: [thing_reach](#thing_reach), [attack_paths](#attack_paths), [attack_path_ways_in](#attack_path_ways_in)
 
 ## Entities, accounts and scans
@@ -297,8 +297,8 @@ Every range that gets through to what the rule a finding is about guards, with w
 | `platform` | text | The account's platform; internet is Sonar. Join platforms.platform. Values: `cloudflare`, `vercel`, `aws`, `alibaba`, `gcp`, `googleworkspace`, `github`, `gitlab`, `gitea`, `internet`. |
 | `fingerprint` | text | The finding. Joins `findings.fingerprint`. |
 | `cidr` | cidr | A range it lets in, canonical, as src/shared/cidr.ts writes it. Join known_addresses.cidr, or use range_contains(known.cidr, cidr). Joins `known_addresses.cidr`. |
-| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them) and the tags of the known addresses the entity sees. |
-| `whole` | boolean | Every address in the range is in a known address or a built-in range. False when part of it is Unknown. |
+| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them), "Own NAT gateway", "Own CI runner", "Own egress address", "Own address" and "Own network" for the entity's own public addresses (own_addresses), and the tags of the known addresses the entity sees. |
+| `whole` | boolean | Every address in the range is in a known address or a built-in range, or is one of the entity's own. False when part of it is Unknown. |
 
 ### finding_images
 
@@ -781,8 +781,8 @@ The ranges that get through to each resource: its security groups' or firewall r
 | `platform` | text | The account's platform; internet is Sonar. Join platforms.platform. Values: `cloudflare`, `vercel`, `aws`, `alibaba`, `gcp`, `googleworkspace`, `github`, `gitlab`, `gitea`, `internet`. |
 | `resource_key` | text | The resource. Joins `resources.resource_key`. |
 | `cidr` | cidr | A range it lets in, canonical, as src/shared/cidr.ts writes it. Join known_addresses.cidr, or use range_contains(known.cidr, cidr). Joins `known_addresses.cidr`. |
-| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them) and the tags of the known addresses the entity sees. |
-| `whole` | boolean | Every address in the range is in a known address or a built-in range. False when part of it is Unknown. |
+| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them), "Own NAT gateway", "Own CI runner", "Own egress address", "Own address" and "Own network" for the entity's own public addresses (own_addresses), and the tags of the known addresses the entity sees. |
+| `whole` | boolean | Every address in the range is in a known address or a built-in range, or is one of the entity's own. False when part of it is Unknown. |
 
 ### resource_findings
 
@@ -1635,6 +1635,24 @@ Public addresses an AWS account, an Alibaba Cloud account or a Google Cloud proj
 | `rules_read` | boolean | Its security groups or firewall rules were read. False: who it lets in is unknown. |
 | `lets_in` | json or NULL | Labels of whom its rules let in on any port, of the ranges that get through. NULL: no ranges recorded. |
 
+### own_addresses
+
+The entity's own public addresses and what each is: a NAT gateway its private machines go out through, an instance, a load balancer, a CI runner, Cloudflare Gateway's dedicated egress. A range that holds one is labelled with it (Own NAT gateway, Own CI runner, Own egress address, Own address, Own network) wherever the entity's rules and allowlists let it in. Unlike public_addresses, it has the addresses of every region that could be read when others couldn't. A runner GitHub or Gitea only names is here when one of the entity's cloud machines has that name, at the addresses that machine goes out through.
+
+**Scope:** account: the accounts in view · **Key:** (account_id, cidr) · **Platforms:** Cloudflare (`cloudflare`), Vercel (`vercel`), AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`), GitLab (`gitlab`) and Gitea (`gitea`)
+
+| Column | Type | Meaning |
+|---|---|---|
+| `account_id` | text | The account's ID in Keelson, as scope keys name it (a:&lt;id>). Join accounts.account_id. |
+| `entity_id` | integer | The entity that holds the account now, as scope keys name it (e:&lt;id>). |
+| `platform` | text | The account's platform; internet is Sonar. Join platforms.platform. Values: `cloudflare`, `vercel`, `aws`, `alibaba`, `gcp`, `googleworkspace`, `github`, `gitlab`, `gitea`, `internet`. |
+| `cidr` | cidr | The address or range, canonical; a single address is /32 or /128. |
+| `ip` | inet or NULL | The address, to join public_addresses.ip. NULL: it is a range of several. |
+| `location` | text | Its region, or global; empty where the platform has none. |
+| `held_by` | text | What it is: "NAT gateway egress (nat-…)", "instance web-1 (i-…)", "CI runner build-1". |
+| `kind` | text | nat (a NAT gateway, Cloud NAT or NAT instance: machines without a public address go out through it), runner (a CI runner connects from it), egress (a platform sends the entity's own traffic from it), address (anything else the account holds) or network (a tunnel's connector or an office connects from it). Values: `nat`, `runner`, `egress`, `address`, `network`. |
+| `exclusive` | boolean | The platform holds it for this account alone, so a rule that names it lets in nobody else. False: the entity was only seen, or said, to connect from it, and others may too. |
+
 ### address_open_rules
 
 Inbound rules that let anyone in (0.0.0.0/0 or ::/0) to each public address, one per protocol and port range, as far as the internet gets through network ACLs, route tables, Cloud Firewall and firewall policies.
@@ -1666,8 +1684,8 @@ Every range the rules of what holds each public address let in, on any port, wit
 | `platform` | text | The account's platform; internet is Sonar. Join platforms.platform. Values: `cloudflare`, `vercel`, `aws`, `alibaba`, `gcp`, `googleworkspace`, `github`, `gitlab`, `gitea`, `internet`. |
 | `ip` | inet | The address, as public_addresses.ip in the same account. Joins `public_addresses.ip`. |
 | `cidr` | cidr | A range it lets in, canonical, as src/shared/cidr.ts writes it. Join known_addresses.cidr, or use range_contains(known.cidr, cidr). Joins `known_addresses.cidr`. |
-| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them) and the tags of the known addresses the entity sees. |
-| `whole` | boolean | Every address in the range is in a known address or a built-in range. False when part of it is Unknown. |
+| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them), "Own NAT gateway", "Own CI runner", "Own egress address", "Own address" and "Own network" for the entity's own public addresses (own_addresses), and the tags of the known addresses the entity sees. |
+| `whole` | boolean | Every address in the range is in a known address or a built-in range, or is one of the entity's own. False when part of it is Unknown. |
 
 ### released_addresses
 
@@ -1782,8 +1800,8 @@ Every range a load balancer's own groups let in, on any port, with whose address
 | `platform` | text | The account's platform; internet is Sonar. Join platforms.platform. Values: `cloudflare`, `vercel`, `aws`, `alibaba`, `gcp`, `googleworkspace`, `github`, `gitlab`, `gitea`, `internet`. |
 | `lb_key` | text | The load balancer, as load_balancers.lb_key in the same account. Joins `load_balancers.lb_key`. |
 | `cidr` | cidr | A range it lets in, canonical, as src/shared/cidr.ts writes it. Join known_addresses.cidr, or use range_contains(known.cidr, cidr). Joins `known_addresses.cidr`. |
-| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them) and the tags of the known addresses the entity sees. |
-| `whole` | boolean | Every address in the range is in a known address or a built-in range. False when part of it is Unknown. |
+| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them), "Own NAT gateway", "Own CI runner", "Own egress address", "Own address" and "Own network" for the entity's own public addresses (own_addresses), and the tags of the known addresses the entity sees. |
+| `whole` | boolean | Every address in the range is in a known address or a built-in range, or is one of the entity's own. False when part of it is Unknown. |
 
 ### origins
 
@@ -1818,8 +1836,8 @@ Public ranges outside Cloudflare's that an origin admits on 80 and 443 (at most 
 | `origin_kind` | text | As origins.origin_kind. Values: `elb`, `ip`. |
 | `name` | text | The origin, as origins.name in the same account. Joins `origins.name`. |
 | `cidr` | cidr | A range it lets in, canonical, as src/shared/cidr.ts writes it. Join known_addresses.cidr, or use range_contains(known.cidr, cidr). Joins `known_addresses.cidr`. |
-| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them) and the tags of the known addresses the entity sees. |
-| `whole` | boolean | Every address in the range is in a known address or a built-in range. False when part of it is Unknown. |
+| `labels` | json | Whose addresses they are: the built-in labels ("Internet", "Cloudflare", "Private", "Unknown", and the vendors' published lists, such as "AWS" or "GitHub webhooks", as builtin_ranges and address_lists hold them), "Own NAT gateway", "Own CI runner", "Own egress address", "Own address" and "Own network" for the entity's own public addresses (own_addresses), and the tags of the known addresses the entity sees. |
+| `whole` | boolean | Every address in the range is in a known address or a built-in range, or is one of the entity's own. False when part of it is Unknown. |
 
 ### endpoints
 
@@ -2060,7 +2078,7 @@ Every thing on the entity's map (its hostnames, entry points, servers, container
 | `repository` | text or NULL | For a repository or a Pages site, the repository's name. NULL: neither. Joins `repositories.name`. |
 | `verdict` | text | internet, restricted, internal or none. internet: anyone can reach it; restricted: only some addresses can; internal: nothing outside connects to it; none: a repository, or a hostname that leads to nothing connected. For a hostname, what its records lead to first. Values: `internet`, `restricted`, `internal`, `none`. |
 | `summary` | text | How it is reached, in the sentence the reach dialog starts with. |
-| `sources` | json | Who can send it a request, by the known addresses' labels, as the route diagram's sources: "Internet", "Cloudflare", "Unknown" (public ranges nobody named), or a tag. A request for a name Cloudflare proxies is anyone's. Empty when nothing outside reaches it. |
+| `sources` | json | Who can send it a request, by the known addresses' labels, as the route diagram's sources: "Internet", "Cloudflare", "Own NAT gateway", "Own address", "Unknown" (public ranges nobody named), or a tag. A request for a name Cloudflare proxies is anyone's. With only the entity's own addresses, the verdict is internal. Empty when no public address is let in. |
 | `bypass` | boolean | A way anyone can take skips something in front of it: Cloudflare's proxy, a load balancer, or an API's custom domain. |
 
 ### attack_paths
@@ -2080,7 +2098,7 @@ The Attack paths page's paths: for each thing the outside reaches with a way in 
 | `title` | text | The path in a line, as the page titles it. It names data its identity reaches, and a database user's name can be a person's, as in resource_identity_data.names. **Personal data.** |
 | `why` | text | Why it is rated so, in a few sentences: the way, the way in, and what the identity gives. It names data its identity reaches, and a database user's name can be a person's, as in resource_identity_data.names. **Personal data.** |
 | `from_internet` | boolean | Anyone on the internet can take it. |
-| `sources` | json | Who can send the request, by the known addresses' labels of its first step ("Internet", "Cloudflare", "Unknown", or a tag). |
+| `sources` | json | Who can send the request, by the known addresses' labels of its first step ("Internet", "Cloudflare", "Unknown", or a tag). The entity's own addresses are never one. |
 | `route` | text | The way in a few words: "app.example.com → web-alb", "directly, on tcp 22". |
 | `steps` | json | The chain as the page draws it, one object per step: role (source, name, step, thing, identity or impact), name, sub (what it is, or null), platform (or null) and ways_in (the fingerprints of the ways in on that step, as attack_path_ways_in names them). The impact step names data its identity reaches, and a database user's name can be a person's, as in resource_identity_data.names. **Personal data.** |
 | `impact` | text | admin, data or host. admin: its identity has administrator access or can give itself more; data: it reaches secrets or data; host: only the thing itself. Values: `admin`, `data`, `host`. |

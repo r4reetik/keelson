@@ -169,6 +169,13 @@ export interface VercelWebhook {
   events: string[];
 }
 
+/** A Secure Compute network: deployments in it reach the internet from addresses no other Vercel customer has. */
+export interface VercelNetwork {
+  name: string;
+  region: string;
+  egressIps: string[];
+}
+
 export interface VercelInventory {
   accountId: string;
   accountName: string | null;
@@ -192,6 +199,8 @@ export interface VercelInventory {
   integrations: VercelIntegration[] | null;
   /** Team-wide environment variables shared with several projects. */
   sharedEnv: VercelEnvVar[] | null;
+  /** Secure Compute networks; empty when the plan has none, null when unreadable, undefined in inventories from before they were read. */
+  networks?: VercelNetwork[] | null;
 }
 
 export type { Related } from "../../core/types.ts";

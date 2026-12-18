@@ -138,7 +138,7 @@ export interface Tunnel {
   conns_active_at?: string | null;
   deleted_at?: string | null;
   config_src?: string;
-  connections?: { client_version?: string; opened_at?: string; origin_ip?: string }[];
+  connections?: { client_version?: string; opened_at?: string; origin_ip?: string; is_pending_reconnect?: boolean }[];
 }
 
 export interface IngressRule {
@@ -215,6 +215,17 @@ export interface GatewayConfig {
   };
 }
 
+/** A dedicated egress address of Cloudflare Gateway: what people's devices reach the internet from. */
+export interface GatewayEgress {
+  ipv4?: string;
+  ipv6_cidr?: string;
+  ipv4_colo_name?: string;
+}
+/** An office, as an administrator named it: DNS queries from its ranges are filtered as that location's. */
+export interface GatewayLocation {
+  name?: string;
+  networks?: { network?: string }[] | null;
+}
 export interface GatewayRule {
   id?: string;
   name?: string;

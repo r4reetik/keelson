@@ -1060,3 +1060,12 @@ finding_detectors.fingerprint
 finding_detectors.detector
 finding_detectors.reports
 finding_detectors.detail
+own_addresses.account_id
+own_addresses.entity_id
+own_addresses.platform
+own_addresses.cidr
+own_addresses.ip
+own_addresses.location
+own_addresses.held_by
+own_addresses.kind
+own_addresses.exclusive

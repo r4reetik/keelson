@@ -63,7 +63,12 @@ export class Repo {
   constructor(store: Store) {
     this.store = store;
     // A write's change is told once its transaction commits, and never when it rolls back.
-    const emit = (c: Change): void => store.afterCommit(() => this.changes.emit(c));
+    const emit = (c: Change): void =>
+      store.afterCommit(() => {
+        // Which addresses are an entity's own comes from its accounts' latest scans.
+        if (c.kind === "scan" || c.kind === "accounts") this.addresses.accountsChanged();
+        this.changes.emit(c);
+      });
     this.settings = new SettingsRepo(store, emit);
     this.entities = new EntityRepo(store, emit);
     this.accounts = new AccountRepo(store, emit);

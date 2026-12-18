@@ -10,6 +10,7 @@
 // time passes.
 
 import { rateLimit } from "../../src/core/cloudflare.ts";
+import { MOCK_OWN } from "./addresses.ts";
 import { mockNow } from "./clock.ts";
 
 const DAY = 86_400_000;
@@ -150,7 +151,10 @@ const routes: [RegExp, Handler][] = [
                 status: "healthy",
                 conns_active_at: ago(0),
                 config_src: "cloudflare",
-                connections: [{ client_version: "2024.1.5", origin_ip: "203.0.113.50" }],
+                connections: [
+                  { client_version: "2024.1.5", origin_ip: MOCK_OWN.tunnel },
+                  { client_version: "2024.1.5", origin_ip: "203.0.113.52", is_pending_reconnect: true },
+                ],
               },
             ]
           : [],
@@ -160,6 +164,8 @@ const routes: [RegExp, Handler][] = [
     /\/cfd_tunnel\/[^/]+\/configurations$/,
     () => ok({ config: { ingress: [{ hostname: "ssh.mock.example", service: "ssh://localhost:22" }, { service: "http_status:404" }] } }),
   ],
+  [/\/gateway\/egress_cidr_pairs$/, (u) => ok(isMain(u) ? [{ ipv4: MOCK_OWN.gateway, ipv6_cidr: "2001:db8:94::/64", ipv4_colo_name: "Singapore" }] : [])],
+  [/\/gateway\/locations$/, (u) => list(isMain(u) ? [{ id: "loc1", name: "Branch office", networks: [{ network: MOCK_OWN.branch }] }] : [])],
   [/\/teamnet\/routes$/, (u) => list(isMain(u) ? [{ network: "10.0.0.0/8", tunnel_id: TUNNEL, tunnel_name: "prod" }] : [])],
   [/\/alerting\/v3\/policies$/, () => ok([])],
   [/\/alerting\/v3\/available_alerts$/, () => ok({ All: [{ type: "security_insights_alert" }, { type: "dos_attack_l7" }] })],

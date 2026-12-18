@@ -6,14 +6,16 @@
 import { defineChecks } from "./define.ts";
 import { zoneOf } from "./helpers.ts";
 import { ipInCidr } from "./expr.ts";
-import { originAdmits, withAdmits } from "../admits.ts";
+import { admitsOnlyOwn, originAdmits, withAdmits } from "../admits.ts";
 import { hostName as host, isHostRecord, unquote } from "../dns-util.ts";
 import { TUNNEL_CNAME as TUNNEL } from "../cf-constants.ts";
 import { alibabaEndpointOf, awsEndpointOf } from "../links.ts";
 import type { DnsRecord, IngressRule } from "../cf-types.ts";
 import type { Api, EvidenceStep, Inventory, ZoneInventory } from "../types.ts";
+import { addressHolders } from "../holders.ts";
 import type { AwsOrigin } from "../../shared/api.ts";
 import type { Severity } from "../../shared/severity.ts";
+import { parseCidr, type Cidr } from "../../shared/cidr.ts";
 
 /** Spectrum protocols that are remote-administration or file-sharing services. */
 const ADMIN_PORTS: Record<string, string> = { "22": "SSH", "23": "Telnet", "3389": "RDP", "445": "SMB", "5900": "VNC", "5985": "WinRM", "5986": "WinRM" };
@@ -168,7 +170,12 @@ const CLOUDS = {
 } as const;
 
 /** What a cloud origin's security groups change about an exposed address: how bad it is, and what to say. */
-function cloudVerdict(o: AwsOrigin, lock: string | null, cloud: keyof typeof CLOUDS): { severity: Severity; detail: string; steps: EvidenceStep[] } {
+function cloudVerdict(
+  o: AwsOrigin,
+  lock: string | null,
+  cloud: keyof typeof CLOUDS,
+  own: Cidr[],
+): { severity: Severity; detail: string; steps: EvidenceStep[] } {
   const { label, xp, rule } = CLOUDS[cloud];
   const Rule = `${rule[0].toUpperCase()}${rule.slice(1)}`;
   const where = `${o.resource} in ${o.region}`;
@@ -191,6 +198,17 @@ function cloudVerdict(o: AwsOrigin, lock: string | null, cloud: keyof typeof CLO
         { label: Rule, value: `${groupList(o)} admit ports 80 and 443 only from Cloudflare's ranges` },
       ],
     };
+  if (admitsOnlyOwn(o, own)) {
+    const who = `${o.cloudflare ? "Cloudflare's address ranges and " : ""}addresses the entity itself holds (${o.others!.slice(0, 3).join(", ")}${o.others!.length > 3 ? `, +${o.others!.length - 3} more` : ""})`;
+    return {
+      severity: "low",
+      detail: ` Its ${label} ${rule}s (${o.groups.map((g) => g.name).join(", ")}) admit only ${who} on ports 80 and 443, so nobody else can reach the address directly.${o.cloudflare && !lock ? " Another Cloudflare account could still send traffic to it; Authenticated Origin Pulls closes that." : ""}`,
+      steps: [
+        { label: `${label} origin`, value: where },
+        { label: Rule, value: `${groupList(o)} admit ports 80 and 443 only from ${who}` },
+      ],
+    };
+  }
   return {
     severity: "medium",
     detail: ` Its ${label} ${rule}s (${o.groups.map((g) => g.name).join(", ")}) don't admit everyone on ports 80 and 443, but they do admit public ranges outside Cloudflare's.`,
@@ -209,7 +227,7 @@ export default defineChecks(
       docs: "https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/",
       requires: ["dnsRecords", "doh"],
       title: "Origin IP of a proxied host is exposed",
-      why: "Cloudflare only protects traffic that goes through it. Once an attacker knows the origin address, they can attack it directly, around the WAF and DDoS protection. When the origin is a load balancer or address in one of the entity's AWS or Alibaba Cloud accounts, its security groups decide how bad that is: critical when they let anyone in, low when they admit only Cloudflare's ranges.",
+      why: "Cloudflare only protects traffic that goes through it. Once an attacker knows the origin address, they can attack it directly, around the WAF and DDoS protection. When the origin is a load balancer or address in one of the entity's AWS or Alibaba Cloud accounts, its security groups decide how bad that is: critical when they let anyone in, low when they admit only Cloudflare's ranges, or those and addresses the entity holds itself, such as its NAT gateways.",
       fix: "Move the exposed record behind the proxy or to another address, change the origin IP, and allow only Cloudflare's IP ranges (or a Tunnel) at the origin. On AWS or Alibaba Cloud, that means replacing 0.0.0.0/0 on ports 80 and 443 in the origin's security group with Cloudflare's ranges.",
     },
     "ATS-002": {
@@ -291,6 +309,9 @@ export default defineChecks(
     const aws = originsOf(opts.related?.awsOrigins);
     const alibaba = originsOf(opts.related?.alibabaOrigins);
     const google = originsOf(opts.related?.gcpOrigins);
+    // What the entity holds for itself: its accounts' latest scans, and this account's dedicated egress as read now.
+    const held = addressHolders(inv).flatMap((h) => (h.seen ? [] : [h.ip]));
+    const own = [...(opts.ownAddresses ?? []), ...held].flatMap((ip) => parseCidr(ip) ?? []);
 
     // ---- ATS-001 / ATS-002: origin exposure and origin lock
     const dnsOnlyByIp = new Map<string, string[]>(),
@@ -353,11 +374,11 @@ export default defineChecks(
         // A Compute Engine instance is matched by its address; its firewall rules play the part of a security group.
         const gcpOrigin = google && r.type !== "CNAME" ? google.byIp.get(r.content) : undefined;
         const verdict = awsOrigin
-          ? cloudVerdict(awsOrigin, lock, "aws")
+          ? cloudVerdict(awsOrigin, lock, "aws", own)
           : aliOrigin
-            ? cloudVerdict(aliOrigin, lock, "alibaba")
+            ? cloudVerdict(aliOrigin, lock, "alibaba", own)
             : gcpOrigin
-              ? cloudVerdict(gcpOrigin, lock, "gcp")
+              ? cloudVerdict(gcpOrigin, lock, "gcp", own)
               : null;
         report("ATS-001", {
           zone: z.name,

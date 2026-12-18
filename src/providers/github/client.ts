@@ -203,8 +203,15 @@ export class GithubClient {
     }
   }
 
-  /** Every page of a list, following GitHub's Link header. `key` picks the list out of a wrapped body ({ repositories: [...] }). */
-  async list<T = Json>(source: GithubSourceKey, path: string, { key, max = 10_000 }: { key?: string; max?: number } = {}): Promise<T[] | null> {
+  /**
+   * Every page of a list, following GitHub's Link header. `key` picks the list out of a wrapped body ({ repositories: [...] }).
+   * `absent`: whether an error means the organization doesn't have the feature, which is an empty list and not a gap.
+   */
+  async list<T = Json>(
+    source: GithubSourceKey,
+    path: string,
+    { key, max = 10_000, absent }: { key?: string; max?: number; absent?: (e: GithubError) => boolean } = {},
+  ): Promise<T[] | null> {
     const out: T[] = [];
     try {
       let next: string | null = `${path}${path.includes("?") ? "&" : "?"}per_page=100`;
@@ -217,6 +224,10 @@ export class GithubClient {
       this.note(source, true);
       return out;
     } catch (e) {
+      if (absent?.(e as GithubError)) {
+        this.note(source, true);
+        return [];
+      }
       this.note(source, false, e);
       return null;
     }

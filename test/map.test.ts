@@ -10,13 +10,14 @@ import { findingNames, guardedThings, mapStructure, mapView, thingsOf } from "..
 import { pathText, reachGraph, reachOf, routeText, type RouteMap } from "../src/shared/reach.ts";
 import { layoutRoutes, ROUTE_SIZE, routeColumnX } from "../src/shared/route-layout.ts";
 import type { EntityScan } from "../src/server/locate.ts";
-import { AddressBook, BUILT_IN, type KnownAddressRow } from "../src/shared/known-addresses.ts";
+import { AddressBook, BUILT_IN, type HeldAddress, type KnownAddressRow } from "../src/shared/known-addresses.ts";
 import {
   FOLD_OVER,
   groupKey,
   layoutMap,
   MAX_TAG_RAILS,
   OTHER_TAGS,
+  OWN_ADDRESSES,
   pathThrough,
   railIndex,
   railsOf,
@@ -267,6 +268,7 @@ const by = (v: MapView, name: string, kind?: string) => {
 };
 const edge = (v: MapView, from: MapNode, to: MapNode) => v.edges.find((e) => e.from === from.id && e.to === to.id);
 const names = (v: MapView) => v.nodes.map((n) => n.name).sort();
+const graphOf = (v: MapView) => reachGraph(v);
 const sourcesOf = (n: MapNode) => n.reach.map((r) => r.source);
 
 describe("what a scan decides", () => {
@@ -597,6 +599,57 @@ describe("who can reach it, and what is wrong with it", () => {
     ] satisfies MapSource[]);
   });
 
+  test("what the entity's own addresses alone can reach isn't reached from outside; beside someone else it still is", () => {
+    const nat = (ip: string): HeldAddress => ({
+      ...{ ip, what: "NAT gateway nat-1", region: "eu-west-1", kind: "nat" },
+      ...{ accountId: "example-aws", account: "example-aws" },
+    });
+    // The office's range, seen as 256 of the entity's own addresses.
+    const mine = new AddressBook(
+      [],
+      [],
+      Array.from({ length: 256 }, (_, i) => nat(`198.51.100.${i}`)),
+    );
+    const v = view(mine);
+    assert.deepEqual(by(v, "api-1").reach, [{ source: BUILT_IN.nat, how: [OFFICE], own: true }]);
+    const g = graphOf(v);
+    const api = reachOf(g, by(v, "api-1").id)!;
+    assert.equal(api.verdict, "internal");
+    assert.equal(api.summary, "Nothing outside reaches it: only machines behind your own NAT gateways can.");
+    assert.equal(reachOf(g, by(v, "web-1").id)!.verdict, "internet", "open to anyone as well");
+    // With a tag on the same range, it is still only the entity's own: both labels say so.
+    const tagged = new AddressBook(
+      [entry(OFFICE, ["Egress"])],
+      [],
+      Array.from({ length: 256 }, (_, i) => nat(`198.51.100.${i}`)),
+    );
+    const t = view(tagged);
+    assert.deepEqual(
+      by(t, "api-1").reach.map((r) => [r.source, r.own]),
+      [
+        ["Egress", true],
+        [BUILT_IN.nat, true],
+      ],
+    );
+    assert.equal(reachOf(graphOf(t), by(t, "api-1").id)!.verdict, "internal");
+    // One address of it: the rest of the range is whoever it was.
+    const some = view(new AddressBook([], [], [nat("198.51.100.4")]));
+    assert.deepEqual(sourcesOf(by(some, "api-1")), [BUILT_IN.nat, BUILT_IN.unknown]);
+    const mixed = reachOf(graphOf(some), by(some, "api-1").id)!;
+    assert.equal(mixed.verdict, "restricted");
+    assert.equal(mixed.summary, "Only some addresses can reach it: addresses nobody named.");
+    // Where a runner was only seen connecting from, others may be too: named, and still from outside.
+    const seen = view(new AddressBook([], [], [{ ...nat(OFFICE), what: "CI runner desk-1", kind: "runner", seen: true }]));
+    assert.deepEqual(by(seen, "api-1").reach, [{ source: BUILT_IN.runner, how: [OFFICE] }]);
+    assert.deepEqual(
+      seen.sources.find((s) => s.label === BUILT_IN.runner),
+      { label: BUILT_IN.runner, kind: "own", reaches: 2, shared: true },
+    );
+    const desk = reachOf(graphOf(seen), by(seen, "api-1").id)!;
+    assert.equal(desk.verdict, "restricted");
+    assert.equal(desk.summary, "Only some addresses can reach it: your own CI runners.");
+  });
+
   test("the known addresses are joined when the map is read: the same structure reads differently as the list changes", () => {
     const s = structure();
     const before = mapView(s, NOBODY, []);
@@ -692,6 +745,23 @@ describe("how the map is laid out", () => {
     assert.deepEqual(many.at(-1), { label: OTHER_TAGS, kind: "known", slot: null, reaches: 3, folded: ["E", "F"] });
     assert.equal(railIndex(many, "F"), 5, "a tag without a line of its own is on the shared one");
     assert.equal(railIndex(many, "Nobody"), -1);
+    // The entity's own addresses share one line, before the ones nobody named, whichever labels they carry.
+    const own = railsOf([source("Unknown", 2, "unknown"), source(BUILT_IN.nat, 3, "own"), source(BUILT_IN.own, 1, "own"), source("Alpha", 1)]);
+    assert.deepEqual(
+      own.map((r) => [r.label, r.kind, r.reaches, r.slot]),
+      [
+        ["Alpha", "known", 1, 0],
+        [OWN_ADDRESSES, "own", 4, null],
+        ["Unknown", "unknown", 2, null],
+      ],
+    );
+    assert.equal(railIndex(own, BUILT_IN.nat), 1);
+    assert.equal(railIndex(own, BUILT_IN.own), 1);
+    assert.deepEqual(
+      railsOf([source(BUILT_IN.nat, 3, "own")]).map((r) => r.label),
+      [BUILT_IN.nat],
+      "one label alone keeps its name",
+    );
   });
 
   test("a filter leaves what matches with what leads to it and what it leads to, and nothing that only shares a target", () => {
@@ -855,8 +925,6 @@ describe("how the map is laid out", () => {
 });
 
 describe("how a thing is reached, and where it leads", () => {
-  const graphOf = (v: MapView) => reachGraph(v);
-
   test("a workload is reached through the name, the load balancer, its rule and its target group, and is built from its repository", () => {
     const v = view();
     const g = graphOf(v);

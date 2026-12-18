@@ -111,6 +111,9 @@ export const SNAPSHOT_PROJECTED: Readonly<Record<keyof ScanSnapshot, Projected>>
     ],
   },
   addressHistory: { tables: ["released_addresses"] },
+  addressHolders: { tables: ["own_addresses"] },
+  machines: { tables: ["own_addresses"] },
+  runners: { tables: ["own_addresses"] },
   changes: { tables: ["finding_last_change"] },
   ownedDomains: { tables: ["account_identifiers"] },
   images: {

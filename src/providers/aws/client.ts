@@ -63,6 +63,9 @@ const RPC: Record<string, { target: string; json: "1.0" | "1.1"; host?: string; 
   states: { target: "AWSStepFunctions", json: "1.0" },
   glue: { target: "AWSGlue", json: "1.1" },
   apprunner: { target: "AppRunner", json: "1.0" },
+  lightsail: { target: "Lightsail_20161128", json: "1.1" },
+  // One endpoint for every region, in us-west-2: rpc("globalaccelerator", "us-west-2", …).
+  globalaccelerator: { target: "GlobalAccelerator_V20180706", json: "1.1" },
 };
 
 /**
@@ -137,6 +140,10 @@ export const READ_ACTIONS: Record<string, readonly string[]> = {
   // unused access (ListFindingsV2, authorized by access-analyzer:ListFindings). Both in SecurityAudit. Never an
   // analyzer created, nor an access check run (CheckNoPublicAccess and its kind), nor a finding archived.
   "access-analyzer": ["ListFindings", "ListFindingsV2"],
+  // The account's own public addresses outside EC2: Lightsail's instances and static IPs, and accelerators' anycast
+  // addresses. All in SecurityAudit (lightsail:GetInstances, lightsail:GetStaticIps, globalaccelerator:List*).
+  lightsail: ["GetInstances", "GetStaticIps"],
+  globalaccelerator: ["ListAccelerators"],
 };
 
 /**

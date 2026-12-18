@@ -36,7 +36,7 @@ export const gitea: Provider = {
       return {
         accountName: inv.accountName,
         evaluation,
-        snapshot: { repos: repoRows(inv, failures) },
+        snapshot: { repos: repoRows(inv, failures), runners: inv.runners ?? [] },
         coverage: [...client.coverage.values()].map((c) =>
           c.ok ? c : { ...c, skippedChecks: GITEA_CHECKS.filter((ch) => ch.requires?.includes(c.key)).map((ch) => ch.id) },
         ),

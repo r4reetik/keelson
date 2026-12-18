@@ -86,7 +86,7 @@ export const EXPOSURE_TABLES: readonly TableDef[] = [
       col(
         "sources",
         "json",
-        'Who can send it a request, by the known addresses\' labels, as the route diagram\'s sources: "Internet", "Cloudflare", "Unknown" (public ranges nobody named), or a tag. A request for a name Cloudflare proxies is anyone\'s. Empty when nothing outside reaches it.',
+        'Who can send it a request, by the known addresses\' labels, as the route diagram\'s sources: "Internet", "Cloudflare", "Own NAT gateway", "Own address", "Unknown" (public ranges nobody named), or a tag. A request for a name Cloudflare proxies is anyone\'s. With only the entity\'s own addresses, the verdict is internal. Empty when no public address is let in.',
         "computed: reachSummary(graph, thing).sources",
         { role: "labels" },
       ),
@@ -126,7 +126,7 @@ export const EXPOSURE_TABLES: readonly TableDef[] = [
       col(
         "sources",
         "json",
-        'Who can send the request, by the known addresses\' labels of its first step ("Internet", "Cloudflare", "Unknown", or a tag).',
+        'Who can send the request, by the known addresses\' labels of its first step ("Internet", "Cloudflare", "Unknown", or a tag). The entity\'s own addresses are never one.',
         "computed: AttackChain.sources",
         { role: "labels" },
       ),

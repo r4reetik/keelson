@@ -18,6 +18,7 @@ import type {
   VercelInventory,
   VercelInvite,
   VercelMember,
+  VercelNetwork,
   VercelProject,
   VercelTeam,
   VercelToken,
@@ -57,13 +58,15 @@ export async function collectVercel(client: VercelClient, onProgress: (p: Progre
   projects.sort((a, b) => a.name.localeCompare(b.name));
 
   onProgress({ phase: "Reading domains, certificates, drains and integrations" });
-  const [domains, certs, drains, webhooks, integrations, sharedEnv] = await Promise.all([
+  const [domains, certs, drains, webhooks, integrations, sharedEnv, networks] = await Promise.all([
     client.list("domains", "/v5/domains", "domains"),
     client.get("certs", "/v8/certs"),
     client.get("drains", "/v1/drains"),
     client.get("webhooks", "/v1/webhooks"),
     client.get("integrations", "/v1/integrations/configurations?view=account"),
     personal ? Promise.resolve(null) : client.list("sharedEnv", "/v1/env", "data"),
+    // Secure Compute is an Enterprise product: a team without it is refused or has nothing there, which is nothing to read.
+    personal ? Promise.resolve(null) : client.getOptional<Json>("networks", "/v1/connect/networks", [400, 402, 403, 404]),
   ]);
 
   const domainList = domains ? domains.map(toDomain) : null;
@@ -91,8 +94,15 @@ export async function collectVercel(client: VercelClient, onProgress: (p: Progre
     webhooks: webhooks ? (Array.isArray(webhooks) ? webhooks : []).map(toWebhook) : null,
     integrations: integrations ? (Array.isArray(integrations) ? integrations : []).map(toIntegration) : null,
     sharedEnv: sharedEnv ? sharedEnv.map(toEnv) : null,
+    networks: networks === undefined ? null : (Array.isArray(networks) ? networks : []).map(toNetwork),
   };
 }
+
+const toNetwork = (n: Json): VercelNetwork => ({
+  name: String(n?.name ?? n?.id ?? ""),
+  region: String(n?.region ?? ""),
+  egressIps: (Array.isArray(n?.egressIpAddresses) ? n.egressIpAddresses : []).map(String),
+});
 
 async function readMembers(client: VercelClient): Promise<{ members: VercelMember[]; invites: VercelInvite[] } | null> {
   const members: VercelMember[] = [];

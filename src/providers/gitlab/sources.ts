@@ -33,6 +33,8 @@ const DEFS = {
   deployKeys: { label: "Deploy keys", permission: MAINTAINER },
   deployTokens: { label: "Deploy tokens (never their values)", permission: MAINTAINER },
   pages: { label: "GitLab Pages custom domains", permission: MAINTAINER },
+  // No check requires it: it names the group's own addresses where a rule or an allowlist lets them in.
+  runners: { label: "CI runners, and the addresses the ones online connect from", permission: `${OWNER} (Maintainer for a project's own runners)` },
   manifests: {
     label: "Manifest and lock files and CI configuration, for each project's SBOM (never the code)",
     permission: "Token scope read_api, on a token with at least the Reporter role",
