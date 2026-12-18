@@ -32,6 +32,7 @@ import { PgConnection } from "../src/data/postgres/client.ts";
 import { baseSql, pgNames } from "../src/data/postgres/ddl.ts";
 import { ensureRoles } from "../src/data/postgres/roles.ts";
 import { PG_SKIP, type PgTarget, pgSandbox } from "./helpers/postgres.ts";
+import { killAtEnd } from "./helpers/process.ts";
 import { parsePgUrl } from "../src/data/postgres/url.ts";
 import { IMAGE_FORMAT } from "../src/core/images.ts";
 import { groupHash, TABLES } from "../src/shared/data/catalog.ts";
@@ -2581,16 +2582,20 @@ describe("PostgreSQL key order", () => {
 });
 
 describe("the writer process", () => {
-  test("starts from init, builds, and stops on stop", async () => {
+  test("starts from init, builds, and stops on stop", async (t) => {
     const w = makeWorld();
     const acme = w.repo.entities.create("Fictional Acme");
     addAccount(w, "888800008888", acme.id);
     const migrations = w.repo.store.get<{ n: number }>("SELECT COUNT(*) AS n FROM schema_migrations")?.n ?? 0;
-    const child = fork(join(import.meta.dirname, "../src/data/writer/main.ts"), [], {
-      serialization: "advanced",
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
-      env: { PATH: process.env.PATH, TZ: "UTC" },
-    });
+    // A writer waits for its next message, so it is killed when the test ends, passed or not.
+    const child = killAtEnd(
+      t,
+      fork(join(import.meta.dirname, "../src/data/writer/main.ts"), [], {
+        serialization: "advanced",
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        env: { PATH: process.env.PATH, TZ: "UTC" },
+      }),
+    );
     const got: FromWriter[] = [];
     const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
     child.on("message", (m: FromWriter) => {
@@ -2626,13 +2631,17 @@ describe("the writer process", () => {
     );
   });
 
-  test("a start that fails says why and exits", async () => {
+  test("a start that fails says why and exits", async (t) => {
     const w = makeWorld();
-    const child = fork(join(import.meta.dirname, "../src/data/writer/main.ts"), [], {
-      serialization: "advanced",
-      stdio: ["ignore", "ignore", "ignore", "ipc"],
-      env: { PATH: process.env.PATH, TZ: "UTC" },
-    });
+    // A writer waits for its next message, so it is killed when the test ends, passed or not.
+    const child = killAtEnd(
+      t,
+      fork(join(import.meta.dirname, "../src/data/writer/main.ts"), [], {
+        serialization: "advanced",
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        env: { PATH: process.env.PATH, TZ: "UTC" },
+      }),
+    );
     const got: FromWriter[] = [];
     const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
     child.on("message", (m: FromWriter) => got.push(m));

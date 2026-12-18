@@ -46,6 +46,7 @@ import { MSG } from "../src/shared/data/messages.ts";
 import type { Shape } from "../src/shared/data/types.ts";
 import { namedTables, toPositional } from "../src/shared/data/sql-text.ts";
 import { writeFixtureGeneration } from "./helpers/data-fixture.ts";
+import { killAtEnd } from "./helpers/process.ts";
 
 const MIB = 1024 * 1024;
 const root = mkdtempSync(join(tmpdir(), "keelson-sqlite-"));
@@ -1199,7 +1200,7 @@ describe("query processes", () => {
     for (const entry of [QUERY_ENTRY, WATCHDOG_ENTRY, WRITER_ENTRY]) assert.ok(existsSync(entry), entry);
   });
 
-  test("a query process whose parent is killed is gone within 2 s", async () => {
+  test("a query process whose parent is killed is gone within 2 s", async (t) => {
     const tempDir = mkdtempSync(join(root, "orphan-"));
     const code = `
       import { forkChild } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, "../src/data/child/fork.ts")).href)};
@@ -1207,12 +1208,20 @@ describe("query processes", () => {
       child.on("spawn", () => console.log(child.pid));
       setInterval(() => {}, 1000);
     `;
-    const parent = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
+    // The parent keeps itself alive until it is killed, so it is killed whatever happens below.
+    const parent = killAtEnd(t, spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] }));
     let out = "";
-    parent.stdout.on("data", (b: Buffer) => {
+    parent.stdout?.on("data", (b: Buffer) => {
       out += b.toString();
     });
-    await until("the query process to start", () => /\d+\n/.test(out), 10_000);
+    let ended: string | null = null;
+    parent.once("exit", (code, signal) => {
+      ended = String(code ?? signal);
+    });
+    // Starting is quick on an idle machine; what this test times is the exit below, so the start may take its time
+    // on a busy one, and a parent that dies first says so at once.
+    await until("the query process to start", () => /\d+\n/.test(out) || ended !== null, 60_000);
+    assert.match(out, /\d+\n/, `the parent exited (${ended}) before starting a query process`);
     const pid = Number(out.trim());
     const alive = () => {
       try {
