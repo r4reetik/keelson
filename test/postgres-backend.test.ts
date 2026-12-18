@@ -104,6 +104,8 @@ describe("the identifier deny-list", () => {
       ["SELECT objid FROM pg_depend", "pg_depend"],
       ["SELECT max(g) FROM generate_series(1, 9) g WHERE has_any_column_privilege(g, 'SELECT') IS NOT NULL", "has_any_column_privilege"],
       ["SELECT g FROM generate_series(1, 9) g WHERE format_type(g, NULL) = 'findings'", "format_type"],
+      // PostgreSQL 17 added it, so a server of 16 doesn't list it among the functions that take an ID.
+      ["SELECT g FROM generate_series(1, 9000) g WHERE pg_basetype(g) IS NOT NULL", "pg_basetype"],
       ["SELECT pg_filenode_relation(0, g) FROM generate_series(1, 9) g", "pg_filenode_relation"],
       ["SELECT pg_identify_object(1259, g, 0) FROM generate_series(1, 9) g", "pg_identify_object"],
       ["SELECT row_security_active(g) FROM generate_series(1, 9) g", "row_security_active"],
