@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.26.0
+
 - **Your own NAT gateways, CI runners and servers are no longer taken for the outside.** Keelson now knows which public addresses your own traffic comes from, on every platform that says. Where a security group, firewall rule or database allowlist lets one in, in any account of the same entity, it says what it is, by name and with its account, instead of "AWS" or "Unknown":
   - **Own NAT gateway**: AWS, Alibaba Cloud and Google Cloud NAT gateways and AWS NAT instances. Your private machines go out through them.
   - **Own CI runner**: GitHub's larger runners with static addresses, GitLab runners where they were last seen, and GitHub and Gitea self-hosted runners that are named like one of your cloud machines (its name, hostname or instance ID), at the address that machine goes out through.

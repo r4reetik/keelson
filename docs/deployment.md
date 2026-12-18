@@ -13,7 +13,7 @@ under [Security and privacy](../README.md#security-and-privacy) in the README.
 ```bash
 docker run -d --name keelson -p 127.0.0.1:4317:4317 --stop-timeout 30 \
   -v keelson-data:/data \
-  ghcr.io/r4reetik/keelson:0.25
+  ghcr.io/r4reetik/keelson:0.26
 docker logs keelson
 ```
 
@@ -31,7 +31,7 @@ stay yours: `--user "$(id -u):$(id -g)" -v ~/.keelson:/data`.
 services:
   keelson:
     # The release line: compatible updates only. See upgrading.md.
-    image: ghcr.io/r4reetik/keelson:0.25
+    image: ghcr.io/r4reetik/keelson:0.26
     restart: unless-stopped
     # Time to stop the SQL data's processes cleanly (see "Stopping" below).
     stop_grace_period: 30s
