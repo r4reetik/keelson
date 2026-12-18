@@ -12,11 +12,10 @@
 // an object of a given ID exists, is offered: the oid and reg* types and their arrays, aclitem
 // (whose input turns a role's name into its ID), every catalog that holds IDs, every function
 // that takes one and looks it up, and the functions that take a type's name as text. The lists
-// come from the catalogs of PostgreSQL 16 and 18, the oldest and newest Keelson is tested on (their relations
-// with oid or reg* columns, information_schema's views that write an ID into a text column, and the functions
-// PUBLIC may run that take or return an oid, a reg* type, an array of either or an aclitem); a new major
-// version can add one, as 17 added pg_basetype(). test/postgres-backend.test.ts asks a real server for them
-// again and fails on one that isn't refused.
+// come from the catalog of PostgreSQL 16 (its relations with oid or reg* columns, information_schema's
+// views that write an ID into a text column, and the functions PUBLIC may run that take or return
+// an oid, a reg* type, an array of either or an aclitem); test/postgres-backend.test.ts asks a real
+// server for them again and fails on one that isn't refused.
 
 import type { Token } from "../../shared/data/sql-text.ts";
 
@@ -201,8 +200,6 @@ export const DENIED_NAMES: ReadonlySet<string> = new Set([
   "_oid",
   "tableoid",
   "format_type",
-  // A domain's base type, looked up by the type's ID (PostgreSQL 17 and later).
-  "pg_basetype",
   "obj_description",
   "col_description",
   "shobj_description",

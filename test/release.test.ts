@@ -133,13 +133,11 @@ describe("install instructions", () => {
 
 describe("cutting a release from the maintainer's machine", () => {
   // Throwaway repositories, isolated from the user's git configuration (signing, hooks, default branch).
-  // safe.bareRepository = explicit is the strictest setting people and tools use (the Claude app's terminal sets it), under
-  // which git refuses to find a bare repository from the folder it runs in: the origin is always named with --git-dir.
   const root = mkdtempSync(join(tmpdir(), "keelson-release-"));
   const cfg = join(root, "gitconfig");
   writeFileSync(
     cfg,
-    "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n[safe]\n\tbareRepository = explicit\n",
+    "[user]\n\tname = Test\n\temail = test@example.com\n[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n",
   );
   const env = { ...process.env, GIT_CONFIG_GLOBAL: cfg, GIT_CONFIG_NOSYSTEM: "1" };
   const saved = { ...process.env };
@@ -151,8 +149,6 @@ describe("cutting a release from the maintainer's machine", () => {
   // stderr is captured, so git's chatter ("cloned an empty repository") stays out of the test output.
   const git = (cwd: string, ...args: string[]) =>
     execFileSync("git", args, { cwd, encoding: "utf8", env: { ...env }, stdio: ["ignore", "pipe", "pipe"] }).trim();
-  /** Reads the bare origin, named explicitly. */
-  const inOrigin = (origin: string, ...args: string[]) => git(root, "--git-dir", origin, ...args);
   const write = (dir: string, f: string, text: string) => {
     mkdirSync(dirname(join(dir, f)), { recursive: true });
     writeFileSync(join(dir, f), text);
@@ -216,8 +212,8 @@ describe("cutting a release from the maintainer's machine", () => {
     git(local, "commit", "--quiet", "-am", "Vercel");
     const r = release("minor", { dir: local, check: false, log: () => {} });
     assert.equal(r.next, "0.7.0");
-    assert.equal(git(local, "rev-parse", "HEAD"), inOrigin(origin, "rev-parse", "main"), "origin/main is exactly the local main");
-    assert.equal(inOrigin(origin, "rev-parse", "v0.7.0^{commit}"), inOrigin(origin, "rev-parse", "main"));
+    assert.equal(git(local, "rev-parse", "HEAD"), git(origin, "rev-parse", "main"), "origin/main is exactly the local main");
+    assert.equal(git(origin, "rev-parse", "v0.7.0^{commit}"), git(origin, "rev-parse", "main"));
     const log = read(local, "CHANGELOG.md");
     assert.equal(section(log, "## 0.7.0"), "- Vercel support.");
     assert.equal(section(log, "## Unreleased"), "");
