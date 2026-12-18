@@ -734,6 +734,9 @@ async function readAddresses(c: GcpClient): Promise<GcpAddress[] | null> {
     type: String(a.addressType ?? "EXTERNAL"),
     status: String(a.status ?? ""),
     users: (a.users ?? []).map(last),
+    // Cloud NAT is a Cloud Router's: the router is what uses an address it sends traffic out from.
+    natRouter: last((a.users ?? []).find((u: string) => /\/routers\//.test(u))) || null,
+    natAuto: a.purpose === "NAT_AUTO",
   }));
 }
 
@@ -899,6 +902,7 @@ async function readSql(c: GcpClient): Promise<GcpSqlInstance[] | null> {
         engine: version.split("_")[0].toLowerCase(),
         version,
         publicIp: ip.ipv4Enabled ? String((i.ipAddresses ?? []).find((a: Json) => a.type === "PRIMARY")?.ipAddress ?? "") || "pending" : null,
+        outgoingIp: String((i.ipAddresses ?? []).find((a: Json) => a.type === "OUTGOING")?.ipAddress ?? "") || null,
         privateIp: !!ip.privateNetwork,
         authorized: (ip.authorizedNetworks ?? []).map((n: Json) => ({ name: String(n.name ?? ""), value: String(n.value ?? "") })),
         // Before sslMode existed, requireSsl alone said it.
@@ -1033,6 +1037,10 @@ async function readClusters(c: GcpClient): Promise<GcpCluster[] | null> {
       version,
       versionStatus: minors ? (minors.has(version.split(".").slice(0, 2).join(".")) ? "supported" : "unsupported") : null,
       publicEndpoint: !!publicEndpoint,
+      // `endpoint` is the private address when the cluster has no public one.
+      publicIp: publicEndpoint
+        ? String(k.controlPlaneEndpointsConfig?.ipEndpointsConfig?.publicEndpoint ?? k.privateClusterConfig?.publicEndpoint ?? k.endpoint ?? "") || null
+        : null,
       authorizedNetworks: man?.enabled ? (man.cidrBlocks ?? []).map((b: Json) => String(b.cidrBlock ?? "")) : null,
       privateNodes: !!(k.privateClusterConfig?.enablePrivateNodes ?? k.networkConfig?.defaultEnablePrivateNodes),
       legacyAbac: !!k.legacyAbac?.enabled,

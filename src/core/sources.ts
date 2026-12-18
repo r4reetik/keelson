@@ -59,6 +59,9 @@ const DEFS = {
   devicePosture: { label: "Device posture rules", permission: "Account · Zero Trust · Read" },
   gatewayRules: { label: "Gateway rules", permission: "Account · Zero Trust · Read" },
   gatewayConfig: { label: "Gateway configuration", permission: "Account · Zero Trust · Read" },
+  // No check requires these two: they name the account's own addresses where a rule or an allowlist lets them in.
+  gatewayEgress: { label: "Cloudflare Gateway's dedicated egress addresses", permission: "Account · Zero Trust · Read" },
+  gatewayLocations: { label: "Gateway locations (the offices' address ranges)", permission: "Account · Zero Trust · Read" },
 
   workers: { label: "Workers", permission: "Account · Workers Scripts · Read", probe: account("workers/scripts") },
   workerSettings: { label: "Worker settings", permission: "Account · Workers Scripts · Read" },

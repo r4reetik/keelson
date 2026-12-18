@@ -1,9 +1,9 @@
 // One GitHub scan's reads: the organization's settings, owners, Actions policy
-// (with what fork pull requests may run, and the self-hosted runners and their
-// groups), webhooks and other installed Apps; every repository the App reaches,
-// with its default branch's protection and rulesets, deploy keys, webhooks and
-// Pages site, and for public repositories their own runners and whether their
-// releases can change; and the organization's open Dependabot, code scanning and
+// (with what fork pull requests may run, the self-hosted runners and their
+// groups, and GitHub's larger runners with their static addresses), webhooks and
+// other installed Apps; every repository the App reaches, with its default
+// branch's protection and rulesets, deploy keys, webhooks, Pages site and own
+// runners, and for public repositories whether their releases can change; and the organization's open Dependabot, code scanning and
 // secret scanning alerts; and each repository's dependencies (./sbom).
 //
 // Secrets never enter the inventory: secret scanning alerts are read with
@@ -22,6 +22,7 @@ import type {
   GithubOrg,
   ForkPrPolicy,
   GithubRepo,
+  HostedRunner,
   OtherApp,
   RunnerGroup,
   SecretAlert,
@@ -48,7 +49,7 @@ export async function collectGithub(
 ): Promise<GithubInventory> {
   const org = client.org;
   onProgress({ phase: "Reading the organization" });
-  const [orgBody, owners, actions, workflow, hooks, apps, forkPrs, runnerGroups, runners] = await Promise.all([
+  const [orgBody, owners, actions, workflow, hooks, apps, forkPrs, runnerGroups, runners, hostedRunners] = await Promise.all([
     client.orgSettings().then(
       (b) => {
         client.note("orgSettings", true);
@@ -67,6 +68,7 @@ export async function collectGithub(
     readForkPrs(client),
     readRunnerGroups(client),
     client.list<Json>("runners", `/orgs/${org}/actions/runners`, { key: "runners" }),
+    client.list<Json>("hostedRunners", `/orgs/${org}/actions/hosted-runners`, { key: "runners", absent: notOffered(client) }),
   ]);
 
   onProgress({ phase: "Reading repositories" });
@@ -112,6 +114,7 @@ export async function collectGithub(
     forkPrs,
     runnerGroups,
     runners: runners ? runners.map(toRunner) : null,
+    hostedRunners: hostedRunners ? hostedRunners.map(toHostedRunner) : null,
     repos,
     dependabot: dependabot ? dependabot.map(toDependabot) : null,
     codeScanning: codeScanning ? codeScanning.map(toCodeScanning) : null,
@@ -139,7 +142,7 @@ async function readRepo(client: GithubClient, listed: Json): Promise<GithubRepo>
     base.hasPages ? client.getOptional("pages", `${path}/pages`) : Promise.resolve(null),
     dependabotEnabled(client, path),
     base.empty ? Promise.resolve(null) : codeScanningRan(client, path),
-    isPublic ? client.list<Json>("repoRunners", `${path}/actions/runners`, { key: "runners" }) : Promise.resolve(null),
+    client.list<Json>(isPublic ? "repoRunners" : "privateRunners", `${path}/actions/runners`, { key: "runners" }),
     isPublic && !base.empty && !base.fork ? client.get<Json[]>("releases", `${path}/releases?per_page=1`) : Promise.resolve(null),
   ]);
   const published = Array.isArray(releases) ? releases.length > 0 : null;
@@ -303,6 +306,24 @@ function toRepo(r: Json): GithubRepo {
     runners: null,
     releases: null,
     immutableReleases: null,
+  };
+}
+
+/**
+ * Larger runners come with paid plans only. A plan without them answers 404, or 403 to an App that has the permission,
+ * which is nothing to read rather than a permission to add.
+ */
+const notOffered =
+  (client: GithubClient) =>
+  (e: GithubError): boolean =>
+    e.status === 404 || (e.status === 403 && !!client.installation?.permissions?.organization_administration && !/rate limit/i.test(e.message));
+
+/** A larger runner and the ranges it connects from; a range it no longer uses is off. */
+function toHostedRunner(r: Json): HostedRunner {
+  const ranges = (Array.isArray(r.public_ips) ? r.public_ips : []) as Json[];
+  return {
+    name: String(r.name ?? ""),
+    ranges: ranges.flatMap((i) => (i?.enabled !== false && i?.prefix ? [`${i.prefix}/${Number(i.length ?? 32)}`] : [])),
   };
 }
 

@@ -243,7 +243,10 @@ describe("Sonar's addresses", () => {
     const account = sonar();
     const addresses = repo.scans.latest(account.id)!.snap.surface!.addresses;
     assert.ok(addresses.length > 1);
-    const [vendorIp, taggedIp] = [addresses[0].ip, addresses[1].ip];
+    // One that no account of the entity holds: an address of its own reads as its own, not as the vendor's.
+    const own = new Set(repo.addresses.ownAddresses(account.entityId).map((h) => h.ip));
+    const vendorIp = addresses.find((a) => !own.has(a.ip))!.ip;
+    const taggedIp = addresses.find((a) => a.ip !== vendorIp)!.ip;
     const one = (ip: string) => `${ip}/${ip.includes(":") ? 128 : 32}`;
     const list = PUBLIC_LIST_BY_ID["github-hooks"];
     const id = repo.addresses.put({ cidr: one(taggedIp), entityId: account.entityId, tags: ["Head office"], note: "" }, null);
@@ -357,6 +360,44 @@ describe("coverage", () => {
   test("the API tables name the regions, the APIs and the custom domains", () => {
     for (const t of ["apis", "api_domains", "api_routes"]) assert.deepEqual(coverage(t), ["regions", "apiGateway", "apiDomains"], t);
     assert.deepEqual(coverage("surface_address_services"), ["related", "dns", "shodan"]);
+  });
+
+  test("own_addresses is unknown for a scan from before holders were kept, and partial when NAT gateways couldn't be read", () => {
+    const account = one("aws");
+    const { entityAccounts, ...input } = inputFor(account);
+    const scans = new Map(
+      entityAccounts.flatMap((a) => {
+        const scan = repo.scans.latest(a.id);
+        return scan ? [[a.id, scan] as const] : [];
+      }),
+    );
+    const pass = (scan: DoneScan | null) => {
+      const read = new Map(scans);
+      if (scan) read.set(account.id, scan);
+      else read.delete(account.id);
+      return new Map(
+        [...network.entity![0].project({ ...input, accounts: entityAccounts, scans: read })].map((o) => [o.accountId, { ...o, rows: [...o.rows] }]),
+      );
+    };
+    const status = (change: (s: Partial<ScanSnapshot>) => Partial<ScanSnapshot>) => pass(withSnap(account, change)).get(account.id)!;
+    const before = status(({ addressHolders: _, ...s }) => s);
+    assert.equal(before.rows.length, 0);
+    assert.deepEqual(before.status, { state: "unknown", reason: "Scanned before Keelson kept this" });
+    const gap = { key: "natGateways", label: "NAT gateways", ok: false };
+    const partial = status((s) => ({ ...s, coverage: [...(s.coverage ?? []), gap] }));
+    assert.ok(partial.rows.length > 0, "what was read is kept");
+    assert.deepEqual(partial.status, { state: "partial", reason: "Couldn't read: NAT gateways" });
+    assert.deepEqual(pass(null).get(account.id), {
+      accountId: account.id,
+      table: "own_addresses",
+      rows: [],
+      status: { state: "unknown", reason: "Not scanned yet" },
+    });
+    // Platforms without addresses of the entity's own have no row in table_status to read as "none".
+    const out = pass(scans.get(account.id)!);
+    for (const a of entityAccounts) assert.equal(out.has(a.id), !["googleworkspace", "internet"].includes(a.provider), a.provider);
+    const own = TABLE_BY_NAME.get("own_addresses")!;
+    for (const o of out.values()) for (const r of o.rows) assert.deepEqual(Object.keys(r).sort(), own.columns.map((c) => c.name).sort());
   });
 
   test("a network ACL that couldn't be read makes the address tables partial, naming it", () => {

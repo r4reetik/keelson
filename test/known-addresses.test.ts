@@ -356,7 +356,7 @@ import { installMockCloudflare, MOCK_ACCOUNT, MOCK_ACCOUNT_2, MOCK_TOKEN_2 } fro
 import { installMockAws, MOCK_AWS_ACCOUNT } from "../dev/mock/aws.ts";
 import { installMockAlibaba, MOCK_ALIBABA_ACCOUNT } from "../dev/mock/alibaba.ts";
 import { installMockGcp, MOCK_GCP_ACCOUNT } from "../dev/mock/gcp.ts";
-import { MOCK_KNOWN, seedKnownAddresses } from "../dev/mock/addresses.ts";
+import { MOCK_AWS_NAT_IP, MOCK_KNOWN, seedKnownAddresses } from "../dev/mock/addresses.ts";
 import { seedAccount, seedAlibaba, seedAws, seedGcp } from "../dev/mock/accounts.ts";
 import { filterFindings } from "../src/shared/filters.ts";
 import type { Finding, ResourceRow, SurfaceAddressRow, SurfaceLoadBalancerRow } from "../src/shared/api.ts";
@@ -542,7 +542,16 @@ describe("findings say whose addresses a rule lets in", () => {
 
       const ali = await findings(MOCK_ALIBABA_ACCOUNT);
       assert.deepEqual(ali.find((f) => f.checkId === "LNW-001")?.admits?.labels, ["Netskope", BUILT_IN.internet]);
-      assert.deepEqual(ali.find((f) => f.checkId === "LDB-001")?.admits?.labels, ["Partner bank", "Payments", BUILT_IN.private, BUILT_IN.internet]);
+      const whitelist = ali.find((f) => f.checkId === "LDB-001")!.admits!;
+      // Without Cloudflare and GitLab in this entity, nobody says whose the rest of the list is.
+      assert.deepEqual(whitelist.labels, ["Partner bank", "Payments", BUILT_IN.nat, BUILT_IN.private, BUILT_IN.unknown, BUILT_IN.internet]);
+      // The AWS account's NAT gateway, in another cloud's whitelist: the range says which one, and that nobody else is in it.
+      const nat = whitelist.ranges.find((r) => r.labels.includes(BUILT_IN.nat))!;
+      assert.deepEqual([nat.own, nat.whole, nat.labels], [true, true, [BUILT_IN.nat]]);
+      assert.deepEqual(
+        nat.held!.map((h) => [h.ip, h.what, h.region, h.kind]),
+        [[MOCK_AWS_NAT_IP, "NAT gateway egress (nat-0mock000000000001)", "eu-west-1", "nat"]],
+      );
       const gcp = await findings(MOCK_GCP_ACCOUNT);
       assert.deepEqual(gcp.find((f) => f.checkId === "GCN-001")?.admits?.labels, ["Netskope", BUILT_IN.internet]);
       assert.deepEqual(gcp.find((f) => f.checkId === "GCD-001")?.admits?.labels, ["Partner bank", "Payments", BUILT_IN.internet]);
@@ -580,7 +589,11 @@ describe("findings say whose addresses a rule lets in", () => {
       // A firewall rule that lets in only named ranges is a row too, though the internet doesn't reach it.
       const office = gcpRows.find((r) => r.kind === "Firewall rule" && r.name === "allow-postgres-office")!;
       assert.equal(office.exposure, null);
-      assert.deepEqual(office.admits?.labels, [BUILT_IN.unknown]);
+      assert.deepEqual(
+        office.admits?.labels,
+        [BUILT_IN.nat, BUILT_IN.own, BUILT_IN.unknown],
+        "its /24 holds some of the entity's own addresses, and others nobody named",
+      );
 
       // Links carry the ranges an address lets in, for Sonar's Attack surface page.
       const links = JSON.parse(t.repo.scans.latest(MOCK_AWS_ACCOUNT)!.snapshot as string).links;

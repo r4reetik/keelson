@@ -662,6 +662,11 @@ Cloud, DigitalOcean, Linode, Fastly, Zscaler, Netskope, GitHub and its webhooks,
 UptimeRobot, Pingdom, and search engines' and AI companies' crawlers), read daily from each vendor's own file and checked before use;
 any other public range is Unknown. A label never changes a finding's severity.
 
+Your own addresses need no entry either. Keelson reads which public addresses your traffic comes from on every platform that says:
+NAT gateways and servers on AWS, Alibaba Cloud and Google Cloud, CI runners on GitHub, GitLab and Gitea, Cloudflare Gateway's dedicated
+egress, tunnel connectors and offices, and Vercel Secure Compute networks. A rule that lets one in says "Own NAT gateway" or "Own CI runner",
+and which one, and what only addresses held for you can reach doesn't count as reachable from outside.
+
 The SQL and Dashboards pages need nothing set up: Keelson keeps a copy of its data for them in SQLite, in
 `datastore/` in the data folder, and keeps it up to date as scans finish and findings are triaged. To keep that copy
 in a PostgreSQL you run and back up instead, set `KEELSON_DATA_BACKEND=postgres` and `KEELSON_POSTGRES_URL`:

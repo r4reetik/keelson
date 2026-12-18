@@ -8,6 +8,7 @@ import { scanGitlabImages } from "./images.ts";
 import { evaluateGitlab } from "./engine.ts";
 import { GITLAB_CHECKS } from "./catalog.ts";
 import { listGitlabAccounts, probeGitlab, verifyGitlab } from "./permissions.ts";
+import { addressHolders, runnerNames } from "./runners.ts";
 import { gitlabLinks, repoRows } from "./views.ts";
 import { PROVIDER_INFO } from "../../shared/providers.ts";
 import type { Provider } from "../types.ts";
@@ -38,7 +39,13 @@ export const gitlab: Provider = {
       return {
         accountName: inv.accountName,
         evaluation,
-        snapshot: { repos: repoRows(inv, failures), links: gitlabLinks(inv), images: inv.images?.snapshot },
+        snapshot: {
+          repos: repoRows(inv, failures),
+          links: gitlabLinks(inv),
+          images: inv.images?.snapshot,
+          addressHolders: addressHolders(inv),
+          runners: runnerNames(inv),
+        },
         coverage: [...client.coverage.values()].map((c) =>
           c.ok ? c : { ...c, skippedChecks: GITLAB_CHECKS.filter((ch) => ch.requires?.includes(c.key)).map((ch) => ch.id) },
         ),

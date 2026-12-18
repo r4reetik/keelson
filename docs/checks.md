@@ -103,7 +103,7 @@ of those accounts, and are skipped when the entity has no scanned account on the
 
 **Severity:** High · **Reads:** DNS records, Public DNS lookups · [Cloudflare docs](https://developers.cloudflare.com/fundamentals/security/protect-your-origin-server/)
 
-Cloudflare only protects traffic that goes through it. Once an attacker knows the origin address, they can attack it directly, around the WAF and DDoS protection. When the origin is a load balancer or address in one of the entity's AWS or Alibaba Cloud accounts, its security groups decide how bad that is: critical when they let anyone in, low when they admit only Cloudflare's ranges.
+Cloudflare only protects traffic that goes through it. Once an attacker knows the origin address, they can attack it directly, around the WAF and DDoS protection. When the origin is a load balancer or address in one of the entity's AWS or Alibaba Cloud accounts, its security groups decide how bad that is: critical when they let anyone in, low when they admit only Cloudflare's ranges, or those and addresses the entity holds itself, such as its NAT gateways.
 
 **How to fix**
 

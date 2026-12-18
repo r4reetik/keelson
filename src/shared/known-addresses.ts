@@ -4,10 +4,12 @@
 // to Netskope, ICICI and the internet". People keep the list on the Known
 // addresses page; each entry is an address or a CIDR range with one or more
 // tags, for every entity or for one. Keelson knows these labels without a list:
-// the internet (0.0.0.0/0, ::/0), Cloudflare's published ranges, private
-// addresses, the ranges other vendors publish about themselves (AWS, Google
-// Cloud, GitHub's webhooks, Zscaler…, src/shared/public-ranges.ts), and Unknown
-// for public addresses nobody named.
+// the internet (0.0.0.0/0, ::/0), the entity's own public addresses (its NAT
+// gateways, which its private machines go out through, and whatever else its
+// cloud accounts hold, as their latest scans saw them), Cloudflare's published
+// ranges, private addresses, the ranges other vendors publish about themselves
+// (AWS, Google Cloud, GitHub's webhooks, Zscaler…, src/shared/public-ranges.ts),
+// and Unknown for public addresses nobody named.
 //
 // Scans keep the ranges a rule admits (a finding's `evidence.admits`, rows'
 // `admits`), never the labels: labels are joined when a page asks, with the
@@ -57,10 +59,61 @@ export const PRIVATE_RANGES = [
   "::1/128",
 ];
 
-/** The labels Keelson knows without a list. Tags people give can't take the first two names. */
-export const BUILT_IN = { internet: "Internet", unknown: "Unknown", cloudflare: "Cloudflare", private: "Private" } as const;
-const RESERVED = new Set([BUILT_IN.internet.toLowerCase(), BUILT_IN.unknown.toLowerCase()]);
-const BUILT_IN_ORDER = [BUILT_IN.cloudflare, BUILT_IN.private, BUILT_IN.unknown, BUILT_IN.internet];
+/** The labels Keelson knows without a list. Tags people give can't take the names in RESERVED. */
+export const BUILT_IN = {
+  internet: "Internet",
+  unknown: "Unknown",
+  cloudflare: "Cloudflare",
+  private: "Private",
+  /** A public address the entity's private machines go out through. */
+  nat: "Own NAT gateway",
+  /** An address the entity's CI runners connect from. */
+  runner: "Own CI runner",
+  /** A dedicated address a platform sends the entity's own traffic from (Cloudflare Gateway, Vercel Secure Compute). */
+  egress: "Own egress address",
+  /** Any other public address the entity's accounts hold. */
+  own: "Own address",
+  /** Where the entity's own machines or offices were seen, or said, to connect from. */
+  network: "Own network",
+} as const;
+
+/**
+ * What one of the entity's own addresses is for, which names its label. "nat": machines without a public address of
+ * their own go out through it, and nothing is reached at it. "egress": the same for traffic a platform sends on the
+ * entity's behalf. "runner": a CI runner connects from it. "network": an office or a tunnel's connector does. "address":
+ * any other.
+ */
+export type AddressKind = "nat" | "runner" | "egress" | "address" | "network";
+/** The label of each kind, in the order pages name them: what most explains an allowlist's entry first. */
+export const OWN_LABELS: Readonly<Record<AddressKind, string>> = {
+  nat: BUILT_IN.nat,
+  runner: BUILT_IN.runner,
+  egress: BUILT_IN.egress,
+  address: BUILT_IN.own,
+  network: BUILT_IN.network,
+};
+export const ADDRESS_KINDS = Object.keys(OWN_LABELS) as AddressKind[];
+/** Each kind's label in a sentence, after "only" or "open to". */
+const OWN_TEXT: Readonly<Record<AddressKind, string>> = {
+  nat: "machines behind your own NAT gateways",
+  runner: "your own CI runners",
+  egress: "your own egress addresses",
+  address: "your own public addresses",
+  network: "networks your own machines connect from",
+};
+/** What Keelson labels with each name only it may give, for the message that refuses it as a tag. */
+const RESERVED = new Map<string, string>([
+  [BUILT_IN.internet.toLowerCase(), "0.0.0.0/0 and ::/0"],
+  [BUILT_IN.unknown.toLowerCase(), "public addresses no entry names"],
+  [BUILT_IN.nat.toLowerCase(), "the addresses of the entity's NAT gateways"],
+  [BUILT_IN.runner.toLowerCase(), "the addresses the entity's CI runners connect from"],
+  [BUILT_IN.egress.toLowerCase(), "the dedicated addresses platforms send the entity's traffic from"],
+  [BUILT_IN.own.toLowerCase(), "the public addresses the entity's accounts hold"],
+  [BUILT_IN.network.toLowerCase(), "the addresses the entity's tunnels and offices connect from"],
+]);
+const BUILT_IN_ORDER: string[] = [...Object.values(OWN_LABELS), BUILT_IN.cloudflare, BUILT_IN.private, BUILT_IN.unknown, BUILT_IN.internet];
+/** How many of the entity's own addresses a range names; the rest are counted. */
+export const MAX_HELD = 5;
 
 export const MAX_TAGS = 10;
 export const MAX_TAG_LENGTH = 40;
@@ -94,8 +147,20 @@ export interface KnownAddressesResponse {
   builtIn: BuiltInLabel[];
   /** The lists vendors publish about themselves, each a built-in label, and how each stands. */
   published: PublicListStatus[];
+  /** How many of their own addresses the entities this user sees have, by label ("Own NAT gateway"). One may carry several. */
+  own: Record<string, number>;
   /** Where this user may add and change entries: for every entity, and the entities they may change entries of. */
   editable: { everyone: boolean; entities: number[] };
+}
+
+/** One of an entity's own public addresses, as its accounts' latest scans saw it. */
+export interface OwnAddressRow extends HeldAddress {
+  entityId: number;
+}
+
+/** GET /api/addresses/own: every one in the entities this user sees. */
+export interface OwnAddressesResponse {
+  addresses: OwnAddressRow[];
 }
 
 /** An entry as the page sends it. */
@@ -117,6 +182,69 @@ export interface KnownAddressesChange {
   unchanged: number;
 }
 
+/**
+ * One of an entity's own public addresses, and what holds it, as an account's latest scan saw it: what makes an
+ * allowlist's entry the entity's own. Kept for everything that could be read, whatever else couldn't: it says what is
+ * there, never that something isn't. Configuration only, never a secret.
+ */
+export interface AddressHolder {
+  /** An address, or a CIDR range where a platform gives a whole one (GitHub's larger runners, a Cloudflare Gateway location). */
+  ip: string;
+  /** "NAT gateway egress (nat-…)", "instance web-1 (i-…)", "load balancer web-alb", "Elastic IP nothing uses". */
+  what: string;
+  region: string;
+  kind: AddressKind;
+  /**
+   * Only seen or said to be where something of the entity's connects from (a GitLab runner, a tunnel's connector, an
+   * office), never given to it alone: whoever shares that connection comes from it too. It is named, and still counts as
+   * outside. Absent for an address the platform holds for this account.
+   */
+  seen?: true;
+}
+
+/**
+ * A machine of a cloud account by every name a CI runner on it could carry, and the public addresses it goes out
+ * through: its own, or its NAT gateway's. Kept so a runner another platform only names can be found. One whose way out
+ * isn't known is here too, without addresses: it can be the runner a name means as well as any other of that name.
+ */
+export interface CloudMachine {
+  /** Its ID, its name, its hostname. Lowercase. */
+  names: string[];
+  /** "instance ci-1 (i-…)". */
+  what: string;
+  region: string;
+  ips: string[];
+}
+
+/** One of the entity's own addresses, with the account it was read from, as a page names it. */
+export interface HeldAddress extends AddressHolder {
+  accountId: string;
+  /** The account's name as the app shows it. */
+  account: string;
+}
+
+/** "CI runner build-1", "CI runners build-1, build-2, build-3 and 4 more". */
+export function runnersText(names: string[]): string {
+  const shown = names.slice(0, 3).join(", ");
+  return names.length === 1 ? `CI runner ${shown}` : `CI runners ${shown}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`;
+}
+
+/** What an address is, where, and in which account: "203.0.113.7: instance web-1 (i-…), Production (eu-west-1)". */
+export const heldText = (h: HeldAddress): string => `${h.ip}: ${h.what}, ${h.account}${h.region ? ` (${h.region})` : ""}`;
+
+/** How an own address is tied to what it is for. */
+const OWN_VERB: Readonly<Record<AddressKind, string>> = {
+  nat: "holds",
+  address: "holds",
+  runner: "connects from",
+  network: "connects from",
+  egress: "goes out through",
+};
+
+/** The same in a sentence, without the account: "CI runner build-1 connects from 203.0.113.7". */
+export const heldSays = (h: HeldAddress): string =>
+  `${h.what[0]?.toUpperCase() ?? ""}${h.what.slice(1)} ${OWN_VERB[h.kind]} ${h.ip}${h.region ? `, in ${h.region}` : ""}`;
+
 /** One range a rule admits, with whose addresses it holds. */
 export interface RangeLabels {
   /** As the platform wrote it, canonical. */
@@ -124,6 +252,14 @@ export interface RangeLabels {
   labels: string[];
   /** Every address in it is in an entry or a built-in range; false when part of it is Unknown. */
   whole: boolean;
+  /** Every address in it is the entity's own, whatever tags it also has: it lets in nobody from outside. Absent otherwise. */
+  own?: true;
+  /** Its own labels that only say where the entity was seen connecting from: others may be behind them too. Absent without any. */
+  seen?: string[];
+  /** The entity's own addresses in it and what holds each, at most MAX_HELD, NAT gateways first. Absent without any. */
+  held?: HeldAddress[];
+  /** How many more of its own addresses are in it. */
+  heldMore?: number;
 }
 
 /** Who a rule or allowlist lets in: every label over its ranges, and each range's own. */
@@ -141,8 +277,8 @@ export function tagProblem(tag: string): string | null {
   if (!t) return "A tag can't be empty.";
   if (t.length > MAX_TAG_LENGTH) return `"${t.slice(0, 20)}…" is longer than ${MAX_TAG_LENGTH} characters.`;
   if (/[,;|]/.test(t)) return `"${t}" has a comma, semicolon or bar, which separate tags. Write it as two tags, or without them.`;
-  if (RESERVED.has(key(t)))
-    return `${t} is built in: Keelson labels ${t === BUILT_IN.internet ? "0.0.0.0/0 and ::/0" : "public addresses no entry names"} with it.`;
+  const labelled = RESERVED.get(key(t));
+  if (labelled) return `${t} is built in: Keelson labels ${labelled} with it.`;
   return null;
 }
 
@@ -157,12 +293,20 @@ export function cleanTags(tags: string[], used: string[] = []): string[] {
   return [...out.values()];
 }
 
-/** A label Keelson gives on its own, from no entry: the internet, Cloudflare, private addresses, a vendor's list, Unknown. */
+/** A label Keelson gives on its own, from no entry: the internet, the entity's own addresses, Cloudflare, private addresses, a vendor's list, Unknown. */
 export const isBuiltInLabel = (label: string): boolean => BUILT_IN_ORDER.some((b) => key(b) === key(label)) || isPublicLabel(label);
 
+const OWN_KIND = new Map(ADDRESS_KINDS.map((k) => [OWN_LABELS[k], k]));
+
+/** A label for the entity's own addresses. Whether anyone else can be behind it, a range says (onlyOwn). */
+export const isOwnLabel = (label: string): boolean => OWN_KIND.has(label);
+
+/** Whether a label of a range stands for the entity's own machines and nobody else's. */
+export const onlyOwn = (r: RangeLabels, label: string): boolean => r.own === true || (isOwnLabel(label) && !r.seen?.includes(label));
+
 /**
- * Labels in the order they read: tags people gave and the vendors' lists, by name, then Cloudflare, private addresses,
- * other addresses and the internet. A name doesn't say whether people or a vendor gave it ("Netskope" is both), so the
+ * Labels in the order they read: tags people gave and the vendors' lists, by name, then the entity's own addresses,
+ * Cloudflare, private addresses, other addresses and the internet. A name doesn't say whether people or a vendor gave it ("Netskope" is both), so the
  * two share an order, and a label people already use keeps its place when a vendor's list of that name arrives.
  */
 export function sortLabels(labels: Iterable<string>): string[] {
@@ -177,6 +321,8 @@ export function sortLabels(labels: Iterable<string>): string[] {
 
 /** A label in a sentence: "the internet", "other addresses". */
 export function labelText(label: string): string {
+  const own = OWN_KIND.get(label);
+  if (own) return OWN_TEXT[own];
   switch (key(label)) {
     case key(BUILT_IN.internet):
       return "the internet";
@@ -205,6 +351,8 @@ interface Entry {
   range: Cidr;
   tags: string[];
   builtIn: boolean;
+  /** One of the entity's own addresses, and what holds it. */
+  held?: HeldAddress;
 }
 
 /** The vendors' lists, read once and shared by every entity's book: one entry per range, labelled with its list. */
@@ -254,8 +402,8 @@ function builtInLabels(r: Cidr, found: Entry[]): string[] {
 const familyKey = (v6: boolean, bits: number, start: bigint) => `${v6 ? 6 : 4}/${bits}/${start}`;
 
 /**
- * The list an evaluation is labelled with: the entries for every entity plus one entity's own, and the built-in
- * ranges. Built once per request and entity; looking a range up costs one map lookup per prefix length in the list,
+ * The list an evaluation is labelled with: the entries for every entity plus one entity's own, that entity's own public
+ * addresses, and the built-in ranges. Built once per request and entity; looking a range up costs one map lookup per prefix length in the list,
  * and a binary search for the entries inside it.
  */
 export class AddressBook {
@@ -265,20 +413,31 @@ export class AddressBook {
   readonly #cache = new Map<string, RangeLabels | null>();
   readonly size: number;
 
-  constructor(entries: { cidr: string; tags: string[] }[], published: PublishedEntries = []) {
+  constructor(entries: { cidr: string; tags: string[] }[], published: PublishedEntries = [], held: readonly HeldAddress[] = []) {
     const all: Entry[] = [
       ...CLOUDFLARE_RANGES.map((c) => ({ range: parseCidr(c)!, tags: [BUILT_IN.cloudflare], builtIn: true })),
       ...PRIVATE_RANGES.map((c) => ({ range: parseCidr(c)!, tags: [BUILT_IN.private], builtIn: true })),
       ...published,
     ];
-    let own = 0;
+    const known = held.flatMap((h) => {
+      const range = parseCidr(h.ip);
+      return range && range.bits > 0 ? [{ range, held: h }] : [];
+    });
+    const kinds = new Map<string, Set<AddressKind>>();
+    for (const k of known) kinds.set(k.range.text, (kinds.get(k.range.text) ?? new Set()).add(k.held.kind));
+    // The two plainest labels are left out where something says more of the same address: an instance that is a CI
+    // runner is "Own CI runner", and one that runs a tunnel's connector is "Own address".
+    const plainer = (kind: AddressKind, all: Set<AddressKind>) =>
+      kind === "network" ? all.size > 1 : kind === "address" && [...all].some((x) => x !== "address" && x !== "network");
+    for (const k of known) all.push({ ...k, tags: plainer(k.held.kind, kinds.get(k.range.text)!) ? [] : [OWN_LABELS[k.held.kind]], builtIn: true });
+    let size = 0;
     for (const e of entries) {
       const range = parseCidr(e.cidr);
       if (!range || range.bits === 0 || !e.tags.length) continue;
       all.push({ range, tags: e.tags, builtIn: false });
-      own++;
+      size++;
     }
-    this.size = own;
+    this.size = size;
     const bits = { "4": new Set<number>(), "6": new Set<number>() };
     for (const e of all) {
       const fam = e.range.v6 ? "6" : "4";
@@ -328,27 +487,41 @@ export class AddressBook {
   #label(r: ParsedCidr): RangeLabels {
     if (r.bits === 0) return { range: r.text, labels: [BUILT_IN.internet], whole: true };
     const found = this.#overlapping(r);
-    const own = found.filter((e) => !e.builtIn);
+    const people = found.filter((e) => !e.builtIn);
+    const own = found.filter((e) => e.held);
+    // What the entity's accounts hold for it alone. Where something was only seen connecting from, others may be too.
+    const ours = own.filter((e) => !e.held!.seen).map((e) => e.range);
     const whole = coveredBy(
       r,
       found.map((e) => e.range),
     );
-    // A range wholly inside entries people named reads as theirs alone: "VPN pool", not "VPN pool and private addresses".
-    const named = coveredBy(
-      r,
-      own.map((e) => e.range),
-    );
+    // A range wholly inside entries people named, or that is the entity's own, reads as theirs alone: "VPN pool", not
+    // "VPN pool and private addresses"; "Own NAT gateway", not "Own NAT gateway and AWS".
+    const named = coveredBy(r, [...people.map((e) => e.range), ...ours]);
     const labels = [
+      ...people.flatMap((e) => e.tags),
+      // Said beside a tag too: a tag says what people call the address, this that it is the entity's own.
       ...own.flatMap((e) => e.tags),
       ...(named
         ? []
         : builtInLabels(
             r,
-            found.filter((e) => e.builtIn),
+            found.filter((e) => e.builtIn && !e.held),
           )),
       ...(whole ? [] : [BUILT_IN.unknown]),
     ];
-    return { range: r.text, labels: sortLabels(labels), whole };
+    const held = own.flatMap((e) => e.held ?? []).sort((a, b) => ADDRESS_KINDS.indexOf(a.kind) - ADDRESS_KINDS.indexOf(b.kind));
+    const sure = new Set(own.flatMap((e) => (e.held!.seen && !coveredBy(e.range, ours) ? [] : e.tags)));
+    const seen = [...new Set(own.flatMap((e) => e.tags))].filter((t) => !sure.has(t));
+    return {
+      range: r.text,
+      labels: sortLabels(labels),
+      whole,
+      ...(ours.length && coveredBy(r, ours) ? { own: true as const } : {}),
+      ...(seen.length ? { seen } : {}),
+      ...(held.length ? { held: held.slice(0, MAX_HELD) } : {}),
+      ...(held.length > MAX_HELD ? { heldMore: held.length - MAX_HELD } : {}),
+    };
   }
 
   /** Who a list of ranges lets in; null when none of them is an address range. */
@@ -390,6 +563,35 @@ export class AddressBook {
 /** The built-in labels, as the page lists them. */
 export const BUILT_IN_LABELS: BuiltInLabel[] = [
   { label: BUILT_IN.internet, description: "Every address: 0.0.0.0/0 and ::/0. A rule with either is open to anyone.", ranges: ["0.0.0.0/0", "::/0"] },
+  {
+    label: BUILT_IN.nat,
+    description:
+      "The public addresses of the entity's own NAT gateways, from its cloud accounts' latest scans. Machines in its private subnets go out through them; nothing can be reached at them.",
+    ranges: [],
+  },
+  {
+    label: BUILT_IN.runner,
+    description:
+      "Addresses the entity's CI runners connect from: GitHub's larger runners with static addresses, GitLab runners, and self-hosted runners named like one of its cloud machines.",
+    ranges: [],
+  },
+  {
+    label: BUILT_IN.egress,
+    description:
+      "Dedicated addresses a platform sends the entity's own traffic from: people's devices through Cloudflare Gateway, deployments in a Vercel Secure Compute network.",
+    ranges: [],
+  },
+  {
+    label: BUILT_IN.own,
+    description: "Any other public address the entity's accounts hold: an instance, a load balancer, a managed database, a reserved address.",
+    ranges: [],
+  },
+  {
+    label: BUILT_IN.network,
+    description:
+      "Where the entity's own Cloudflare Tunnel connectors run, and the offices named as Gateway locations. Others may share such a connection, so it still counts as outside.",
+    ranges: [],
+  },
   { label: BUILT_IN.cloudflare, description: "Cloudflare's published ranges, which proxied requests come from.", ranges: CLOUDFLARE_RANGES },
   { label: BUILT_IN.private, description: "Private, shared, loopback and link-local addresses, which can't come from the internet.", ranges: PRIVATE_RANGES },
   { label: BUILT_IN.unknown, description: "Public addresses that no entry here names.", ranges: [] },

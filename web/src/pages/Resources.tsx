@@ -11,6 +11,7 @@ import { Link, Select, Switch, Table } from "@cloudflare/kumo";
 import { GlobeIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
 import {
+  exposedAddresses,
   hasLabel,
   labelsIn,
   num,
@@ -31,9 +32,6 @@ import { AdmitsLabels } from "../components/admits.tsx";
 import { SearchBox } from "../components/search.tsx";
 import { usePaged } from "../components/paging.tsx";
 import { ReachButton, reachQuery } from "../components/reach.tsx";
-
-/** IPv4 addresses in an exposure line ("Public address 203.0.113.7"). */
-const IPV4 = /\b\d{1,3}(?:\.\d{1,3}){3}\b/g;
 
 const TITLE = "Resources";
 const DESCRIPTION =
@@ -190,7 +188,7 @@ export function ResourcesPage() {
                 { label: "Names", run: () => ({ lines: rows.map((r) => r.name), what: ["name", "names"] }) },
                 {
                   label: "Public addresses",
-                  run: () => ({ lines: rows.flatMap((r) => r.exposure?.match(IPV4) ?? []), what: ["public address", "public addresses"] }),
+                  run: () => ({ lines: rows.flatMap((r) => exposedAddresses(r.exposure)), what: ["public address", "public addresses"] }),
                 },
               ]}
             />

@@ -19,6 +19,31 @@ export const MOCK_KNOWN = {
   colo: "203.0.113.40",
 } as const;
 
+/**
+ * The AWS account's NAT gateway goes out through this address, which nobody names: Alibaba Cloud's RDS whitelist and a
+ * Cloud SQL instance's authorized networks let it in, so its private machines reach them, and scans say whose it is.
+ */
+export const MOCK_AWS_NAT_IP = "198.51.100.90";
+
+/**
+ * Where the rest of Mock Group's own traffic comes from, one per platform that says. The first four are held for it
+ * alone; others may share the last three. The mock clouds' allowlists name them, so a page can say whose each is.
+ */
+export const MOCK_OWN = {
+  /** GitHub's larger runner, "linux-large", with static addresses. */
+  githubRunners: "198.51.100.112/30",
+  /** The Vercel team's Secure Compute network. */
+  vercel: "198.51.100.93",
+  /** Cloudflare Gateway's dedicated egress. */
+  gateway: "198.51.100.94",
+  accelerator: "198.51.100.96",
+  /** A GitLab runner on somebody's desk, seen connecting through this address. */
+  gitlabRunner: "198.51.100.95",
+  /** A Cloudflare Tunnel's connector (dev/mock/cloudflare.ts) and an office named as a Gateway location. */
+  tunnel: "203.0.113.50",
+  branch: "198.51.100.120/29",
+} as const;
+
 export function seedKnownAddresses(repo: Repo): void {
   const entity = (name: string) => repo.entities.list().find((e) => e.name === name)?.id ?? null;
   const by = "admin";

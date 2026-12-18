@@ -2,10 +2,11 @@
 // they are (src/shared/known-addresses.ts), "Open to Netskope, ICICI and the
 // internet". Labels come from the known addresses as they are now, for the
 // finding's entity. Ranges nobody named offer to be named, for those who keep
-// the list.
+// the list, and the entity's own addresses say what each is (a NAT gateway,
+// a server, a CI runner).
 
 import { Badge, Link } from "@cloudflare/kumo";
-import { admitsText, BUILT_IN, type AdmitsView } from "../lib.ts";
+import { admitsText, BUILT_IN, heldText, plural, type AdmitsView } from "../lib.ts";
 import { useShell } from "../shell.tsx";
 import { MoreNames } from "./full-list.tsx";
 
@@ -43,6 +44,10 @@ export function AdmitsSection({ admits }: { admits: AdmitsView | null }) {
   if (!admits?.labels.length) return null;
   const under = (label: string) => admits.ranges.filter((r) => r.labels.includes(label)).map((r) => r.range);
   const unknown = admits.ranges.filter((r) => !r.whole).map((r) => r.range);
+  // What holds the entity's own addresses: a wide range names the first few, the rest are counted.
+  const held = [...new Map(admits.ranges.flatMap((r) => r.held ?? []).map((h) => [h.ip, h])).values()];
+  const heldMore = admits.ranges.reduce((n, r) => n + (r.heldMore ?? 0), 0);
+  const lines = held.map(heldText);
   return (
     <div>
       <div className="mb-1 text-xs font-medium uppercase tracking-wide text-kumo-subtle">Who it lets in</div>
@@ -63,6 +68,28 @@ export function AdmitsSection({ admits }: { admits: AdmitsView | null }) {
           );
         })}
       </dl>
+      {held.length > 0 && (
+        <div className="mt-2 text-kumo-subtle">
+          <p className="m-0">
+            {[
+              "Your own infrastructure is in these ranges.",
+              held.some((h) => h.kind === "nat") && "Behind a NAT gateway's address are the private machines that go out through it.",
+              held.some((h) => h.seen) && "Others may share an address that a runner, tunnel or office only connects from.",
+            ]
+              .filter(Boolean)
+              .join(" ")}
+          </p>
+          <ul className="m-0 mt-1 flex list-none flex-col gap-0.5 p-0">
+            {lines.slice(0, SHOWN).map((t) => (
+              <li key={t} className="break-words text-kumo-default">
+                {t}
+              </li>
+            ))}
+          </ul>
+          <MoreNames names={lines} shown={SHOWN} title="Your own addresses it lets in" noun={["address", "addresses"]} />
+          {heldMore > 0 && <p className="m-0 mt-1">{plural(heldMore, "more address", "more addresses")} of yours in wider ranges.</p>}
+        </div>
+      )}
       {unknown.length > 0 && can("addresses") && (
         <p className="m-0 mt-2 text-kumo-subtle">
           Know whose {unknown.length === 1 ? "this range is" : "these ranges are"}?{" "}

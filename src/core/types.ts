@@ -189,6 +189,9 @@ export interface Inventory {
   devicePosture: Api[] | null;
   gatewayRules: CF.GatewayRule[] | null;
   gatewayConfig: CF.GatewayConfig | null;
+  /** Null when the plan has none or it couldn't be read; absent in inventories from before they were read, like the next. */
+  gatewayEgress?: CF.GatewayEgress[] | null;
+  gatewayLocations?: CF.GatewayLocation[] | null;
   alertPolicies: Api[] | null;
   availableAlerts: Record<string, Api[]> | null;
   webhooks: CF.WebhookDestination[] | null;
@@ -249,6 +252,12 @@ export interface EngineOptions {
   severityOverrides: Record<string, Severity>;
   /** What the entity's other accounts share with this one. Absent: no checks that span providers. */
   related?: Partial<Related>;
+  /**
+   * The public addresses and ranges the entity's accounts hold for it alone, from their latest scans (its NAT gateways,
+   * servers, static CI runners, dedicated egress): a rule that admits only these lets in nobody else. One that couldn't
+   * be read is missing here, so the rule is judged as if it were someone else's.
+   */
+  ownAddresses?: string[];
 }
 
 /**

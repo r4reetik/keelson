@@ -24,7 +24,7 @@ import {
 import { alibabaEndpointOf, awsEndpointOf } from "../core/links.ts";
 import { inCloudflare, isInternal } from "../core/cloudflare-ranges.ts";
 import { DATABASE_PORTS } from "../core/ports.ts";
-import { admitsText, type AddressBook } from "../shared/known-addresses.ts";
+import { admitsText, heldSays, type AddressBook } from "../shared/known-addresses.ts";
 
 /** One account's latest scan in the entity. */
 export interface EntityScan {
@@ -461,20 +461,27 @@ export function locate(f: LocateInput, scans: EntityScan[], book: AddressBook | 
     // Whose the address is by the entries people keep (Cloudflare's is already said, private ones aren't here, and a vendor's
     // list names whose range it is, not who in the entity holds it).
     const known = kind === "address" && book ? book.ownTagsOf(value) : [];
+    // Where nothing the clouds publish has it: what else of the entity's it is (a CI runner's address, a platform's dedicated egress).
+    const held = kind === "address" && book && (trail.status === "outside" || trail.status === "unknown") ? (book.match(value)?.held ?? []) : [];
+    const own = held.find((h) => !h.seen) ?? held[0];
     // What the finding's own account holds, the finding already says.
     if (trail.status === "found" && trail.holders.length && trail.holders.every((h) => h.accountId === f.accountId)) continue;
-    if (trail.status === "unknown" && !trail.steps.length && !known.length) continue;
+    if (own && own.accountId === f.accountId) continue;
+    if (trail.status === "unknown" && !trail.steps.length && !known.length && !own) continue;
     const holders = trail.holders.filter((h) => h.accountId !== f.accountId);
-    const line = summary(idx, { ...trail, holders: holders.length ? holders : trail.holders }, value);
+    const line = own
+      ? `${heldSays(own)} (${own.account})${own.seen ? ". No connected account holds the address, so others may connect from it too" : ""}`
+      : summary(idx, { ...trail, holders: holders.length ? holders : trail.holders }, value);
     items.push({
       value,
       kind,
-      status: trail.status,
+      status: own && !own.seen ? "found" : trail.status,
       summary: line,
       known,
       // The conclusion is the summary; the steps are how it was reached.
       steps: [
-        ...trail.steps.filter((x) => x.value !== line),
+        // "No account holds it" is the answer only when nothing of the entity's is there.
+        ...(own ? [] : trail.steps.filter((x) => x.value !== line)),
         ...(known.length ? [{ label: "Known addresses", value: `${value} is listed as ${admitsText(known)}` }] : []),
       ],
       ports: holders.length ? ports.flatMap(({ port, service }) => holders.map((h) => judgePort(h, port, service))) : [],

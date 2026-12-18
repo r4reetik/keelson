@@ -6,7 +6,7 @@
 // read methods Google only offers as POST, checks the token Google's mocked endpoint
 // (./google.ts) issued, and holds values that must never reach a scan's stored data.
 
-import { MOCK_KNOWN } from "./addresses.ts";
+import { MOCK_AWS_NAT_IP, MOCK_KNOWN, MOCK_OWN } from "./addresses.ts";
 import { installMockGoogleAuth, mockServiceAccount, readToken } from "./google.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
 import { mockNow } from "./clock.ts";
@@ -528,6 +528,30 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
           backupConfiguration: { enabled: true },
         },
       },
+      // Reached only from what the entity holds: the AWS account's private subnets through their NAT gateway, GitHub's
+      // larger runners and the Vercel deployments. Nobody outside gets in.
+      {
+        name: "ledger-db",
+        region: R,
+        databaseVersion: "POSTGRES_16",
+        instanceType: "CLOUD_SQL_INSTANCE",
+        ipAddresses: [
+          { type: "PRIMARY", ipAddress: "203.0.113.71" },
+          { type: "OUTGOING", ipAddress: "203.0.113.72" },
+        ],
+        settings: {
+          ipConfiguration: {
+            ipv4Enabled: true,
+            authorizedNetworks: [
+              { name: "aws-egress", value: `${MOCK_AWS_NAT_IP}/32` },
+              { name: "github-runners", value: MOCK_OWN.githubRunners },
+              { name: "vercel", value: `${MOCK_OWN.vercel}/32` },
+            ],
+            sslMode: "TRUSTED_CLIENT_CERTIFICATE_REQUIRED",
+          },
+          backupConfiguration: { enabled: true },
+        },
+      },
     ]);
   if (host === "redis.googleapis.com")
     return list("instances", [
@@ -577,6 +601,7 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
           name: "prod",
           location: R,
           currentMasterVersion: "1.30.5-gke.1000",
+          endpoint: "203.0.113.73",
           privateClusterConfig: { enablePrivateNodes: true },
           masterAuthorizedNetworksConfig: { enabled: false },
           workloadIdentityConfig: {},

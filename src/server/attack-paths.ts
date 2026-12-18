@@ -26,7 +26,7 @@ import { namedById, type Finding } from "../shared/api.ts";
 import { publicExploitText, readPublicExploit, type PublicExploit } from "../shared/exploitation.ts";
 import { HOST_VULN_LINKS, type HostVulnLink } from "../shared/hosts.ts";
 import { shortDigest } from "../shared/images.ts";
-import type { MapNode } from "../shared/map.ts";
+import { fromOutside, type MapNode } from "../shared/map.ts";
 import { BUILT_IN } from "../shared/known-addresses.ts";
 import { pathsInto, pathText, type ReachGraph, type ReachPath } from "../shared/reach.ts";
 import { haystack, holdsWords, searchWords } from "../shared/search.ts";
@@ -202,7 +202,8 @@ function waysIn(p: ReachPath, own: Foothold[], byThing: Map<string, Foothold[]>)
   return [...mine, ...before].sort(byStrength);
 }
 
-const sourcesOf = (p: ReachPath) => p.from.map((r) => r.source);
+/** Who from outside can take it: the entity's own addresses aren't where an attack starts. */
+const sourcesOf = (p: ReachPath) => fromOutside(p.from).map((r) => r.source);
 const sourceName = (label: string) => (label === BUILT_IN.internet ? "The internet" : label === BUILT_IN.unknown ? "Addresses nobody named" : label);
 
 /** The platform a name is in: its node on the map is `host:<name>`. */
@@ -319,7 +320,7 @@ function pathsFor(graph: ReachGraph, nodes: MapNode[], byThing: Map<string, Foot
     // Of every way to it, the one that makes the worst path: open before restricted, then by what it lets in.
     let best: { p: ReachPath; footholds: Foothold[]; rating: AttackRating; confidence: AttackChain["confidence"] } | null = null;
     for (const p of pathsInto(graph, n.id).paths) {
-      if (!p.from.length) continue;
+      if (!fromOutside(p.from).length) continue;
       const footholds = waysIn(p, own, byThing);
       if (!worthAPath(footholds, identity)) continue;
       const r = rateAttack(p.open, footholds, identity);

@@ -16,6 +16,7 @@ import {
   type MockGitlabOptions,
   mockGitlabBulkDigest,
 } from "../dev/mock/gitlab.ts";
+import { MOCK_OWN } from "../dev/mock/addresses.ts";
 import { seedGitlab } from "../dev/mock/accounts.ts";
 import { makeApp } from "./helpers/app.ts";
 import { net } from "../src/core/net.ts";
@@ -273,12 +274,29 @@ describe("a scan", () => {
         .filter((c) => !c.ok)
         .map((c) => c.key)
         .sort(),
-      ["deployKeys", "deployTokens", "group", "groupHooks", "pages", "projectHooks"],
+      ["deployKeys", "deployTokens", "group", "groupHooks", "pages", "projectHooks", "runners"],
     );
     assert.ok(!limited.evaluation.results.some((r) => /^GLG-00[13]|^GLH-/.test(r.checkId)));
     // Its Pages domains couldn't be read, so no list of them is shared: a DNS record isn't called dangling on half a list.
     assert.equal(limited.snapshot.links!.gitlabPages, undefined);
     assert.ok(failed(limited).includes("GLB-001 web:main"), "what a Developer can read is still judged");
+  });
+
+  test("CI runners are read with where each was seen, and only the ones that are the group's to use", async () => {
+    const asked: string[] = [];
+    mock({ onRequest: (u) => void asked.push(u.pathname.slice("/api/v4".length) + u.search) });
+    const out = await scan();
+    assert.equal(out.coverage.find((c) => c.key === "runners")!.ok, true, "an instance runner's machines are its administrators' to see");
+    assert.deepEqual(
+      out.snapshot.addressHolders!.map((h) => [h.ip, h.what, h.seen]),
+      [[MOCK_OWN.gitlabRunner, "CI runner desk-runner", true]],
+      "its machine that stopped is gone, and an address on a private network says nothing",
+    );
+    assert.deepEqual(out.snapshot.runners, ["old-runner", "shared-runner", "web-docs"], "a paused one takes no jobs");
+    assert.ok(
+      asked.some((p) => p.startsWith("/runners/90/managers")) && !asked.some((p) => p.startsWith("/runners/91/")),
+      "only the ones online are asked about",
+    );
   });
 
   test("a redirect is reported with where it goes, and never followed", async () => {

@@ -45,6 +45,8 @@ interface BuildFrom {
   checksHash: string;
   settingsHash: string;
   today: string;
+  /** Each entity's own addresses' version, by entity ID. Absent in a build begun before they were kept: every one is taken as changed. */
+  own?: Record<string, string>;
 }
 
 function buildFromOf(text: string | undefined): BuildFrom | null {
@@ -349,6 +351,9 @@ function listsPart(version: string): string | null {
   return at < 0 ? null : version.slice(at);
 }
 
+/** The meta key that holds the version of an entity's own addresses its ranges were last labelled with. */
+const ownKey = (entityId: number | string): string => `own:${entityId}`;
+
 /** An entity projector's hash, by the tables it writes. */
 const projectorKey = (p: EntityProjector): string => JSON.stringify([p.tables, Object.keys(p.columns ?? {})]);
 
@@ -393,6 +398,8 @@ export class Writer {
   #qSettings = false;
   #qChecks = false;
   #qAddresses: Set<number> | null | undefined;
+  /** An account's latest scan, or whose account it is, may have changed: the entities' own addresses are compared again. */
+  #qOwn = false;
   #qTriage = new Set<string>();
   #heldTriage = new Set<string>();
   #qRefresh = false;
@@ -568,12 +575,15 @@ export class Writer {
       case "scan":
         // An item leaves the skip list at the account's next scan: the host clears it; the writer projects again.
         this.#qProjections.add(c.accountId);
+        // A scan can find that the entity's own addresses changed, which labels its other accounts' ranges too.
+        this.#qOwn = true;
         return;
       case "triage":
         for (const fp of c.fingerprints) this.#qTriage.add(fp);
         return;
       case "accounts":
         this.#qAccounts = true;
+        this.#qOwn = true;
         return;
       case "addresses":
         if (c.entityIds === null || this.#qAddresses === null) this.#qAddresses = null;
@@ -604,6 +614,7 @@ export class Writer {
       (this.#qSettings ? 1 : 0) +
       (this.#qChecks ? 1 : 0) +
       (this.#qAddresses !== undefined ? 1 : 0) +
+      (this.#qOwn ? 1 : 0) +
       (this.#qTriage.size ? 1 : 0) +
       (this.#qRefresh ? 1 : 0) +
       (this.#job ? 1 : 0) +
@@ -648,6 +659,10 @@ export class Writer {
       const ids = this.#qAddresses;
       this.#qAddresses = undefined;
       return { ref: global, run: () => this.#applyAddresses(ids) };
+    }
+    if (this.#qOwn) {
+      this.#qOwn = false;
+      return { ref: global, run: () => this.#applyOwn() };
     }
     if (this.#qTriage.size) {
       const fps = [...this.#qTriage];
@@ -1280,6 +1295,7 @@ export class Writer {
       accounts: c.accounts(),
       triageMax: c.triageMax(),
       addressesVersion: c.addressesVersion(),
+      own: Object.fromEntries(c.entities().map((e) => [String(e.id), c.ownVersion(e.id)])),
       overrides: c.overrides(),
       settings: c.settings(),
     }));
@@ -1311,6 +1327,7 @@ export class Writer {
       checksHash: sha(JSON.stringify(ctl.overrides)),
       settingsHash: sha(JSON.stringify(ctl.settings)),
       today: this.#today(),
+      own: ctl.own,
     };
     let from = now;
     if (done.size) {
@@ -1395,6 +1412,7 @@ export class Writer {
         accounts_hash: this.#accountsHash(ctl.entities, ctl.accounts),
         today: from.today,
       };
+      for (const [id, version] of Object.entries(from.own ?? {})) meta[ownKey(id)] = version;
       for (const g of this.#groups()) meta[`group:${g}`] = this.#catalog.groupHash(g);
       for (const [t, n] of counts) meta[`rows:${t}`] = String(n);
       meta.built_at = new Date().toISOString();
@@ -2024,8 +2042,37 @@ export class Writer {
       if (builtIn.size) await this.#writeGlobals({ global: true, entities: new Set(), tables: builtIn });
     }
     await this.#writeGlobals({ global: ids === null, entities: named, tables: addressTables });
+    await this.#relabelled(named, { addresses_version: version });
+  }
+
+  /**
+   * The entities whose own public addresses changed since their ranges were last labelled: a scan of one account finds a
+   * new NAT gateway, and the ranges of every account of its entity read differently.
+   */
+  async #applyOwn(): Promise<void> {
+    await this.#relabelled(new Set(this.#read((c) => this.#ownChanged(c))), {});
+  }
+
+  #ownChanged(c: ControlBatch): number[] {
+    return c.entities().flatMap((e) => (c.ownVersion(e.id) === (this.#meta[ownKey(e.id)] ?? "") ? [] : [e.id]));
+  }
+
+  /** Relabels the entities' ranges, notes what they were labelled with, and queues the entity passes that read labels. */
+  async #relabelled(named: ReadonlySet<number>, meta: Record<string, string>): Promise<void> {
+    if (!named.size && !Object.keys(meta).length) return;
+    Object.assign(meta, await this.#relabel(named));
+    await this.#sink.tx((w) => w.setMeta(meta));
+    Object.assign(this.#meta, meta);
+    if (this.#projectors.entity.some((p) => p.alsoReads?.addresses))
+      for (const entityId of named) if ([...this.#accounts.values()].some((a) => a.entityId === entityId)) this.#queueEntity(entityId);
+  }
+
+  /** Writes the labels of every stored range of these entities again where they changed. Returns the own-address versions it labelled with, by meta key. */
+  async #relabel(named: ReadonlySet<number>): Promise<Record<string, string>> {
+    const own: Record<string, string> = {};
     for (const entityId of named) {
-      const book = this.#read((c) => c.book(entityId));
+      const { book, version } = this.#read((c) => ({ book: c.book(entityId), version: c.ownVersion(entityId) }));
+      own[ownKey(entityId)] = version;
       for (const st of [...this.#accounts.values()].filter((a) => a.entityId === entityId && a.movingFrom === null)) {
         if (PROVIDER_INFO[st.platform].perEntity) {
           // Sonar's labels come with its rows: the account is projected again from its scan.
@@ -2096,11 +2143,7 @@ export class Writer {
         }
       }
     }
-    const meta = { addresses_version: version };
-    await this.#sink.tx((w) => w.setMeta(meta));
-    Object.assign(this.#meta, meta);
-    if (this.#projectors.entity.some((p) => p.alsoReads?.addresses))
-      for (const entityId of named) if ([...this.#accounts.values()].some((a) => a.entityId === entityId)) this.#queueEntity(entityId);
+    return own;
   }
 
   /** Triage of the fingerprints named: findings and resolved findings recomputed, events appended, scores again. */
@@ -3004,7 +3047,7 @@ export class Writer {
       if (!entity) return null;
       const scanIds = accounts.flatMap((a) => (a.scanId === null ? [] : [a.scanId]));
       const triage = projectors.some((p) => p.alsoReads?.triage) ? [...c.triageStamps(scanIds)].sort(([a], [b]) => compareText(a, b)) : [];
-      const addresses = projectors.some((p) => p.alsoReads?.addresses) ? c.addressesVersion() : null;
+      const addresses = projectors.some((p) => p.alsoReads?.addresses) ? `${c.addressesVersion()}|own:${c.ownVersion(entityId)}` : null;
       const settingsHash = projectors.some((p) => p.alsoReads?.settings) ? sha(JSON.stringify(c.settings())) : null;
       const hashes = projectors.map((p) =>
         sha(
@@ -3496,6 +3539,7 @@ export class Writer {
       latest: Map<string, number>;
       triageMax: number;
       addresses: string;
+      own: boolean;
       checks: string;
       settings: string;
       missed: string[];
@@ -3511,6 +3555,7 @@ export class Writer {
           latest: c.latestScanIds(),
           triageMax,
           addresses: c.addressesVersion(),
+          own: this.#ownChanged(c).length > 0,
           checks: sha(JSON.stringify(c.overrides())),
           settings: sha(JSON.stringify(c.settings())),
           // Every fingerprint above the watermark, not one step's: #appendEvents appends every event and moves the
@@ -3532,6 +3577,7 @@ export class Writer {
       for (const st of this.#accounts.values()) if (st.movingFrom !== null && this.#moveJob?.accountId !== st.accountId) this.#qMoves.add(st.accountId);
       for (const fp of ctl.missed) this.#qTriage.add(fp);
       if (ctl.addresses !== this.#meta.addresses_version) this.#qAddresses = null;
+      if (ctl.own) this.#qOwn = true;
       if (ctl.checks !== this.#meta.checks_hash) this.#qChecks = true;
       if (ctl.settings !== this.#meta.settings_hash) this.#qSettings = true;
       if (this.#meta.today !== this.#today()) this.#qRefresh = true;

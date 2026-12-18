@@ -14,8 +14,8 @@
 // paths with it (src/server/routes/reach.ts), and the Map page lists a picked
 // thing's paths from the map it already holds.
 
-import type { MapColumn, MapEdge, MapLeg, MapNode, MapReach, MapView, MapVulns } from "./map.ts";
-import { BUILT_IN, sortLabels } from "./known-addresses.ts";
+import { fromOutside, type MapColumn, type MapEdge, type MapLeg, type MapNode, type MapReach, type MapView, type MapVulns } from "./map.ts";
+import { BUILT_IN, isOwnLabel, labelText, sortLabels } from "./known-addresses.ts";
 import type { ProviderId } from "./providers.ts";
 import type { SeverityCounts } from "./severity.ts";
 
@@ -150,6 +150,8 @@ export interface ReachRoute {
   nodes: string[];
   /** Anyone on the internet can take it. */
   open: boolean;
+  /** Only the entity's own addresses can take it: its private machines behind a NAT gateway, its servers. */
+  own?: true;
   /** What it skips: "Skips Cloudflare: web-alb lets anyone connect to it directly". */
   warning: string | null;
 }
@@ -157,7 +159,7 @@ export interface ReachRoute {
 export interface RouteMap {
   nodes: RouteNode[];
   edges: RouteEdge[];
-  /** Open to anyone first, the ones that skip something first among them, then the shortest. */
+  /** Open to anyone first, the ones that skip something first among them, the entity's own last, then the shortest. */
   routes: ReachRoute[];
   /** Routes past the ones listed. */
   more: number;
@@ -211,7 +213,7 @@ export function reachGraph(view: Pick<MapView, "nodes" | "edges">): ReachGraph {
 }
 
 const trimmed = (reach: MapReach[]): MapReach[] =>
-  reach.map((r) => (r.how.length > MOST_HOW ? { source: r.source, how: [...r.how.slice(0, MOST_HOW), `and ${r.how.length - MOST_HOW} more`] } : r));
+  reach.map((r) => (r.how.length > MOST_HOW ? { ...r, how: [...r.how.slice(0, MOST_HOW), `and ${r.how.length - MOST_HOW} more`] } : r));
 
 function hopOf(n: MapNode, e: MapEdge | null): ReachHop {
   return {
@@ -324,6 +326,7 @@ export function pathsInto(g: ReachGraph, id: string): { paths: ReachPath[]; more
   paths.sort(
     (a, b) =>
       Number(b.open) - Number(a.open) ||
+      Number(fromOutside(b.from).length > 0) - Number(fromOutside(a.from).length > 0) ||
       Number(b.from.length > 0) - Number(a.from.length > 0) ||
       a.hops.length - b.hops.length ||
       b.names.length - a.names.length,
@@ -365,6 +368,15 @@ const uniq = <T>(xs: T[]): T[] => [...new Set(xs)];
 /** "443 HTTPS to port 8080": the listener, and the port it forwards to. */
 const listenerOf = (label: string | null) => label?.split(" to port ")[0] ?? null;
 const portOf = (label: string | null) => (label?.includes(" to port ") ? `port ${label.split(" to port ")[1]}` : null);
+/** What each label of the entity's own addresses stands for, under its name in a diagram. */
+const OWN_SUB: Readonly<Record<string, string>> = {
+  [BUILT_IN.nat]: "Private machines going out through it",
+  [BUILT_IN.runner]: "Where the entity's CI jobs run",
+  [BUILT_IN.egress]: "Dedicated to the entity's own traffic",
+  [BUILT_IN.own]: "Held by the entity's own accounts",
+  [BUILT_IN.network]: "Where its tunnels and offices connect from",
+};
+
 const sourceWords = (label: string): { name: string; sub: string } =>
   label === BUILT_IN.internet
     ? { name: "The internet", sub: "Anyone" }
@@ -372,7 +384,7 @@ const sourceWords = (label: string): { name: string; sub: string } =>
       ? { name: "Other addresses", sub: "Public addresses nobody named" }
       : label === BUILT_IN.cloudflare
         ? { name: "Cloudflare", sub: "Cloudflare's address ranges" }
-        : { name: label, sub: "Known addresses" };
+        : { name: label, sub: OWN_SUB[label] ?? "Known addresses" };
 
 /**
  * Every route through a thing, one by one, as the boxes and lines of a diagram: who sends the request, the name in
@@ -554,7 +566,7 @@ export function routesOf(g: ReachGraph, id: string): RouteMap {
       for (const r of byName) {
         const src = sourceBox(r.source);
         line(src, n, { label: how(r), source: r.source });
-        for (const w of ways) add({ nodes: [src, n, ...w], open: r.source === BUILT_IN.internet, warning: null });
+        for (const w of ways) add({ nodes: [src, n, ...w], open: r.source === BUILT_IN.internet, ...(r.own ? { own: r.own } : {}), warning: null });
       }
     if (only) return;
     // By its own address: an internet-facing load balancer's own DNS name, a server's public address.
@@ -575,7 +587,7 @@ export function routesOf(g: ReachGraph, id: string): RouteMap {
         style: warning ? "skips" : "plain",
         source: r.source,
       });
-      for (const w of ways) add({ nodes: [src, ...w], open: anyone, warning });
+      for (const w of ways) add({ nodes: [src, ...w], open: anyone, ...(r.own ? { own: r.own } : {}), warning });
     }
   };
 
@@ -600,7 +612,7 @@ export function routesOf(g: ReachGraph, id: string): RouteMap {
     box(focus);
   }
 
-  const weight = (r: ReachRoute) => (r.open ? 0 : 2) + (r.warning ? 0 : 1);
+  const weight = (r: ReachRoute) => (r.open ? 0 : r.own ? 4 : 2) + (r.warning ? 0 : 1);
   routes.sort((a, b) => weight(a) - weight(b) || a.nodes.length - b.nodes.length);
   more += Math.max(0, routes.length - MAX_ROUTES);
   return { nodes: [...nodes.values()], edges: [...edges.values()], routes: routes.slice(0, MAX_ROUTES), more };
@@ -620,7 +632,7 @@ export function routeText(m: Pick<RouteMap, "nodes">, r: ReachRoute): string {
 /** A step's "how" that is a port or a protocol ("443 HTTPS", "tcp 22"), not a sentence. */
 const PORTS = /^(?:(?:tcp|udp|icmp|all|any)\b|\d)/i;
 
-const sourceText = (label: string) => (label === BUILT_IN.internet ? "the internet" : label === BUILT_IN.unknown ? "addresses nobody named" : label);
+const sourceText = (label: string) => (label === BUILT_IN.unknown ? "addresses nobody named" : labelText(label));
 
 /** A path in a few words: "app.example.com → web-alb", or "directly, on tcp 22". */
 export function pathText(p: ReachPath): string {
@@ -628,7 +640,7 @@ export function pathText(p: ReachPath): string {
   const others = p.names.length + p.otherNames.length - 1;
   const name = p.names[0] ? `${p.names[0].name}${others > 0 ? ` (and ${others} more ${others === 1 ? "name" : "names"})` : ""}` : null;
   if (!name && !steps.length) {
-    const how = p.from.find((r) => r.source === BUILT_IN.internet)?.how ?? p.from[0]?.how ?? [];
+    const how = (p.from.find((r) => r.source === BUILT_IN.internet) ?? fromOutside(p.from)[0] ?? p.from[0])?.how ?? [];
     if (!how.length) return "directly";
     // Ports read "on tcp 22"; what a bucket or an endpoint says of itself reads as it is.
     return PORTS.test(how[0]) ? `directly, on ${how.slice(0, 3).join(", ")}` : `directly (${how[0].charAt(0).toLowerCase()}${how[0].slice(1)})`;
@@ -641,11 +653,16 @@ function verdictOf(thing: MapNode, paths: ReachPath[], leads: ReachBranch[]): Re
   if (thing.column === "names") {
     // A name is as reachable as what it leads to first.
     if (leads.some((b) => openTo(b.hop.reach, b.hop.proxied))) return "internet";
-    return leads.some((b) => b.hop.reach.length) ? "restricted" : "internal";
+    return leads.some((b) => fromOutside(b.hop.reach).length) ? "restricted" : "internal";
   }
   if (paths.some((p) => p.open)) return "internet";
-  return paths.some((p) => p.from.length) ? "restricted" : "internal";
+  // Its own NAT gateways and servers aren't outside: something only they can reach is internal.
+  return paths.some((p) => fromOutside(p.from).length) ? "restricted" : "internal";
 }
+
+/** "your own NAT gateways and your own public addresses", for what only the entity's own addresses reach; null when nothing does. */
+const ownOnly = (reach: MapReach[]): string | null =>
+  reach.length ? listed([...new Set(reach.filter((r) => r.own && isOwnLabel(r.source)).map((r) => labelText(r.source)))]) || null : null;
 
 /** "a", "a and b", "a, b and 3 more". */
 const listed = (xs: string[], most = 3) =>
@@ -664,7 +681,8 @@ function summaryOf(thing: MapNode, verdict: ReachVerdict, paths: ReachPath[], le
     const to = `${first.slice(0, 2).join(" and ")}${first.length > 2 ? ` and ${first.length - 2} more` : ""}`;
     if (verdict === "internet") return `Anyone on the internet can follow it to ${to}.`;
     if (verdict === "restricted") return `It leads to ${to}, which only lets some addresses in.`;
-    return `It leads to ${to}, which nothing outside can connect to.`;
+    const inside = ownOnly(leads.flatMap((b) => b.hop.reach));
+    return inside ? `It leads to ${to}, which only ${inside} can connect to.` : `It leads to ${to}, which nothing outside can connect to.`;
   }
   if (verdict === "internet") {
     // Where the open routes start: a name in public DNS, or a step's own address.
@@ -682,9 +700,11 @@ function summaryOf(thing: MapNode, verdict: ReachVerdict, paths: ReachPath[], le
     return `Anyone on the internet can reach it${count > 1 ? ` by ${count} routes` : ""}, ${ways.join(", and ")}.`;
   }
   if (verdict === "restricted") {
-    const who = [...new Set(paths.flatMap((p) => p.from.map((r) => r.source)))].map(sourceText);
+    const who = [...new Set(paths.flatMap((p) => fromOutside(p.from).map((r) => r.source)))].map(sourceText);
     return `Only some addresses can reach it: ${who.slice(0, 4).join(", ")}${who.length > 4 ? ` and ${who.length - 4} more` : ""}.`;
   }
+  const inside = ownOnly(paths.flatMap((p) => p.from));
+  if (inside) return `Nothing outside reaches it: only ${inside} can.`;
   if (paths.some((p) => p.names.length)) return "Names in public DNS lead to it, but nothing outside can connect to it.";
   return "Nothing outside reaches it, as far as the latest scans show.";
 }
@@ -695,7 +715,8 @@ export interface ReachSummary {
   summary: string;
   /**
    * Who can send a request on its ways: the known addresses' labels of the route diagram's sources ("Internet",
-   * "Cloudflare", "Unknown", a tag), in their order. A request for a name Cloudflare proxies is anyone's.
+   * "Cloudflare", "Unknown", a tag, or the entity's own addresses), in their order. A request for a name Cloudflare
+   * proxies is anyone's.
    */
   sources: string[];
   /** A way anyone can take skips something: Cloudflare's proxy, a load balancer, or an API's custom domain. */

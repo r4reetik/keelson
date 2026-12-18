@@ -18,6 +18,9 @@ const KEY = "mock0gitea0token0123456789abcdef01234567";
 export const MOCK_GITEA_TOKEN = `${MOCK_GITEA_BASE}:${KEY}`;
 const ORG = { id: 7, username: "platform", name: "platform", full_name: "Mock Platform", visibility: "public", repo_admin_change_team_access: false };
 export const MOCK_GITEA_ACCOUNT = accountIdOf(MOCK_GITEA_BASE, ORG.id);
+/** A runner named by the hostname of the Alibaba Cloud account's web server (dev/mock/alibaba.ts), which is all Gitea says of it. */
+export const MOCK_GITEA_RUNNER = "iZmockweb0001Z";
+
 /** Values the mock returns that a scan must drop. */
 export const MOCK_GITEA_SECRETS = [
   "hook-path-secret-71",
@@ -312,6 +315,17 @@ export function installMockGitea(o: MockGiteaOptions = {}): () => void {
     if (team) return paged((TEAMS.find((t) => t.id === Number(team[1]))?.members ?? []).map((m) => user(m)));
     if (path === `${org}/hooks`) return paged(ORG_HOOKS);
     if (path === `${org}/repos`) return paged(REPOS.map((r) => r.body));
+    // Runners came to the API in a later release, in a wrapped list. One is named like an instance Google Cloud holds.
+    if (path === `${org}/actions/runners`)
+      return o.legacy
+        ? fail(404, "Not Found")
+        : json({
+            runners: [
+              { id: 1, name: MOCK_GITEA_RUNNER, status: "online", busy: false, disabled: false },
+              { id: 2, name: "turned-off", status: "offline", busy: false, disabled: true },
+            ],
+            total_count: 2,
+          });
     if (path === "/admin/users") {
       if (o.admin === false)
         return fail(

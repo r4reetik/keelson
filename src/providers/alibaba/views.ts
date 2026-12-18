@@ -294,7 +294,7 @@ function webAccess(groups: AlibabaSecurityGroup[]): Pick<AwsOrigin, "web" | "gro
 }
 
 /** What an interface is, as the checks name it. */
-function resourceOf(r: AlibabaRegion, kind: string, owner: string | null, id: string): string {
+export function resourceOf(r: AlibabaRegion, kind: string, owner: string | null, id: string): string {
   const inst = kind === "instance" ? r.instances?.find((x) => x.id === owner) : undefined;
   if (inst) return `instance ${inst.name ? `${inst.name} (${inst.id})` : inst.id}`;
   return owner ? `${kind} ${owner}` : `${kind} ${id}`;

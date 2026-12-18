@@ -8,6 +8,7 @@ import { scanGithubImages } from "./images.ts";
 import { evaluateGithub } from "./engine.ts";
 import { GITHUB_CHECKS } from "./catalog.ts";
 import { listGithubAccounts, orgIdOf, probeGithub, verifyGithubApp } from "./permissions.ts";
+import { addressHolders, runnerNames } from "./runners.ts";
 import { githubLinks, repoRows } from "./views.ts";
 import { githubAppTemplate } from "../../shared/github.ts";
 import { PROVIDER_INFO } from "../../shared/providers.ts";
@@ -35,7 +36,13 @@ export const github: Provider = {
       return {
         accountName: inv.accountName,
         evaluation,
-        snapshot: { repos: repoRows(inv, failures), links: githubLinks(inv), images: inv.images?.snapshot },
+        snapshot: {
+          repos: repoRows(inv, failures),
+          links: githubLinks(inv),
+          images: inv.images?.snapshot,
+          addressHolders: addressHolders(inv),
+          runners: runnerNames(inv),
+        },
         coverage: [...client.coverage.values()].map((c) =>
           c.ok ? c : { ...c, skippedChecks: GITHUB_CHECKS.filter((ch) => ch.requires?.includes(c.key)).map((ch) => ch.id) },
         ),

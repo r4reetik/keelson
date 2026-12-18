@@ -5,6 +5,7 @@ import { collectVercel } from "./inventory.ts";
 import { evaluateVercel } from "./engine.ts";
 import { VERCEL_CHECKS } from "./catalog.ts";
 import { listVercelAccounts, probeVercel, teamOf, verifyVercelToken } from "./permissions.ts";
+import { addressHolders } from "./holders.ts";
 import { projectRows, vercelLinks } from "./views.ts";
 import { PROVIDER_INFO } from "../../shared/providers.ts";
 import type { Provider } from "../types.ts";
@@ -28,7 +29,7 @@ export const vercel: Provider = {
       return {
         accountName: inv.accountName,
         evaluation,
-        snapshot: { projects: projectRows(inv, failures), links: vercelLinks(inv) },
+        snapshot: { projects: projectRows(inv, failures), links: vercelLinks(inv), addressHolders: addressHolders(inv) },
         coverage: [...client.coverage.values()].map((c) =>
           c.ok ? c : { ...c, skippedChecks: VERCEL_CHECKS.filter((ch) => ch.requires?.includes(c.key)).map((ch) => ch.id) },
         ),

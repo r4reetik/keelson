@@ -1,6 +1,7 @@
 // Known addresses: the address ranges people name with tags (src/shared/known-addresses.ts),
 // so findings and inventory say whose addresses a rule lets in. Everyone signed in
-// reads the entries for every entity and those of the entities they may see.
+// reads the entries for every entity and those of the entities they may see, and
+// those entities' own public addresses, which scans find and nobody keeps by hand.
 // Changing them needs `addresses` (a manager); an entry for every entity reaches
 // every entity's evaluations, so someone limited to some entities changes only
 // their own entities' entries, as they add accounts only to them.
@@ -16,11 +17,14 @@ import { log } from "../../log.ts";
 import { can } from "../../shared/roles.ts";
 import {
   BUILT_IN_LABELS,
+  OWN_LABELS,
   cleanTags,
   MAX_ENTRIES,
   type KnownAddressesChange,
   type KnownAddressesResponse,
   type KnownAddressRow,
+  type OwnAddressesResponse,
+  type OwnAddressRow,
 } from "../../shared/known-addresses.ts";
 import type { NewKnownAddress } from "../../store/repo.ts";
 import { PUBLIC_LIST_BY_ID, type PublicListId, type PublishedRangesResponse } from "../../shared/public-ranges.ts";
@@ -33,13 +37,20 @@ export function addressRoutes(r: Routes, { repo }: AppContext) {
   /** Entries this user may see: the ones for every entity, and their entities' own. */
   const visible = (c: Context<AppEnv>): KnownAddressRow[] => repo.addresses.list().filter((e) => e.entityId === null || reaches(c.get("user"), e.entityId));
 
+  /** What the entities this user sees hold themselves, each entity's own accounts' addresses. */
+  const own = (c: Context<AppEnv>): OwnAddressRow[] =>
+    viewOf(repo, c).entities.flatMap((e) => repo.addresses.ownAddresses(e.id).map((h) => ({ ...h, entityId: e.id })));
+
   const list = (c: Context<AppEnv>): KnownAddressesResponse => {
     const user = c.get("user");
     const keeps = can(user.role, "addresses");
+    const counts: Record<string, number> = Object.fromEntries(Object.values(OWN_LABELS).map((label) => [label, 0]));
+    for (const h of own(c)) counts[OWN_LABELS[h.kind]]++;
     return {
       entries: visible(c),
       builtIn: BUILT_IN_LABELS,
       published: repo.addresses.publishedStatus(),
+      own: counts,
       editable: { everyone: keeps && !user.entities, entities: keeps ? viewOf(repo, c).entities.map((e) => e.id) : [] },
     };
   };
@@ -62,6 +73,9 @@ export function addressRoutes(r: Routes, { repo }: AppContext) {
   const same = (a: string[], b: string[]) => a.length === b.length && a.every((t, i) => t === b[i]);
 
   r.get("/api/addresses", (c) => c.json(list(c) satisfies KnownAddressesResponse));
+
+  /** The addresses behind "Own NAT gateway" and the other labels of the entity's own: what each is, in which account. */
+  r.get("/api/addresses/own", (c) => c.json({ addresses: own(c) } satisfies OwnAddressesResponse));
 
   /** One vendor's list as Keelson last read it: public data, the same for everyone. */
   r.get("/api/addresses/published/:id", (c) => {

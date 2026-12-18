@@ -10,6 +10,7 @@
 // has something to find, and dates are relative to now on the mocks' clock (./clock.ts).
 
 import { createHash, createPublicKey, createVerify, generateKeyPairSync } from "node:crypto";
+import { MOCK_OWN } from "./addresses.ts";
 import { installMockAnchore } from "./anchore.ts";
 import { installMockZizmor, type MockZizmorOptions } from "./zizmor.ts";
 import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
@@ -116,8 +117,23 @@ const RUNNERS = [
   { id: 1, name: "mock-build-1", os: "Linux", status: "online", busy: false, ephemeral: false, runner_group_id: 2, labels: [] },
   { id: 2, name: "mock-deploy-1", os: "Linux", status: "online", busy: false, ephemeral: false, runner_group_id: 1, labels: [] },
 ];
-// "handbook" has an ephemeral runner of its own.
+// GitHub's larger runner, whose jobs come from addresses no other customer has; and a range it no longer uses.
+const HOSTED_RUNNERS = [
+  {
+    id: 1,
+    name: "linux-large",
+    status: "Ready",
+    public_ip_enabled: true,
+    public_ips: [
+      { enabled: true, prefix: MOCK_OWN.githubRunners.split("/")[0], length: 30 },
+      { enabled: false, prefix: "198.51.100.116", length: 31 },
+    ],
+  },
+  { id: 2, name: "linux-arm", status: "Ready", public_ip_enabled: false, public_ips: [] },
+];
+// "handbook" has an ephemeral runner of its own, and "infra" one on the AWS account's private instance whose ID its name ends in.
 const REPO_RUNNERS: Record<string, unknown[]> = {
+  infra: [{ id: 4, name: "linux-i-0worker0000000001", os: "Linux", status: "online", busy: false, ephemeral: false, labels: [] }],
   handbook: [{ id: 3, name: "mock-docs-1", os: "Linux", status: "online", busy: false, ephemeral: true, labels: [] }],
 };
 // "handbook" publishes releases, and they can still change; "web" publishes none.
@@ -735,6 +751,7 @@ export function installMockGithub(o: MockOptions = {}): () => void {
         "repositories",
       );
     if (path === "/orgs/mock-org/actions/runners") return paged(url, RUNNERS, "runners");
+    if (path === "/orgs/mock-org/actions/hosted-runners") return paged(url, HOSTED_RUNNERS, "runners");
     if (path === "/orgs/mock-org/hooks") return paged(url, ORG_HOOKS);
     if (path === "/orgs/mock-org/packages") return paged(url, url.searchParams.get("package_type") === "container" ? [...PACKAGES, ...bulkPackages()] : []);
     const versions = /^\/orgs\/mock-org\/packages\/container\/([^/]+)\/versions$/.exec(path);

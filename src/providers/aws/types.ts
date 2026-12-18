@@ -209,6 +209,10 @@ export interface AwsRouteTable {
   main: boolean;
   subnets: string[];
   routes: RouteRule[];
+  /** Instances and network interfaces its default route sends traffic through: NAT instances and appliances. Absent in older scans. */
+  forwarders?: string[];
+  /** The NAT gateway its default route goes out through. Absent in older scans. */
+  natGateway?: string | null;
 }
 
 export interface AwsInstance {
@@ -230,6 +234,8 @@ export interface AwsInstance {
   cluster?: string | null;
   /** The subnet of its primary network interface, whose network ACL and route table filter what reaches it. Absent in older scans. */
   subnetId?: string | null;
+  /** Its private address, which its hostname is made from ("ip-10-0-1-5"). Absent in older scans. */
+  privateIp?: string | null;
 }
 
 /** A network interface: what a security group is really attached to, and whether it has a public address. */
@@ -245,6 +251,23 @@ export interface AwsInterface {
   privateIp?: string | null;
   /** Its subnet, whose network ACL and route table filter what reaches it. Absent in older scans. */
   subnetId?: string | null;
+}
+
+/** A public NAT gateway: machines in private subnets go out through its addresses. */
+export interface AwsNatGateway {
+  id: string;
+  name: string | null;
+  publicIps: string[];
+}
+
+/** An Elastic IP and what it is attached to. */
+export interface AwsElasticIp {
+  ip: string;
+  name: string | null;
+  interfaceId: string | null;
+  instanceId: string | null;
+  /** The AWS service that manages it ("alb", "nlb", "rnat", "rds"), or null. */
+  managedBy: string | null;
 }
 
 export interface AwsDatabase {
@@ -733,6 +756,12 @@ export interface AwsRegion {
   routeTables?: AwsRouteTable[] | null;
   /** Elastic IPs allocated in the region, attached or not; null when unreadable. */
   addresses: string[] | null;
+  /** The same Elastic IPs with what each is attached to (holders.ts). Undefined in scans from before it was kept. */
+  elasticIps?: AwsElasticIp[] | null;
+  /** Public NAT gateways; null when unreadable, undefined in scans from before they were read. */
+  natGateways?: AwsNatGateway[] | null;
+  /** Lightsail's instances and static IPs: public addresses EC2 doesn't list. null when unreadable, undefined in older scans. */
+  lightsail?: { what: string; ip: string }[] | null;
   /** CloudFront domain names AWS runs for API Gateway custom domains: they aren't in the account's distributions. null when unreadable. */
   apiDomains: string[] | null;
   /**
@@ -895,6 +924,8 @@ export interface AwsInventory {
   released: { ip: string; at: string }[];
   /** AWS's published EC2 address ranges, to recognise a record that points at an AWS address. Held for the scan, never stored. */
   ec2Prefixes: Prefixes | null;
+  /** Global Accelerator's accelerators with their static addresses. null when unreadable, undefined in older scans. */
+  accelerators?: { name: string; ips: string[] }[] | null;
   /** The images this scan looked at and what Trivy found in each, with the workloads known in the entity (set by the provider). */
   images?: { snapshot: ImagesSnapshot; scans: Map<string, ImageHighlights>; workloads: WorkloadLink[]; later?: ImageBacklog | null };
   /** What is known from inside the running instances (./hosts.ts): one entry per instance whose inside was read. Undefined: not read. */

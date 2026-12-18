@@ -48,6 +48,8 @@ export interface GitlabProject {
   name: string;
   /** "group/backend/api". */
   fullPath: string;
+  /** The group it is in, which can be a subgroup with runners of its own. */
+  groupId?: number | null;
   visibility: "public" | "internal" | "private";
   archived: boolean;
   empty: boolean;
@@ -72,6 +74,13 @@ export interface GitlabProject {
   registry: boolean;
 }
 
+/** A CI runner of the group, its subgroups or projects, or of an instance its users host. */
+export interface GitlabRunner {
+  name: string;
+  /** Where it was last seen connecting from, while online. Private addresses too, on an instance inside the same network. */
+  ips: string[];
+}
+
 export interface GitlabInventory {
   accountId: string;
   /** The group's display name. */
@@ -93,6 +102,8 @@ export interface GitlabInventory {
   hooks: GitlabHook[] | null;
   groupHooksAbsent: boolean;
   projects: GitlabProject[];
+  /** Null when some couldn't be read (the rest are kept); undefined in inventories from before they were read. */
+  runners?: GitlabRunner[] | null;
   dependencies: DependencyInventory | null;
   unreadable: GitlabSourceKey[];
   /** The images this scan looked at and what Trivy found in each, with the workloads known in the entity (set by the provider). */

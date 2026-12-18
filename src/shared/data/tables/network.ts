@@ -28,6 +28,15 @@ const NARROWING = ["networkAcls", "cloudFirewall", "firewallPolicies"];
 const LB_NARROWING = ["networkAcls", "cloudFirewall"];
 /** The coverage keys behind the addresses a cloud account holds. */
 const ADDRESS_COVERAGE = ["regions", "networkInterfaces", "instances", "addresses", "loadBalancers", "securityGroups", "firewalls", ...NARROWING];
+/** Platforms that say where an entity's own traffic comes from: the clouds, what sends traffic on its behalf, and CI. */
+const HOLDER_PLATFORMS = ["cloudflare", "vercel", "aws", "alibaba", "gcp", "github", "gitlab", "gitea"] as const;
+/** The coverage keys behind what holds each address, each platform's own. */
+const HOLDER_COVERAGE = [
+  ...["regions", "networkInterfaces", "natGateways", "instances", "addresses", "loadBalancers", "lightsail", "accelerators"],
+  ...["containerGroups", "sql", "gke", "networks"],
+  ...["tunnels", "gatewayEgress", "gatewayLocations"],
+  ...["runners", "repoRunners", "privateRunners", "hostedRunners"],
+];
 /** The coverage keys behind who an address's rules let in. */
 const RULE_COVERAGE = ["regions", "networkInterfaces", "instances", "securityGroups", "prefixLists", "firewalls", ...NARROWING];
 /** The coverage keys behind origins: security groups, prefix lists and firewall rules on load balancers, interfaces and instances. */
@@ -148,6 +157,37 @@ export const NETWORK_TABLES: readonly TableDef[] = [
     indexes: [],
     platforms: CLOUD_PLATFORMS,
     coverage: ADDRESS_COVERAGE,
+  },
+  {
+    name: "own_addresses",
+    group: "network",
+    scope: "account",
+    description:
+      "The entity's own public addresses and what each is: a NAT gateway its private machines go out through, an instance, a load balancer, a CI runner, Cloudflare Gateway's dedicated egress. A range that holds one is labelled with it (Own NAT gateway, Own CI runner, Own egress address, Own address, Own network) wherever the entity's rules and allowlists let it in. Unlike public_addresses, it has the addresses of every region that could be read when others couldn't. A runner GitHub or Gitea only names is here when one of the entity's cloud machines has that name, at the addresses that machine goes out through.",
+    columns: [
+      col("cidr", "cidr", "The address or range, canonical; a single address is /32 or /128.", "snap:addressHolders[].ip"),
+      opt("ip", "inet", "The address, to join public_addresses.ip. NULL: it is a range of several.", "snap:addressHolders[].ip", { nullMeans: "none" }),
+      col("location", "text", "Its region, or global; empty where the platform has none.", "snap:addressHolders[].region"),
+      col("held_by", "text", 'What it is: "NAT gateway egress (nat-…)", "instance web-1 (i-…)", "CI runner build-1".', "snap:addressHolders[].what; runners"),
+      col(
+        "kind",
+        "text",
+        "nat (a NAT gateway, Cloud NAT or NAT instance: machines without a public address go out through it), runner (a CI runner connects from it), egress (a platform sends the entity's own traffic from it), address (anything else the account holds) or network (a tunnel's connector or an office connects from it).",
+        "snap:addressHolders[].kind",
+        { values: ["nat", "runner", "egress", "address", "network"] },
+      ),
+      col(
+        "exclusive",
+        "boolean",
+        "The platform holds it for this account alone, so a rule that names it lets in nobody else. False: the entity was only seen, or said, to connect from it, and others may too.",
+        "snap:addressHolders[].seen",
+      ),
+    ],
+    key: ["cidr"],
+    indexes: [],
+    platforms: HOLDER_PLATFORMS,
+    coverage: HOLDER_COVERAGE,
+    entityPass: true,
   },
   {
     name: "address_open_rules",

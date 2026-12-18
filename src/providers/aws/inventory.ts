@@ -14,6 +14,7 @@ import { AwsError, type AwsClient, type Json } from "./client.ts";
 import { AWS_SOURCES, AWS_SOURCE_KEYS, HOME_REGION, type AwsSourceKey } from "./sources.ts";
 import { readApis, readCustomDomains } from "./apigateway.ts";
 import { readStored } from "./stored.ts";
+import { readAccelerators, readLightsail, toElasticIp, toNatGateway } from "./holders.ts";
 import { at, bool, find, items, text, time, type XmlNode } from "../../core/xml.ts";
 import type {
   AwsAdmin,
@@ -140,10 +141,11 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
   noteKubernetes(client, regions, identityArn);
 
   onProgress({ phase: "Reading CloudFront and Route 53" });
-  const [distributions, hostedZones, ec2Prefixes] = await Promise.all([
+  const [distributions, hostedZones, ec2Prefixes, accelerators] = await Promise.all([
     client.read("cloudfront", async () => checkOriginBuckets(client, await readDistributions(client), buckets)),
     client.read("route53", () => readZones(client)),
     client.read("ipRanges", fetchEc2Prefixes),
+    client.read("accelerators", () => readAccelerators(client)),
   ]);
   const dangling = hostedZones ? await lookupRoute53(client, hostedZones) : null;
 
@@ -174,6 +176,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
     dangling,
     released: [],
     ec2Prefixes,
+    accelerators,
   };
 }
 
@@ -708,6 +711,7 @@ function toInstance(i: XmlNode): AwsInstance {
     ),
     running: text(i, "instanceState", "name") === "running",
     publicIp: text(i, "ipAddress"),
+    privateIp: text(i, "privateIpAddress"),
     vpcId: text(i, "vpcId"),
     subnetId: text(i, "subnetId"),
     securityGroups: items(i, "groupSet").flatMap((g) => text(g, "groupId") ?? []),
@@ -800,6 +804,7 @@ function routeTo(r: XmlNode): RouteRule["to"] {
 /** A route table's routes by destination range (prefix-list destinations, which name AWS services, are left out). */
 export function toRouteTable(n: XmlNode): AwsRouteTable {
   const associations = items(n, "associationSet");
+  const byDefault = items(n, "routeSet").filter((r) => text(r, "destinationCidrBlock") === "0.0.0.0/0" && text(r, "state") !== "blackhole");
   return {
     id: text(n, "routeTableId") ?? "",
     vpcId: text(n, "vpcId"),
@@ -809,6 +814,8 @@ export function toRouteTable(n: XmlNode): AwsRouteTable {
       const cidr = text(r, "destinationCidrBlock") ?? text(r, "destinationIpv6CidrBlock");
       return cidr ? [{ cidr, to: routeTo(r) }] : [];
     }),
+    forwarders: byDefault.flatMap((r) => [text(r, "instanceId"), text(r, "networkInterfaceId")]).filter((id) => id != null),
+    natGateway: byDefault.map((r) => text(r, "natGatewayId")).find(Boolean) ?? null,
   };
 }
 
@@ -844,51 +851,56 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
     vpcNodes = [];
   }
 
-  const [flowLogs, groups, reservations, ebs, databases, loadBalancers, functions, detectors, network, customDomains, paths, apis] = await Promise.all([
-    client.read("vpcs", () => ec2("DescribeFlowLogs", "flowLogSet")),
-    client.read("securityGroups", () => ec2("DescribeSecurityGroups", "securityGroupInfo", { MaxResults: "1000" })),
-    client.read("instances", () => ec2("DescribeInstances", "reservationSet", { MaxResults: "1000" })),
-    client.read("ebs", async () => {
-      const [enc, snaps, images] = await Promise.all([
-        client.query("ec2", region, "GetEbsEncryptionByDefault"),
-        ec2("DescribeSnapshots", "snapshotSet", { "Owner.1": "self", "RestorableBy.1": "all" }),
-        ec2("DescribeImages", "imagesSet", { "Owner.1": "self", "ExecutableBy.1": "all" }),
-      ]);
-      return {
-        encryption: bool(find(enc, "ebsEncryptionByDefault")),
-        snapshots: snaps.flatMap((s) => text(s, "snapshotId") ?? []),
-        images: images.map((i) => ({ id: text(i, "imageId") ?? "", name: text(i, "name") })),
-      };
-    }),
-    client.read("databases", async () =>
-      (await queryAll(client, "rds", region, "DescribeDBInstances", "DBInstances", { param: "Marker", element: "Marker" }, { MaxRecords: "100" })).map(
-        toDatabase,
+  const [flowLogs, groups, reservations, ebs, databases, loadBalancers, functions, detectors, network, natGateways, lightsail, customDomains, paths, apis] =
+    await Promise.all([
+      client.read("vpcs", () => ec2("DescribeFlowLogs", "flowLogSet")),
+      client.read("securityGroups", () => ec2("DescribeSecurityGroups", "securityGroupInfo", { MaxResults: "1000" })),
+      client.read("instances", () => ec2("DescribeInstances", "reservationSet", { MaxResults: "1000" })),
+      client.read("ebs", async () => {
+        const [enc, snaps, images] = await Promise.all([
+          client.query("ec2", region, "GetEbsEncryptionByDefault"),
+          ec2("DescribeSnapshots", "snapshotSet", { "Owner.1": "self", "RestorableBy.1": "all" }),
+          ec2("DescribeImages", "imagesSet", { "Owner.1": "self", "ExecutableBy.1": "all" }),
+        ]);
+        return {
+          encryption: bool(find(enc, "ebsEncryptionByDefault")),
+          snapshots: snaps.flatMap((s) => text(s, "snapshotId") ?? []),
+          images: images.map((i) => ({ id: text(i, "imageId") ?? "", name: text(i, "name") })),
+        };
+      }),
+      client.read("databases", async () =>
+        (await queryAll(client, "rds", region, "DescribeDBInstances", "DBInstances", { param: "Marker", element: "Marker" }, { MaxRecords: "100" })).map(
+          toDatabase,
+        ),
       ),
-    ),
-    client.read("loadBalancers", () => readLoadBalancers(client, region)),
-    client.read("functions", () => readFunctions(client, region)),
-    // Whether a detector is on, and every detector's ID: one suspended since keeps the findings it made, read below.
-    client.read("guardduty", async () => {
-      const ids: string[] = (await client.json("guardduty", region, "/detector"))?.detectorIds ?? [];
-      const detectors = await Promise.all(ids.map((id) => client.json("guardduty", region, `/detector/${id}`)));
-      return { ids, on: detectors.some((d) => d?.status === "ENABLED") };
-    }),
-    client.read("networkInterfaces", async () => {
-      const [interfaces, addresses] = await Promise.all([
-        ec2("DescribeNetworkInterfaces", "networkInterfaceSet", { MaxResults: "1000" }),
-        ec2("DescribeAddresses", "addressesSet"),
-      ]);
-      return { interfaces: interfaces.map(toInterface), addresses: addresses.flatMap((a) => text(a, "publicIp") ?? []) };
-    }),
-    // Custom domain names, with the APIs each maps. Edge-optimised ones get a CloudFront distribution that AWS owns: it
-    // is real, but not in ListDistributions.
-    client.read("apiDomains", () => readCustomDomains(client, region)),
-    client.read("networkAcls", async () => {
-      const [acls, tables] = await Promise.all([ec2("DescribeNetworkAcls", "networkAclSet"), ec2("DescribeRouteTables", "routeTableSet")]);
-      return { acls: acls.map(toNetworkAcl), tables: tables.map(toRouteTable) };
-    }),
-    client.readIn("apiGateway", [], () => readApis(client, region)),
-  ]);
+      client.read("loadBalancers", () => readLoadBalancers(client, region)),
+      client.read("functions", () => readFunctions(client, region)),
+      // Whether a detector is on, and every detector's ID: one suspended since keeps the findings it made, read below.
+      client.read("guardduty", async () => {
+        const ids: string[] = (await client.json("guardduty", region, "/detector"))?.detectorIds ?? [];
+        const detectors = await Promise.all(ids.map((id) => client.json("guardduty", region, `/detector/${id}`)));
+        return { ids, on: detectors.some((d) => d?.status === "ENABLED") };
+      }),
+      client.read("networkInterfaces", async () => {
+        const [interfaces, addresses] = await Promise.all([
+          ec2("DescribeNetworkInterfaces", "networkInterfaceSet", { MaxResults: "1000" }),
+          ec2("DescribeAddresses", "addressesSet"),
+        ]);
+        return { interfaces: interfaces.map(toInterface), elasticIps: addresses.map(toElasticIp).filter((a) => a != null) };
+      }),
+      client.read("natGateways", async () =>
+        (await ec2("DescribeNatGateways", "natGatewaySet", { MaxResults: "1000" })).map(toNatGateway).filter((g) => g != null),
+      ),
+      client.readIn("lightsail", [], () => readLightsail(client, region)),
+      // Custom domain names, with the APIs each maps. Edge-optimised ones get a CloudFront distribution that AWS owns: it
+      // is real, but not in ListDistributions.
+      client.read("apiDomains", () => readCustomDomains(client, region)),
+      client.read("networkAcls", async () => {
+        const [acls, tables] = await Promise.all([ec2("DescribeNetworkAcls", "networkAclSet"), ec2("DescribeRouteTables", "routeTableSet")]);
+        return { acls: acls.map(toNetworkAcl), tables: tables.map(toRouteTable) };
+      }),
+      client.readIn("apiGateway", [], () => readApis(client, region)),
+    ]);
 
   const securityGroups = groups ? groups.map(toSecurityGroup) : null;
   if (securityGroups) await resolvePrefixLists(client, region, securityGroups);
@@ -940,7 +952,10 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
     targetGroups,
     functions,
     interfaces: network?.interfaces ?? null,
-    addresses: network?.addresses ?? null,
+    addresses: network?.elasticIps.map((e) => e.ip) ?? null,
+    elasticIps: network?.elasticIps ?? null,
+    natGateways,
+    lightsail,
     networkAcls: paths?.acls ?? null,
     routeTables: paths?.tables ?? null,
     apiDomains: customDomains ? customDomains.flatMap((d) => (d.endpoint === "EDGE" && d.target ? [d.target] : [])) : null,

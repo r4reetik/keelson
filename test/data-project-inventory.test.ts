@@ -135,6 +135,12 @@ describe("rows and their columns", () => {
         assert.ok(!seen.has(name), `${name} has one projector`);
         seen.add(name);
       }
+    // own_addresses joins the entity's accounts: the entity pass writes it.
+    for (const p of network.entity ?? [])
+      for (const name of p.tables) {
+        assert.ok(TABLE_BY_NAME.get(name)?.entityPass && !seen.has(name), `${name} is the entity pass's alone`);
+        seen.add(name);
+      }
     // What the writer keeps itself belongs to no projector.
     const owned = [...TABLE_BY_NAME.values()].filter((t) => (t.group === "inventory" || t.group === "network") && t.name !== "table_status");
     assert.deepEqual(
@@ -232,7 +238,11 @@ describe("resources", () => {
         assert.equal(row.by_id, r.byId === true);
         assert.deepEqual(row.lets_in, r.admits?.labels ?? null);
         const mine = ranges.filter((x) => x.resource_key === row.resource_key).map((x) => ({ range: x.cidr, labels: x.labels, whole: x.whole }));
-        assert.deepEqual(mine, r.admits?.ranges ?? []);
+        // The page also names what holds the entity's own addresses: own_addresses has that.
+        assert.deepEqual(
+          mine,
+          (r.admits?.ranges ?? []).map(({ range, labels, whole }) => ({ range, labels, whole })),
+        );
       });
       const regions = rowsOf(input, "resource_regions");
       const skipped = new Set(page.skippedRegions);

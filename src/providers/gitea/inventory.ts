@@ -2,7 +2,7 @@
 // members sign in without two-factor authentication (told only to a site
 // administrator), its webhooks, and every repository with the rule on its
 // default branch, its webhooks, deploy keys, collaborators from outside the
-// organization and push mirrors, and each repository's dependency files for
+// organization, push mirrors and the Actions runners' names, and each repository's dependency files for
 // its software bill of materials (src/core/sbom; never the code). One request
 // without the token tells whether the instance shows public repositories to
 // anyone who reaches it.
@@ -67,11 +67,13 @@ export async function collectGitea(
 ): Promise<GiteaInventory> {
   const org = encodeURIComponent(client.org);
   onProgress({ phase: "Reading the organization" });
-  const [orgBody, memberList, teamList, hooks, version] = await Promise.all([
+  const [orgBody, memberList, teamList, hooks, orgRunners, version] = await Promise.all([
     client.get<Json>("org", `/orgs/${org}`),
     client.list<Json>("members", `/orgs/${org}/members`),
     client.list<Json>("teams", `/orgs/${org}/teams`),
     client.list<Json>("orgHooks", `/orgs/${org}/hooks`),
+    // An instance too old to list them answers 404.
+    client.list<Json>("runners", `/orgs/${org}/actions/runners`, RUNNER_LIST),
     client.raw("/version").then(
       (v) => String(v?.version ?? "") || null,
       () => null,
@@ -91,6 +93,13 @@ export async function collectGitea(
     onProgress({ phase: "Reading repositories", done: ++done, total: listed.length });
   });
   repos.sort((a, b) => a.name.localeCompare(b.name));
+  // A repository can have runners of its own, when Actions is on in it.
+  const repoRunners: (Json[] | null)[] = [];
+  await pool(
+    listed.filter((r) => r?.has_actions === true && r.archived !== true),
+    REPO_CONCURRENCY,
+    async (r) => void repoRunners.push(await client.list<Json>("runners", `/repos/${org}/${encodeURIComponent(String(r.name))}/actions/runners`, RUNNER_LIST)),
+  );
 
   onProgress({ phase: "Reading dependency manifests" });
   // A copy the instance pulls from elsewhere is somebody else's code: its dependencies aren't this organization's to fix.
@@ -111,11 +120,19 @@ export async function collectGitea(
     noTwoFactor,
     hooks: hooks ? hooks.map(toHook) : null,
     repos,
+    runners: orgRunners || repoRunners.some(Boolean) ? runnerNames([orgRunners, ...repoRunners]) : null,
     dependencies,
     anonymous,
     unreadable: [...client.coverage.values()].filter((c) => !c.ok).map((c) => c.key),
   };
 }
+
+const RUNNER_LIST = { key: "runners", optional: true };
+
+/** Runners' names, without the ones turned off. */
+const runnerNames = (lists: (Json[] | null)[]): string[] => [
+  ...new Set(lists.flatMap((l) => (l ?? []).flatMap((r) => (r?.name && r.disabled !== true ? [String(r.name)] : [])))),
+];
 
 const loginOf = (u: Json): string => String(u?.login ?? u?.username ?? "").toLowerCase();
 

@@ -23,6 +23,7 @@ import {
   CaretRightIcon,
   CornersOutIcon,
   GlobeIcon,
+  HouseLineIcon,
   MinusIcon,
   PlusIcon,
   QuestionIcon,
@@ -96,29 +97,26 @@ const sourceHint = (r: RailSource): string =>
       ? "public addresses nobody has named under Known addresses"
       : r.kind === "cloudflare"
         ? "Cloudflare's own address ranges"
-        : `the addresses tagged ${r.label} under Known addresses`;
+        : r.kind === "own"
+          ? `this entity's own NAT gateways, CI runners and other public addresses${r.shared ? ", some of which others may share" : ", not anyone outside"}`
+          : `the addresses tagged ${r.label} under Known addresses`;
 
 function SourceIcon({ kind }: { kind: RailSource["kind"] }) {
   if (kind === "internet") return <GlobeIcon size={13} className="shrink-0 text-kumo-subtle" />;
   if (kind === "unknown") return <QuestionIcon size={13} className="shrink-0 text-kumo-subtle" />;
   if (kind === "cloudflare") return <ProviderIcon provider="cloudflare" className="h-3 w-3" />;
+  if (kind === "own") return <HouseLineIcon size={13} className="shrink-0 text-kumo-subtle" />;
   return <TagIcon size={13} className="shrink-0 text-kumo-subtle" />;
 }
 
-/** A short stroke in a source's colour: the key to its line. Addresses nobody named are dashed as well as amber. */
+/** How a source's line is broken: addresses nobody named are dashed as well as amber, the entity's own are dotted as well as grey. */
+const dashOf = (kind: RailSource["kind"]): string | undefined => (kind === "unknown" ? "5 3" : kind === "own" ? "1.5 3.5" : undefined);
+
+/** A short stroke in a source's colour: the key to its line. */
 function LineKey({ rail }: { rail: Pick<RailSource, "kind" | "slot"> }) {
   return (
     <svg width="16" height="8" aria-hidden className="shrink-0 self-center">
-      <line
-        x1="1"
-        y1="4"
-        x2="15"
-        y2="4"
-        stroke={sourceColor(rail)}
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeDasharray={rail.kind === "unknown" ? "4 3" : undefined}
-      />
+      <line x1="1" y1="4" x2="15" y2="4" stroke={sourceColor(rail)} strokeWidth="2" strokeLinecap="round" strokeDasharray={dashOf(rail.kind)} />
     </svg>
   );
 }
@@ -516,7 +514,7 @@ const Canvas = memo(
               <Wire key={w.id} w={w} />
             ))}
             {layout.rails.map((r) => {
-              const dash = r.source.kind === "unknown" ? "5 3" : undefined;
+              const dash = dashOf(r.source.kind);
               return (
                 <g key={r.index} style={{ color: sourceColor(r.source) }} stroke="currentColor" strokeWidth={1.75} fill="none">
                   {r.drops.length > 0 && <line data-dim data-rail={r.index} x1={r.x1} y1={r.y} x2={r.x2} y2={r.y} strokeDasharray={dash} />}
@@ -751,7 +749,7 @@ function HoverCard({
     <div
       ref={ref}
       role="tooltip"
-      className="pointer-events-none absolute z-20 w-80 rounded-lg bg-kumo-base p-3 text-sm shadow-lg ring ring-kumo-line"
+      className="keelson-map-key pointer-events-none absolute z-20 w-80 rounded-lg bg-kumo-base p-3 text-sm shadow-lg ring ring-kumo-line"
       style={{ left: pos?.left ?? 0, top: pos?.top ?? 0, visibility: pos ? "visible" : "hidden" }}
     >
       <CardBody cell={cell} rails={rails} />
@@ -801,7 +799,7 @@ function Details({
   };
   return (
     <aside
-      className="absolute top-0 right-0 bottom-0 z-10 flex w-full flex-col overflow-y-auto border-l border-kumo-hairline bg-kumo-base text-sm sm:w-[23rem]"
+      className="keelson-map-key absolute top-0 right-0 bottom-0 z-10 flex w-full flex-col overflow-y-auto border-l border-kumo-hairline bg-kumo-base text-sm sm:w-[23rem]"
       aria-label={`About ${node.name}`}
     >
       <div className="flex items-start gap-2 border-b border-kumo-hairline p-3">

@@ -4,12 +4,14 @@
 // the lists vendors publish about themselves (src/core/public-ranges.ts reads
 // them), which every book labels with and nothing stores in the database. Only the
 // main process reads them: the SQL data's writer is given them (src/data/writer/control.ts),
-// so a change of their ranges is a Change of its own.
+// so a change of their ranges is a Change of its own. And the entity's own public
+// addresses, from its accounts' latest scans (own-addresses.ts).
 
 import { createHash } from "node:crypto";
 import type { Store } from "./db.ts";
 import type { Change } from "./changes.ts";
-import { AddressBook, publishedEntries, type KnownAddressRow, type PublishedEntries } from "../shared/known-addresses.ts";
+import { ownAddresses, ownAddressesVersion } from "./own-addresses.ts";
+import { AddressBook, publishedEntries, type HeldAddress, type KnownAddressRow, type PublishedEntries } from "../shared/known-addresses.ts";
 import { listStatus, PUBLIC_LISTS, type PublicListId, type PublicListStatus, type PublishedList } from "../shared/public-ranges.ts";
 
 interface AddressRecord {
@@ -67,13 +69,20 @@ function entriesOf(lists: readonly PublishedList[]): PublishedEntries {
   return m.entries;
 }
 
+/** An entity's book, with the own addresses it was made with and whether they are known to be current. */
+interface KeptBook {
+  book: AddressBook;
+  own: string;
+  current: boolean;
+}
+
 export class AddressRepo {
   readonly #s: Store;
   /**
    * The list changes rarely and is read for every page of findings, so it and its books are kept until it changes:
    * here, or by an entity's removal, which takes its entries with it (told by the count and the latest change).
    */
-  #books = new Map<number | null, AddressBook>();
+  #books = new Map<number | null, KeptBook>();
   #rows: KnownAddressRow[] | null = null;
   #version = "";
   readonly #emit: (c: Change) => void;
@@ -120,18 +129,40 @@ export class AddressRepo {
 
   /**
    * The book an entity's evaluations are labelled with: the entries for every entity and its own, never another
-   * entity's. With no entity, the entries for every entity alone.
+   * entity's, and the public addresses its own accounts hold. With no entity, the entries for every entity alone.
    */
   book(entityId: number | null): AddressBook {
-    let b = this.#books.get(entityId);
-    if (!b) {
-      b = new AddressBook(
-        this.list().filter((r) => r.entityId === null || r.entityId === entityId),
-        entriesOf(this.#published),
-      );
-      this.#books.set(entityId, b);
+    const kept = this.#books.get(entityId);
+    if (kept?.current) return kept.book;
+    const held = this.ownAddresses(entityId);
+    // Their names too, which a page shows: a renamed account is a new book.
+    const own = JSON.stringify(held);
+    if (kept && kept.own === own) {
+      kept.current = true;
+      return kept.book;
     }
-    return b;
+    const book = new AddressBook(
+      this.list().filter((r) => r.entityId === null || r.entityId === entityId),
+      entriesOf(this.#published),
+      held,
+    );
+    this.#books.set(entityId, { book, own, current: true });
+    return book;
+  }
+
+  /** The public addresses the entity's accounts hold, as their latest scans saw them. */
+  ownAddresses(entityId: number | null): HeldAddress[] {
+    return entityId === null ? [] : ownAddresses(this.#s, entityId);
+  }
+
+  /** A hash that changes exactly when the labels the entity's own addresses give do: "" for none. */
+  ownVersion(entityId: number): string {
+    return ownAddressesVersion(this.ownAddresses(entityId));
+  }
+
+  /** A scan finished or went, or an account was added, renamed, moved or removed: each book checks its own addresses again before it is used. */
+  accountsChanged(): void {
+    for (const b of this.#books.values()) b.current = false;
   }
 
   #changed() {

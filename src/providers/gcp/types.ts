@@ -202,6 +202,10 @@ export interface GcpAddress {
   /** IN_USE or RESERVED. */
   status: string;
   users: string[];
+  /** The Cloud Router whose Cloud NAT sends private instances' traffic out from it; null for any other address. Absent in older scans. */
+  natRouter?: string | null;
+  /** Cloud NAT reserved it by itself (purpose NAT_AUTO). Absent in older scans. */
+  natAuto?: boolean;
 }
 
 export interface GcpImage {
@@ -260,6 +264,8 @@ export interface GcpSqlInstance {
   engine: string;
   version: string;
   publicIp: string | null;
+  /** The address it connects to other servers from (a replica's or a migration's source lets this one in). Absent in older scans. */
+  outgoingIp?: string | null;
   privateIp: boolean;
   /** Authorized networks: who may connect over the public address. */
   authorized: { name: string; value: string }[];
@@ -322,6 +328,8 @@ export interface GcpCluster {
   versionStatus: string | null;
   /** The control plane is reachable at a public address. */
   publicEndpoint: boolean;
+  /** That address. Absent in older scans. */
+  publicIp?: string | null;
   /** Master authorized networks, when on: the ranges that may reach the public endpoint. */
   authorizedNetworks: string[] | null;
   privateNodes: boolean;

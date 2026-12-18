@@ -87,6 +87,27 @@ describe("attack surface", () => {
     assert.match(run("cloudflare")[0].detail, /only Cloudflare's address ranges/);
     assert.deepEqual(sev(run("other")), { "app.example.com": "medium", "shop.example.com": "medium" });
 
+    // Those other ranges are the entity's own NAT gateway and server, on any of its clouds: low again, and it says so.
+    const own = (others: string[], ownAddresses: string[] | undefined, cloudflare = true, o: Partial<typeof inv> = {}) =>
+      of({ ...inv, ...o }, "ATS-001", opts({ related: { awsOrigins: [{ ...origin("ip", "198.51.100.7", "other"), others, cloudflare }] }, ownAddresses })).find(
+        (f) => f.resource === "app.example.com",
+      )!;
+    const nat = own(["203.0.113.9/32", "192.0.2.4"], ["203.0.113.9", "192.0.2.4"]);
+    assert.equal(nat.severity, "low");
+    assert.match(nat.detail, /admit only Cloudflare's address ranges and addresses the entity itself holds \(203\.0\.113\.9\/32, 192\.0\.2\.4\)/);
+    assert.doesNotMatch(own(["203.0.113.9"], ["203.0.113.9"], false).detail, /Cloudflare's address ranges|Another Cloudflare account/);
+    // One address nobody in the entity holds, a range wider than what it holds, or a list that couldn't be read: medium.
+    assert.equal(own(["203.0.113.9", "192.0.2.4"], ["203.0.113.9"]).severity, "medium");
+    assert.equal(own(["203.0.113.8/31"], ["203.0.113.9"]).severity, "medium");
+    assert.equal(own(["203.0.113.9"], undefined).severity, "medium");
+    // This account's own dedicated Gateway egress counts as read now; where its tunnel's connector was seen doesn't.
+    assert.equal(own(["192.0.2.9"], undefined, true, { gatewayEgress: [{ ipv4: "192.0.2.9" }] }).severity, "low");
+    const tunnel = { id: "t", name: "t", status: "healthy", connections: [{ origin_ip: "192.0.2.9" }] } as unknown as NonNullable<typeof inv.tunnels>[number];
+    assert.equal(own(["192.0.2.9"], undefined, true, { tunnels: [tunnel] }).severity, "medium");
+    // A list of ranges kept only in part can't say that nobody else is let in.
+    const many = Array.from({ length: 50 }, (_, i) => `203.0.113.${i + 1}`);
+    assert.equal(own(many, many).severity, "medium");
+
     // Origins Keelson knows nothing about, and an entity whose AWS list is missing or incomplete, keep today's rating.
     for (const fs of [run(null), run(null, false)]) {
       assert.deepEqual(sev(fs), { "app.example.com": "critical", "shop.example.com": "critical" });

@@ -209,6 +209,24 @@ describe("GitHub scan against the mocked API", () => {
     install();
   });
 
+  test("a plan without larger runners isn't a gap, and private repositories' runners are read apart from the ones a check judges", async () => {
+    restore();
+    install([/\/hosted-runners$/, /\/repos\/mock-org\/infra\/actions\/runners$/]);
+    const { repo, scanner } = setup();
+    await scanner.start("test").done;
+    const snap = JSON.parse(repo.scans.latest(MOCK_GITHUB_ACCOUNT)!.snapshot as string);
+    const ok = (key: string) => snap.coverage.find((c: { key: string }) => c.key === key).ok;
+    // The App has the permission, so GitHub's refusal says the organization can't have them.
+    assert.equal(ok("hostedRunners"), true);
+    assert.deepEqual(snap.addressHolders, []);
+    assert.equal(ok("privateRunners"), false);
+    assert.equal(ok("repoRunners"), true);
+    assert.ok(snap.checks["GAC-005"], "still judged");
+    assert.deepEqual(snap.runners, ["mock-build-1", "mock-deploy-1", "mock-docs-1"], "the ones that could be read");
+    restore();
+    install();
+  });
+
   test("Cloudflare DNS that points at GitHub Pages is compared with the entity's Pages sites", async () => {
     const { repo, scanner } = setup({ cloudflare: true });
     await scanner.start("setup").done;

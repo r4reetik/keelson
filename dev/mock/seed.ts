@@ -94,7 +94,7 @@ export function installMocks(): () => void {
  */
 function resetMocks(o: { privateCluster: boolean }): void {
   mockClock.at = MOCK_INSTANT;
-  Object.assign(mockAws, { released: false, cloudflareOnly: false, oldBuildPulled: false, registry: null });
+  Object.assign(mockAws, { released: false, cloudflareOnly: false, natGone: false, oldBuildPulled: false, registry: null });
   Object.assign(mockAlibaba, { released: false, registry: null });
   mockGithub.registry = null;
   Object.assign(mockKube, { privateCluster: o.privateCluster, workloads: true, letIn: () => true });

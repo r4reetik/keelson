@@ -14,6 +14,7 @@
 
 import type { Account, Entity, Repo, Scope } from "../store/repo.ts";
 import { displayName } from "../store/repo.ts";
+import { exposedAddresses } from "../shared/api.ts";
 import type { AwsLoadBalancerLink, DnsHostRecord, LinkKey, ProviderLinks, ScanSnapshot } from "../shared/api.ts";
 import {
   FINDER_CATEGORIES,
@@ -32,7 +33,7 @@ import {
 import { emptyCounts, totalScored, type Severity, type SeverityCounts } from "../shared/severity.ts";
 import { haystack, holdsWords, searchWords } from "../shared/search.ts";
 import { contains, overlaps, parseCidr, type ParsedCidr } from "../shared/cidr.ts";
-import { BUILT_IN } from "../shared/known-addresses.ts";
+import { BUILT_IN, heldSays, isOwnLabel } from "../shared/known-addresses.ts";
 import { IMAGE_USE_LABEL, type ImageRow, type WorkloadLink } from "../shared/images.ts";
 import { PROVIDER_INFO } from "../shared/providers.ts";
 import { entityMap, entityScans, type EntityMap } from "./entity-map.ts";
@@ -67,10 +68,6 @@ const host = (s: string) => s.toLowerCase().replace(/\.$/, "");
 const list = <T>(links: ProviderLinks | undefined, key: LinkKey) => (links?.[key] as T[] | undefined) ?? [];
 const capital = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
-/** The addresses a row's exposure line names as its own: "Public address 203.0.113.7", "Internet-facing at 203.0.113.9". */
-const heldIn = (exposure: string | null): string[] =>
-  exposure && /^(Public address|External address|Internet-facing at|Public endpoint)/.test(exposure) ? (exposure.match(IPV4) ?? []) : [];
-
 /** Open findings by severity, from the refs an image carries. */
 function countsOf(refs: { severity: string; status: string }[]): SeverityCounts {
   const c = emptyCounts();
@@ -100,7 +97,7 @@ function entriesOf(snap: Partial<ScanSnapshot>, account: Account, entity: Entity
         place: r.region,
         exposure: r.exposure,
         detail: r.facts.join(" · ") || null,
-        addresses: heldIn(r.exposure),
+        addresses: exposedAddresses(r.exposure),
         findings: r.findings,
         link: r.link,
         page: `/resources?q=${enc(r.id)}`,
@@ -463,9 +460,27 @@ function lookupIn(
         break;
       }
 
+  // What the entity's own addresses in it are for, where no row above holds one: a NAT gateway, a CI runner, a
+  // platform's dedicated egress, an office. Only where the platform holds it for the entity does that hold it here.
+  if (asRange) {
+    const match = book.match(value);
+    for (const h of match?.held ?? []) {
+      const said = relations.some((r) => r.kind === "holds" && r.account === h.account && r.text.includes(h.ip));
+      if (said && (h.kind === "address" || h.kind === "nat")) continue;
+      const provider = scans.find((s) => s.accountId === h.accountId)?.provider ?? null;
+      add({
+        kind: h.seen ? "known" : "holds",
+        text: heldSays(h),
+        provider,
+        account: h.account,
+        row: null,
+      });
+    }
+  }
+
   // Whose it is, by the known addresses the entity sees.
   if (asRange) {
-    const labels = (book.admits([value])?.labels ?? []).filter((l) => l !== BUILT_IN.unknown && l !== BUILT_IN.internet);
+    const labels = (book.admits([value])?.labels ?? []).filter((l) => l !== BUILT_IN.unknown && l !== BUILT_IN.internet && !isOwnLabel(l));
     if (labels.length)
       add({
         kind: "known",

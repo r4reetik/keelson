@@ -1,7 +1,7 @@
 // One GitLab scan's reads: the group's settings, members and webhooks, and
 // every project in it and its subgroups with the rule on its default branch,
 // its merge request approvals, webhooks, deploy keys, deploy tokens and Pages
-// domains; then each project's dependency files for its software bill of
+// domains; its CI runners (./runners.ts); then each project's dependency files for its software bill of
 // materials (src/core/sbom; never the code).
 //
 // Secrets never enter the inventory: a webhook keeps the scheme and host of its
@@ -14,6 +14,7 @@ import { OWNER, type GitlabApprovals, type GitlabBranchRule, type GitlabHook, ty
 import type { ProgressEvent } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
 import { collectDependencies, type CodeHost } from "../../core/sbom/index.ts";
+import { readRunners } from "./runners.ts";
 
 const PROJECT_CONCURRENCY = 6;
 /** Pages of a project's file list read in one go (100 entries each); a larger one is walked folder by folder. */
@@ -56,6 +57,9 @@ export async function collectGitlab(
   });
   projects.sort((a, b) => a.name.localeCompare(b.name));
 
+  onProgress({ phase: "Reading CI runners" });
+  const runners = await readRunners(client, projects);
+
   onProgress({ phase: "Reading dependency manifests" });
   // A copy the instance pulls from elsewhere is somebody else's code: its dependencies aren't this group's to fix.
   const targets = projects.map((p) => ({ name: p.name, archived: p.archived || p.mirror, empty: p.empty || !p.defaultBranch, defaultBranch: p.defaultBranch }));
@@ -83,6 +87,7 @@ export async function collectGitlab(
     hooks: hooks ? hooks.map(toHook) : null,
     groupHooksAbsent: !!hooks?.absent,
     projects,
+    runners,
     dependencies,
     unreadable: [...client.coverage.values()].filter((c) => !c.ok).map((c) => c.key),
   };
@@ -136,6 +141,7 @@ async function readProject(client: GitlabClient, body: Json): Promise<GitlabProj
     id,
     name: fullPath.startsWith(`${client.org}/`) ? fullPath.slice(client.org.length + 1) : fullPath,
     fullPath,
+    groupId: body.namespace?.kind === "group" ? Number(body.namespace.id) || null : null,
     visibility: body.visibility === "public" ? "public" : body.visibility === "internal" ? "internal" : "private",
     archived: body.archived === true,
     empty: body.empty_repo === true,

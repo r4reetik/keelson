@@ -85,6 +85,25 @@ const DEFS = {
     probe: ec2("DescribeAddresses"),
     regional: true,
   },
+  // No check requires it: it names the account's own addresses where a rule or an allowlist lets them in.
+  natGateways: {
+    label: "NAT gateways (which of the account's own addresses private machines go out through)",
+    permission: "ec2:DescribeNatGateways",
+    probe: ec2("DescribeNatGateways", { MaxResults: "5" }),
+    regional: true,
+  },
+  // The same for the addresses EC2 doesn't list.
+  lightsail: {
+    label: "Lightsail instances and static IP addresses (the account's own public addresses)",
+    permission: "lightsail:GetInstances, lightsail:GetStaticIps",
+    probe: (c) => c.rpc("lightsail", HOME_REGION, "GetStaticIps"),
+    regional: true,
+  },
+  accelerators: {
+    label: "Global Accelerator's static addresses (the account's own public addresses)",
+    permission: "globalaccelerator:ListAccelerators",
+    probe: (c) => c.rpc("globalaccelerator", "us-west-2", "ListAccelerators", { MaxResults: 1 }),
+  },
   instances: { label: "EC2 instances", permission: "ec2:DescribeInstances", probe: ec2("DescribeInstances", { MaxResults: "5" }), regional: true },
   ebs: {
     label: "EBS encryption, public snapshots and public images",

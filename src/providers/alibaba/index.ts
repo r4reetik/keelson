@@ -4,6 +4,7 @@
 
 import { collectAlibaba } from "./inventory.ts";
 import { scanAlibabaImages } from "./images.ts";
+import { addressHolders, machines } from "./holders.ts";
 import { evaluateAlibaba } from "./engine.ts";
 import { ALIBABA_CHECKS } from "./catalog.ts";
 import { clientFor, listAlibabaAccounts, probeAlibaba, verifyAlibabaKey } from "./permissions.ts";
@@ -39,6 +40,8 @@ export const alibaba: Provider = {
           links: alibabaLinks(inv),
           ownedDomains: hostedDomains(inv),
           addressHistory: history,
+          addressHolders: addressHolders(inv),
+          machines: machines(inv),
           images: inv.images?.snapshot,
           securityCenter: evaluation.securityCenter,
         },

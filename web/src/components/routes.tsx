@@ -11,9 +11,11 @@
 
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge, Link, cn } from "@cloudflare/kumo";
-import { ArrowSquareOutIcon, BugIcon, GlobeIcon, QuestionIcon, ShieldWarningIcon, TagIcon, WarningIcon } from "@phosphor-icons/react";
+import { ArrowSquareOutIcon, BugIcon, GlobeIcon, HouseLineIcon, QuestionIcon, ShieldWarningIcon, TagIcon, WarningIcon } from "@phosphor-icons/react";
 import {
   BUILT_IN,
+  isOwnLabel,
+  OWN_LABELS,
   dashboardName,
   layoutRoutes,
   num,
@@ -35,9 +37,9 @@ import { MoreLink, namesList } from "./full-list.tsx";
 const FIRST_ROUTES = 6;
 /** Smaller than this, a diagram scrolls instead of shrinking further. */
 const MIN_SCALE = 0.72;
-const BUILT_INS: string[] = [BUILT_IN.internet, BUILT_IN.cloudflare, BUILT_IN.unknown];
+const BUILT_INS: string[] = [BUILT_IN.internet, BUILT_IN.cloudflare, BUILT_IN.unknown, ...Object.values(OWN_LABELS)];
 
-/** Each source's colour, as the Map gives it: tags in alphabetical order take the first few tag colours. */
+/** Each source's colour, as the Map gives it: tags in alphabetical order take the first few tag colours, and the entity's own addresses the neutral one. */
 function colours(nodes: RouteNode[]): (source: string | null) => string {
   const tags = [...new Set(nodes.flatMap((n) => (n.role === "source" && n.source && !BUILT_INS.includes(n.source) ? [n.source] : [])))].sort();
   return (s) => {
@@ -61,6 +63,7 @@ function SourceIcon({ source }: { source: string | null }) {
   if (source === BUILT_IN.internet) return <GlobeIcon size={14} className="shrink-0 text-kumo-subtle" aria-hidden />;
   if (source === BUILT_IN.unknown) return <QuestionIcon size={14} className="shrink-0 text-kumo-subtle" aria-hidden />;
   if (source === BUILT_IN.cloudflare) return <ProviderIcon provider="cloudflare" className="h-3.5 w-3.5" />;
+  if (source && isOwnLabel(source)) return <HouseLineIcon size={14} className="shrink-0 text-kumo-subtle" aria-hidden />;
   return <TagIcon size={14} className="shrink-0 text-kumo-subtle" aria-hidden />;
 }
 
@@ -407,7 +410,7 @@ export function RoutesView({ routes }: { routes: RouteMap }) {
                       Anyone
                     </Badge>
                   ) : (
-                    <Badge variant="warning">Some addresses</Badge>
+                    <Badge variant={r.own ? "neutral" : "warning"}>{r.own ? "Own addresses" : "Some addresses"}</Badge>
                   )}
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
