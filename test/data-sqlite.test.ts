@@ -46,7 +46,7 @@ import { MSG } from "../src/shared/data/messages.ts";
 import type { Shape } from "../src/shared/data/types.ts";
 import { namedTables, toPositional } from "../src/shared/data/sql-text.ts";
 import { writeFixtureGeneration } from "./helpers/data-fixture.ts";
-import { killAtEnd } from "./helpers/process.ts";
+import { describeProcess, killAtEnd } from "./helpers/process.ts";
 
 const MIB = 1024 * 1024;
 const root = mkdtempSync(join(tmpdir(), "keelson-sqlite-"));
@@ -1216,12 +1216,19 @@ describe("query processes", () => {
     });
     let ended: string | null = null;
     parent.once("exit", (code, signal) => {
-      ended = String(code ?? signal);
+      ended = `exited (${code ?? signal})`;
+    });
+    parent.once("error", (e: NodeJS.ErrnoException) => {
+      ended = `couldn't be started (${e.code ?? e.message})`;
     });
     // Starting is quick on an idle machine; what this test times is the exit below, so the start may take its time
-    // on a busy one, and a parent that dies first says so at once.
-    await until("the query process to start", () => /\d+\n/.test(out) || ended !== null, 60_000);
-    assert.match(out, /\d+\n/, `the parent exited (${ended}) before starting a query process`);
+    // on a busy one, and a parent that dies first says so at once. One that does neither says what it was doing.
+    await until("the query process to start", () => /\d+\n/.test(out) || ended !== null, 60_000).catch(() => {
+      assert.fail(
+        `The query process hadn't started after 60 s. What the parent printed: ${JSON.stringify(out)}. The parent and what it started:\n${describeProcess(parent.pid)}`,
+      );
+    });
+    assert.match(out, /\d+\n/, `the parent ${ended} before starting a query process`);
     const pid = Number(out.trim());
     const alive = () => {
       try {

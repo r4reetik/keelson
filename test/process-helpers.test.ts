@@ -1,6 +1,7 @@
 // killAtEnd (test/helpers/process.ts): a test that starts a process which keeps itself
 // alive, and then fails, must still let its file and the whole run end. Without it, one
 // failed wait in data-sqlite.test.ts held a release's `npm run check` open for hours.
+// describeProcess says what a process a test waited on was doing.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -9,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
-import { killAtEnd } from "./helpers/process.ts";
+import { describeProcess, killAtEnd } from "./helpers/process.ts";
 
 const helper = pathToFileURL(join(import.meta.dirname, "helpers/process.ts")).href;
 
@@ -79,4 +80,24 @@ test("a process that already exited is left alone", async (t) => {
     killAtEnd(inner, child);
   });
   assert.equal(kill.mock.callCount(), 0);
+});
+
+test("describeProcess names a process, its state and the processes below it, or says it isn't running", async (t) => {
+  const code = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }); setInterval(() => {}, 1000);`;
+  const parent = killAtEnd(t, spawn(process.execPath, ["-e", code], { stdio: "ignore" }));
+  const pid = parent.pid as number;
+  let text = "";
+  for (let i = 0; i < 500 && !/\n {2}\d+ \(parent /.test(text); i++) {
+    await new Promise((r) => setTimeout(r, 10));
+    text = describeProcess(pid);
+  }
+  const [own, below] = text.split("\n");
+  assert.match(own, new RegExp(`^${pid} \\(parent ${process.pid}\\) [A-Z][^,]*, for [\\d:.-]+: `));
+  assert.match(below ?? "", new RegExp(`^ {2}\\d+ \\(parent ${pid}\\) `), "the process it started, one level in");
+  // Its own child is killed with it only by the group: kill it first, then the parent.
+  process.kill(Number(below.trim().split(" ")[0]), "SIGKILL");
+  parent.kill("SIGKILL");
+  await new Promise((r) => parent.once("exit", r));
+  assert.equal(describeProcess(pid), `${pid} isn't running`);
+  assert.equal(describeProcess(undefined), "it has no pid: it was never started");
 });
