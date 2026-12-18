@@ -118,6 +118,10 @@ describe("the identifier deny-list", () => {
       ["SELECT ('{keelson_private,keelson}'::pg_catalog._regnamespace)::_oid::text", "_regnamespace"],
       ["SELECT CAST('{\"keelson_api.enter(text,integer)\"}' AS _regprocedure)::text", "_regprocedure"],
       ["SELECT ('{1}'::_int8)::_oid", "_oid"],
+      // PostgreSQL 19 added the eight-byte ID type; its cast from oid is refused by its name.
+      ["SELECT '1'::oid8", "oid8"],
+      ["SELECT '{1}'::_oid8", "_oid8"],
+      ["SELECT oid8(1)", "oid8"],
       ["SELECT ('{1}'::_int8)::_oidvector", "_oidvector"],
       ["SELECT '{1}'::_xid", "_xid"],
       ["SELECT '{1}'::_xid8", "_xid8"],
@@ -1628,6 +1632,21 @@ describe("on PostgreSQL, the self-test", { skip: PG_SKIP }, () => {
       "oidin",
       "oidout",
       "oidsend",
+      // The same for the eight-byte ID (PostgreSQL 19 and later).
+      "hashoid8",
+      "hashoid8extended",
+      "btoid8cmp",
+      "oid8eq",
+      "oid8ne",
+      "oid8lt",
+      "oid8le",
+      "oid8gt",
+      "oid8ge",
+      "oid8larger",
+      "oid8smaller",
+      "oid8in",
+      "oid8out",
+      "oid8send",
       "nameconcatoid",
       "bit_in",
       "varbit_in",
@@ -1656,7 +1675,7 @@ describe("on PostgreSQL, the self-test", { skip: PG_SKIP }, () => {
     // The ID types, aclitem (whose input turns a role's name into its ID), and every array of one of them: casting a name to
     // an array of a reg… type and that to oid[] reads the ID as the type itself would.
     const base = `ARRAY['oid', 'oidvector', 'regclass', 'regtype', 'regproc', 'regprocedure', 'regoper', 'regoperator',
-      'regnamespace', 'regrole', 'regcollation', 'regconfig', 'regdictionary', 'aclitem']`;
+      'regnamespace', 'regrole', 'regcollation', 'regconfig', 'regdictionary', 'aclitem', 'oid8']`;
     const su = await superConnection();
     try {
       const arrays = await su.query(
@@ -1713,7 +1732,9 @@ describe("on PostgreSQL, the self-test", { skip: PG_SKIP }, () => {
       assert.ok(relations.rows.length > 50 && functions.rows.length > 100, "the catalog answered");
       const open: string[] = [];
       for (const [name] of relations.rows) if (!denied(`SELECT * FROM ${name}`)) open.push(String(name));
-      assert.equal(types.rows.length, 14 + arrayNames.length, "every ID type and its array answered");
+      // oid8 arrived in PostgreSQL 19.
+      const version = Number((await su.query("SHOW server_version_num")).rows[0]?.[0]);
+      assert.equal(types.rows.length, 14 + (version >= 190000 ? 1 : 0) + arrayNames.length, "every ID type and its array answered");
       for (const [name] of types.rows) if (!denied(`SELECT CAST(1 AS ${name})`)) open.push(String(name));
       for (const [name] of functions.rows) if (!harmless.has(String(name)) && !denied(`SELECT ${name}(1)`)) open.push(`${name}()`);
       assert.deepEqual(open, []);
