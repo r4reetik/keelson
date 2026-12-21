@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Deploy to AWS with one script.** `deploy/aws/deploy.sh` asks for everything first (how to sign in to AWS, the region, your hostname, who may open Keelson, what the instance's role may do), shows Terraform's plan, and creates one EC2 instance with Docker, Caddy in front of Keelson with a Let's Encrypt certificate (every request is HTTPS, and Keelson's port is never published), an Elastic IP with its DNS record in Route 53 or one it shows you to add, a data disk with daily snapshots, and an instance role that can scan AWS without an access key. Ubuntu and Docker update daily, and Keelson takes compatible updates nightly with a way back; a new release line waits for you. On the instance, `sudo keelsonctl` shows its status, finds and fixes known problems (disk space as the system and Docker each see it, the data disk, certificates, DNS, memory, the clock), updates, rolls back, backs up and restores. See [deploy/aws](deploy/aws/README.md).
+- **`KEELSON_UPDATE_COMMAND`** names the command that updates an installation, and **Settings → Updates** shows it in place of the usual steps. The AWS deployment sets it to `sudo keelsonctl update`.
+
 ## 0.26.0
 
 - **Your own NAT gateways, CI runners and servers are no longer taken for the outside.** Keelson now knows which public addresses your own traffic comes from, on every platform that says. Where a security group, firewall rule or database allowlist lets one in, in any account of the same entity, it says what it is, by name and with its account, instead of "AWS" or "Unknown":

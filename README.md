@@ -569,6 +569,9 @@ volume (its `datastore/` folder can be left out). `--stop-timeout 30` gives Keel
 the SQL page cleanly. [docs/deployment.md](docs/deployment.md) covers Compose, Cloudflare Access, reverse proxies,
 backups and sizing.
 
+To run it on AWS with HTTPS, backups and updates set up for you, `cd deploy/aws && ./deploy.sh` asks a few questions
+and creates the rest: see [deploy/aws](deploy/aws/README.md).
+
 ## Users and roles
 
 Everyone signs in with their own account: a username and password, or single sign-on through your identity
@@ -622,6 +625,7 @@ Set these on the container:
 | `KEELSON_ALLOWED_HOSTS` | | Extra names for this machine when Keelson listens on loopback, comma-separated: creating the admin from them needs no setup code, and with `KEELSON_AUTH=none` they're the only other names accepted |
 | `KEELSON_LOG=json` | text | Log one JSON object per line |
 | `KEELSON_UPDATE_CHECK=off` | on | Never check GitHub for new releases |
+| `KEELSON_UPDATE_COMMAND` | | The command that updates this installation, shown under Settings → Updates in place of the usual steps |
 | `KEELSON_ADDRESS_LISTS=off` | on | Never read the address ranges vendors publish, so known addresses label only with your own entries, Cloudflare's ranges and private addresses |
 | `KEELSON_EXPLOIT_DATA=off` | on | Never read FIRST's EPSS scores, Metasploit's module list or nuclei-templates' list of CVE templates, so image and server vulnerabilities say nothing of how likely they are to be exploited and attack paths count no public exploit (CISA's list of known exploited ones is still read) |
 | `KEELSON_DATA_BACKEND` | `sqlite` | Where the SQL data that the SQL and Dashboards pages read is kept: `sqlite`, `postgres`, or `off` to turn SQL and dashboards off |

@@ -1,0 +1,2506 @@
+#!/usr/bin/env python3
+# keelsonctl: runs Keelson on its EC2 instance (deploy/aws/README.md in the Keelson repository).
+#
+# On first boot it sets the instance up: the data disk, Docker from Docker's own repository, Caddy with Let's Encrypt
+# in front of Keelson, and automatic updates for Ubuntu and Docker. Afterwards it keeps Keelson and Caddy current
+# (compatible updates nightly, a new release line only when someone asks, each with a way back), takes backups, and
+# diagnoses and fixes what it knows goes wrong: disk space as the system and Docker each see it, the data disk,
+# certificates, DNS, memory, the clock. For what it can't fix it says where to look.
+#
+# Python 3.9 or later and the standard library only: Ubuntu's own Python runs it, and the repository's tests run
+# `keelsonctl selftest` wherever they run. Commands that change something need root.
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import fcntl
+import http.client
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+# Raise this whenever the file changes, so an instance takes a newer copy from a release or a newer clone, never an older one.
+TOOL_VERSION = 1
+
+REPOSITORY = "r4reetik/keelson"
+IMAGE = "ghcr.io/r4reetik/keelson"
+CADDY_IMAGE = "caddy:2"
+RAW_TOOL = "https://raw.githubusercontent.com/" + REPOSITORY + "/v{version}/deploy/aws/instance/keelsonctl"
+ISSUES = "https://github.com/" + REPOSITORY + "/issues"
+# Docker's release key (https://docs.docker.com/engine/install/ubuntu/), checked before apt trusts it.
+DOCKER_KEY_FINGERPRINT = "9DC858229FC7DD38854AE2D88D81803C0EBFCD88"
+KEELSON_UID = 1000
+SCANNERS = ("trivy", "grype", "syft", "grant", "amass", "zizmor")
+
+ETC = "/etc/keelson"
+SOURCE = ETC + "/source.json"
+CONFIG = ETC + "/deploy.json"
+COMPOSE = ETC + "/compose.yaml"
+CADDY_DIR = ETC + "/caddy"
+CADDYFILE = CADDY_DIR + "/Caddyfile"
+ENV_FILE = ETC + "/keelson.env"
+READY = ETC + "/bootstrapped"
+DATA_ROOT = "/var/lib/keelson"
+DATA = DATA_ROOT + "/data"
+CADDY_DATA = DATA_ROOT + "/caddy"
+CADDY_CONFIG = DATA_ROOT + "/caddy-config"
+BACKUPS = DATA_ROOT + "/backups"
+STATE = DATA_ROOT + "/state.json"
+CACHE = "/var/cache/keelson"
+LOCK = "/run/keelsonctl.lock"
+BIN = "/usr/local/bin/keelsonctl"
+DOCKER_DROPIN = "/etc/systemd/system/docker.service.d/keelson.conf"
+DAEMON_JSON = "/etc/docker/daemon.json"
+UNATTENDED = "/etc/apt/apt.conf.d/52keelson-updates"
+AUTO_UPGRADES = "/etc/apt/apt.conf.d/21keelson-auto-upgrades"
+UPDATE_SERVICE = "/etc/systemd/system/keelson-update.service"
+UPDATE_TIMER = "/etc/systemd/system/keelson-update.timer"
+MOTD = "/etc/update-motd.d/90-keelson"
+SWAPFILE = "/swapfile"
+
+# What a backup leaves out: the scanners' databases and temporary files, which come back by themselves, the SQL data,
+# which Keelson builds again from keelson.db, and Keelson's own copies from before migrations.
+BACKUP_EXCLUDE = ("tools", "tmp", "datastore", "backups")
+BACKUP_MANIFEST = "keelsonctl-backup.json"
+KEEP_BACKUPS = 5
+
+GB = 1024**3
+APT = ["apt-get", "-q", "-o", "DPkg::Lock::Timeout=900", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"]
+HOSTNAME_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$")
+EMAIL_RE = re.compile(r"^[^@\s\"{}]+@[^@\s\"{}]+\.[^@\s\"{}]+$")
+TIME_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$")
+LINE_RE = re.compile(r"^(0\.\d+|[1-9]\d*)$")
+SETUP_CODE_RE = re.compile(r"^\s+([2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4}-[2-9A-HJKMNP-Z]{4})\s*$")
+BREAKING_RE = re.compile(r"\*\*Breaking\b|^#{1,4}\s*Breaking\b", re.I | re.M)
+
+DEFAULT_CONFIG = {
+    "format": 1,
+    "name": "keelson",
+    "region": "",
+    "hostname": "",
+    "acme_email": "",
+    "https_open": True,
+    "release_line": "",
+    "data_volume_id": "",
+    "machine_role": False,
+    "auto_update": True,
+    "update_time": "03:30",
+    "reboot_time": "04:30",
+}
+
+
+class Failure(Exception):
+    """Something keelsonctl can't do, said in a sentence for whoever runs it."""
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Output, commands and files
+
+
+COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+def paint(code: str, text: str) -> str:
+    return f"\033[{code}m{text}\033[0m" if COLOR else text
+
+
+LOG = None  # what commands that change the instance print, kept in /var/log/keelsonctl.log
+
+
+def say(text: str = "") -> None:
+    try:
+        print(text, flush=True)
+    except OSError:  # the session that started it closed; the work goes on, and the log keeps what it says
+        pass
+    if LOG:
+        LOG.write(re.sub(r"\033\[[0-9;]*m", "", text) + "\n")
+        LOG.flush()
+
+
+def step(text: str) -> None:
+    say(paint("1", f"\n== {text}"))
+
+
+def now() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run(cmd: list[str], check: bool = True, capture: bool = False, timeout: float | None = None, env: dict | None = None, input: str | None = None):
+    try:
+        p = subprocess.run(cmd, text=True, capture_output=capture, timeout=timeout, env=env, input=input)
+    except FileNotFoundError:
+        raise Failure(f"{cmd[0]} isn't installed.") from None
+    except subprocess.TimeoutExpired:
+        raise Failure(f"`{' '.join(cmd)}` didn't finish within {int(timeout or 0)} seconds.") from None
+    if check and p.returncode != 0:
+        tail = ((p.stderr or "") if capture else "").strip().splitlines()[-3:]
+        raise Failure(f"`{' '.join(cmd)}` failed (exit {p.returncode})" + (": " + " ".join(tail) if tail else "."))
+    return p
+
+
+def output(cmd: list[str], timeout: float = 60) -> str | None:
+    """A command's standard output, or None when it fails or isn't there."""
+    try:
+        p = subprocess.run(cmd, text=True, capture_output=True, timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def read_json(path: str, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_file(path: str, text: str, mode: int = 0o644) -> bool:
+    """Writes atomically; says whether anything changed."""
+    try:
+        with open(path) as f:
+            if f.read() == text:
+                os.chmod(path, mode)
+                return False
+    except OSError:
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".keelsonctl-")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+    return True
+
+
+def write_json(path: str, data, mode: int = 0o644) -> None:
+    write_file(path, json.dumps(data, indent=2, sort_keys=True) + "\n", mode)
+
+
+def ask(question: str, default: bool = False) -> bool:
+    if not sys.stdin.isatty():
+        say(f"{question} {'yes' if default else 'no'} (no one to ask)")
+        return default
+    answer = input(f"{question} [{'Y/n' if default else 'y/N'}] ").strip().lower()
+    return default if not answer else answer in ("y", "yes")
+
+
+def size_text(n: float) -> str:
+    for unit in ("bytes", "KB", "MB", "GB", "TB"):
+        if abs(n) < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit in ("bytes", "KB") else f"{n:.1f} {unit}"
+        n /= 1024
+    return str(n)
+
+
+def require_root() -> None:
+    if os.geteuid() != 0:
+        raise Failure("This needs root: run it with sudo, as in sudo keelsonctl " + " ".join(sys.argv[1:]) + ".")
+
+
+class Lock:
+    """One keelsonctl at a time changes the instance: the nightly update and someone at the prompt can't both."""
+
+    def __init__(self, wait: float = 0):
+        self.wait = wait
+        self.fd = None
+
+    def __enter__(self):
+        self.fd = open(LOCK, "w")
+        deadline = time.time() + self.wait
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.time() >= deadline:
+                    raise Failure("Another keelsonctl is changing this instance (perhaps the nightly update). Try again when it's done.") from None
+                time.sleep(5)
+
+    def __exit__(self, *exc):
+        if self.fd:
+            self.fd.close()
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Versions and releases (the same rules as src/updates.ts)
+
+
+def parse_version(v: str):
+    m = VERSION_RE.match(v.strip())
+    return (int(m[1]), int(m[2]), int(m[3]), m[4]) if m else None
+
+
+def version_key(v: str):
+    p = parse_version(v)
+    if not p:
+        return (-1, -1, -1, 0, "")
+    return (p[0], p[1], p[2], 1 if p[3] is None else 0, p[3] or "")
+
+
+def compare_versions(a: str, b: str) -> int:
+    ka, kb = version_key(a), version_key(b)
+    return (ka > kb) - (ka < kb)
+
+
+def release_line(v: str) -> str:
+    """The line a version updates within without breaking changes: 0.26 before 1.0, 1 after."""
+    p = parse_version(v)
+    if not p:
+        return v
+    return f"0.{p[1]}" if p[0] == 0 else str(p[0])
+
+
+def line_key(line: str):
+    parts = line.split(".")
+    return (int(parts[0]), int(parts[1])) if parts[0] == "0" else (int(parts[0]), 0)
+
+
+def breaking_notes(body: str) -> list[str]:
+    """The lines of release notes that mark a breaking change."""
+    found = []
+    for line in body.splitlines():
+        if BREAKING_RE.search(line):
+            found.append(re.sub(r"^\s*[-*]\s*", "", line).strip())
+    return found
+
+
+def http_get(url: str, timeout: float = 15, accept: str = "application/json") -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "keelsonctl", "Accept": accept})
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        return res.read()
+
+
+def stable_releases(data: list) -> list[dict]:
+    releases = []
+    for r in data:
+        v = (r.get("tag_name") or "").lstrip("v")
+        p = parse_version(v)
+        if r.get("draft") or r.get("prerelease") or not p or p[3]:
+            continue
+        releases.append(
+            {"version": v, "line": release_line(v), "url": r.get("html_url") or "", "published": (r.get("published_at") or "")[:10], "body": r.get("body") or ""}
+        )
+    return sorted(releases, key=lambda r: version_key(r["version"]), reverse=True)
+
+
+def fetch_releases(max_age: float = 0) -> list[dict]:
+    """Keelson's stable releases, newest first, from GitHub's public list; a copy younger than max_age seconds is reused."""
+    cached = read_json(CACHE + "/releases.json")
+    if cached and max_age and time.time() - cached.get("at", 0) < max_age:
+        return cached["releases"]
+    try:
+        releases = stable_releases(json.loads(http_get(f"https://api.github.com/repos/{REPOSITORY}/releases?per_page=100")))
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        if cached:
+            return cached["releases"]
+        raise Failure(f"Couldn't read Keelson's releases from GitHub: {e}") from None
+    try:
+        os.makedirs(CACHE, exist_ok=True)
+        write_json(CACHE + "/releases.json", {"at": time.time(), "releases": releases})
+    except OSError:
+        pass
+    return releases
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Settings and state
+
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    cfg.update(read_json(CONFIG, {}) or {})
+    cfg["hostname"] = str(cfg["hostname"]).lower()
+    if not HOSTNAME_RE.match(cfg["hostname"]):
+        raise Failure(f"{CONFIG} has no usable hostname. Run deploy.sh again, or sudo keelsonctl sync.")
+    if cfg["acme_email"] and not EMAIL_RE.match(cfg["acme_email"]):
+        cfg["acme_email"] = ""
+    for key in ("update_time", "reboot_time"):
+        if not TIME_RE.match(str(cfg[key])):
+            cfg[key] = DEFAULT_CONFIG[key]
+    return cfg
+
+
+def load_state() -> dict:
+    return read_json(STATE, {}) or {}
+
+
+def save_state(state: dict) -> None:
+    write_json(STATE, state, 0o600)
+
+
+def image_ref(name: str, digest: str | None) -> str:
+    return f"{name}@{digest}" if digest else name
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What keelsonctl writes
+
+
+HEADER = "Made by keelsonctl from /etc/keelson/deploy.json, and replaced whenever it changes. Change the deployment instead (deploy/aws/README.md)."
+
+
+def caddyfile(cfg: dict) -> str:
+    glob = []
+    if cfg["acme_email"]:
+        glob.append(f"\temail {cfg['acme_email']}")
+    glob += ["\tservers {", "\t\tprotocols h1 h2", "\t}"]
+    if not cfg["https_open"]:
+        glob += [
+            "\t# Port 443 is open to some ranges only, so Let's Encrypt checks the name over port 80 alone.",
+            "\tcert_issuer acme {",
+            "\t\tdisable_tlsalpn_challenge",
+            "\t}",
+        ]
+    site = [
+        f"{cfg['hostname']} {{",
+        "\tencode zstd gzip",
+        "\theader {",
+        '\t\tStrict-Transport-Security "max-age=31536000"',
+        "\t\t-Server",
+        "\t}",
+        "\treverse_proxy keelson:4317",
+        "}",
+    ]
+    return "\n".join([f"# {HEADER}", "{", *glob, "}", "", *site, ""])
+
+
+def compose_yaml(cfg: dict, state: dict) -> str:
+    q = json.dumps  # a JSON string is a YAML double-quoted scalar
+    keelson = image_ref(f"{IMAGE}:{state['line']}", (state.get("keelson") or {}).get("digest"))
+    caddy = image_ref(CADDY_IMAGE, (state.get("caddy") or {}).get("digest"))
+    env = {"KEELSON_PORT": "4317", "KEELSON_TRUST_PROXY": "1", "KEELSON_UPDATE_COMMAND": "sudo keelsonctl update"}
+    if cfg["machine_role"]:
+        env["AWS_REGION"] = cfg["region"] or "us-east-1"
+    else:
+        env["AWS_EC2_METADATA_DISABLED"] = "true"
+
+    def bind(source: str, target: str, read_only: bool = False) -> list[str]:
+        lines = ["      - type: bind", f"        source: {q(source)}", f"        target: {q(target)}"]
+        if read_only:
+            lines.append("        read_only: true")
+        return lines + ["        bind:", "          create_host_path: false"]
+
+    return "\n".join(
+        [
+            f"# {HEADER}",
+            "name: keelson",
+            "services:",
+            "  keelson:",
+            f"    image: {q(keelson)}",
+            "    container_name: keelson",
+            "    restart: unless-stopped",
+            "    # Time for the SQL data's processes to stop cleanly (docs/deployment.md).",
+            "    stop_grace_period: 30s",
+            "    env_file:",
+            f"      - path: {q(ENV_FILE)}",
+            "        required: false",
+            "    environment:",
+            *[f"      {k}: {q(v)}" for k, v in env.items()],
+            "    volumes:",
+            *bind(DATA, "/data"),
+            "    networks: [keelson]",
+            "  caddy:",
+            f"    image: {q(caddy)}",
+            "    container_name: keelson-caddy",
+            "    restart: unless-stopped",
+            "    ports:",
+            '      - "80:80"',
+            '      - "443:443"',
+            "    volumes:",
+            *bind(CADDY_DIR, "/etc/caddy", read_only=True),
+            *bind(CADDY_DATA, "/data"),
+            *bind(CADDY_CONFIG, "/config"),
+            "    networks: [keelson]",
+            "networks:",
+            "  keelson:",
+            "    name: keelson",
+            "",
+        ]
+    )
+
+
+ENV_FILE_TEXT = """# Keelson's own settings for this instance (docs/deployment.md lists them), one KEELSON_NAME=value per line,
+# such as KEELSON_LOG=json. keelsonctl never changes this file; run sudo keelsonctl restart after editing it.
+# Don't set KEELSON_PORT, KEELSON_HOST or KEELSON_DATA_DIR here: Caddy and the data disk expect the defaults.
+"""
+
+
+def unattended_conf(cfg: dict) -> str:
+    return f"""// {HEADER}
+// Ubuntu's regular updates and Docker's, beside the security updates Ubuntu installs by default.
+Unattended-Upgrade::Allowed-Origins {{
+        "${{distro_id}}:${{distro_codename}}-updates";
+        "Docker:${{distro_codename}}";
+}};
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "true";
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+// When an update needs a restart, at this time (UTC). Keelson starts again by itself.
+Unattended-Upgrade::Automatic-Reboot "true";
+Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
+Unattended-Upgrade::Automatic-Reboot-Time "{cfg['reboot_time']}";
+Dpkg::Options {{ "--force-confdef"; "--force-confold"; }};
+"""
+
+
+AUTO_UPGRADES_TEXT = f"""// {HEADER}
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+"""
+
+DOCKER_DROPIN_TEXT = f"""# {HEADER}
+# Keelson's data disk is mounted before Docker starts its containers, so Keelson never starts on an empty folder.
+[Unit]
+RequiresMountsFor={DATA_ROOT}
+"""
+
+UPDATE_SERVICE_TEXT = f"""# {HEADER}
+[Unit]
+Description=Keelson's nightly update (keelsonctl update --auto)
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+ExecStart={BIN} update --auto
+TimeoutStartSec=6h
+"""
+
+
+def update_timer_text(cfg: dict) -> str:
+    return f"""# {HEADER}
+[Unit]
+Description=Keelson's nightly update
+
+[Timer]
+OnCalendar=*-*-* {cfg['update_time']}:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+MOTD_TEXT = f"""#!/bin/sh
+# {HEADER}
+[ -x {BIN} ] && {BIN} status --motd 2>/dev/null
+exit 0
+"""
+
+DAEMON_SETTINGS = {"log-driver": "local", "log-opts": {"max-size": "20m", "max-file": "5"}, "live-restore": True}
+
+
+def daemon_json() -> tuple[dict, bool]:
+    """Docker's settings with Keelson's merged in, and whether they changed."""
+    current = read_json(DAEMON_JSON, {}) or {}
+    merged = dict(current)
+    merged.update(DAEMON_SETTINGS)
+    return merged, merged != current
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The machine: metadata, disks, Docker
+
+
+def imds(path: str, timeout: float = 2) -> str | None:
+    """This instance's metadata, through IMDSv2."""
+    try:
+        token_req = urllib.request.Request(
+            "http://169.254.169.254/latest/api/token", method="PUT", headers={"X-aws-ec2-metadata-token-ttl-seconds": "60"}
+        )
+        with urllib.request.urlopen(token_req, timeout=timeout) as r:
+            token = r.read().decode()
+        req = urllib.request.Request("http://169.254.169.254/latest/" + path, headers={"X-aws-ec2-metadata-token": token})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read().decode().strip()
+    except (urllib.error.URLError, OSError):
+        return None
+
+
+def aws_cli() -> str:
+    found = shutil.which("aws") or ("/snap/bin/aws" if os.path.exists("/snap/bin/aws") else None)
+    if not found:
+        raise Failure("The AWS CLI isn't installed: sudo snap install aws-cli --classic")
+    return found
+
+
+def data_device(cfg: dict) -> str | None:
+    vol = cfg.get("data_volume_id") or ""
+    candidates = []
+    if vol:
+        candidates.append("/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_" + vol.replace("-", ""))
+    candidates += ["/dev/xvdf", "/dev/sdf"]
+    for c in candidates:
+        if os.path.exists(c):
+            return os.path.realpath(c)
+    return None
+
+
+def df(path: str) -> dict | None:
+    out = output(["df", "-P", "-B1", path])
+    if not out or len(out.splitlines()) < 2:
+        return None
+    f = out.splitlines()[1].split()
+    info = {"fs": f[0], "size": int(f[1]), "used": int(f[2]), "avail": int(f[3]), "mount": f[5]}
+    ino = output(["df", "-P", "-i", path])
+    if ino and len(ino.splitlines()) > 1:
+        i = ino.splitlines()[1].split()
+        if i[1].isdigit() and int(i[1]) > 0:
+            info["inodes"] = int(i[1])
+            info["ifree"] = int(i[3])
+    return info
+
+
+def du(path: str) -> int:
+    out = output(["du", "-sb", path], timeout=300)
+    return int(out.split()[0]) if out else 0
+
+
+def docker_running() -> bool:
+    return output(["docker", "info", "--format", "{{.ServerVersion}}"], timeout=20) is not None
+
+
+def docker_root() -> str:
+    return (output(["docker", "info", "--format", "{{.DockerRootDir}}"], timeout=20) or "/var/lib/docker").strip() or "/var/lib/docker"
+
+
+def compose(*args: str, **kw):
+    return run(["docker", "compose", "-p", "keelson", "-f", COMPOSE, *args], **kw)
+
+
+def inspect(name: str) -> dict | None:
+    out = output(["docker", "inspect", name], timeout=20)
+    try:
+        return json.loads(out)[0] if out else None
+    except (ValueError, IndexError):
+        return None
+
+
+def container_ip(name: str = "keelson") -> str | None:
+    c = inspect(name)
+    if not c:
+        return None
+    for net in ((c.get("NetworkSettings") or {}).get("Networks") or {}).values():
+        if net.get("IPAddress"):
+            return net["IPAddress"]
+    return None
+
+
+def keelson_health(timeout: float = 5) -> dict | None:
+    """Keelson's own /api/health, asked directly on its container's address, past Caddy."""
+    ip = container_ip()
+    if not ip:
+        return None
+    try:
+        conn = http.client.HTTPConnection(ip, 4317, timeout=timeout)
+        conn.request("GET", "/api/health")
+        res = conn.getresponse()
+        body = res.read()
+        return json.loads(body) if res.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def keelson_session() -> dict | None:
+    ip = container_ip()
+    if not ip:
+        return None
+    try:
+        conn = http.client.HTTPConnection(ip, 4317, timeout=5)
+        conn.request("GET", "/api/session")
+        res = conn.getresponse()
+        return json.loads(res.read()) if res.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+def https_probe(hostname: str, timeout: float = 5) -> dict:
+    """Caddy as a browser sees it, from this machine: the certificate (checked like a browser would) and the answer."""
+    result = {"cert_ok": False, "error": None, "expires": None, "status": None}
+    ctx = ssl.create_default_context()
+    try:
+        with socket.create_connection(("127.0.0.1", 443), timeout=timeout) as raw:
+            with ctx.wrap_socket(raw, server_hostname=hostname) as s:
+                cert = s.getpeercert()
+                result["cert_ok"] = True
+                result["expires"] = ssl.cert_time_to_seconds(cert["notAfter"])
+                result["issued"] = ssl.cert_time_to_seconds(cert["notBefore"])
+                s.sendall(f"GET /api/health HTTP/1.1\r\nHost: {hostname}\r\nConnection: close\r\n\r\n".encode())
+                head = s.recv(256).decode("latin-1")
+                m = re.match(r"HTTP/\S+ (\d{3})", head)
+                result["status"] = int(m[1]) if m else None
+    except ssl.SSLCertVerificationError as e:
+        result["error"] = f"the certificate isn't valid for {hostname} yet ({e.verify_message})"
+    except ssl.SSLError as e:
+        result["error"] = f"no certificate for {hostname} yet ({e.reason or e})"
+    except OSError as e:
+        result["error"] = f"nothing answers on port 443 ({e.strerror or e})"
+    return result
+
+
+def http_redirects(hostname: str) -> bool:
+    """Caddy answers on port 80 and sends people to HTTPS."""
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", 80, timeout=5)
+        conn.request("GET", "/", headers={"Host": hostname})
+        return conn.getresponse().status in (301, 302, 307, 308)
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def scanners_running() -> list[str]:
+    out = output(["docker", "top", "keelson", "-o", "pid,comm"], timeout=20) or ""
+    names = {line.split()[-1] for line in out.splitlines()[1:] if line.split()}
+    return sorted(n for n in names if n in SCANNERS)
+
+
+def repo_digest(ref: str) -> str | None:
+    out = output(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", ref], timeout=20)
+    try:
+        digests = json.loads(out) if out else []
+    except ValueError:
+        return None
+    repo = ref.split("@")[0].rsplit(":", 1)[0] if ":" in ref.split("/")[-1] else ref.split("@")[0]
+    for d in digests:
+        name, _, digest = d.partition("@")
+        if name == repo or name.endswith("/" + repo) or name == "docker.io/library/" + repo:
+            return digest
+    return digests[0].partition("@")[2] if digests else None
+
+
+def image_version(ref: str) -> str | None:
+    out = output(["docker", "image", "inspect", "--format", '{{index .Config.Labels "org.opencontainers.image.version"}}', ref], timeout=20)
+    v = (out or "").strip()
+    return v if parse_version(v) else None
+
+
+def pull(ref: str) -> None:
+    for attempt in range(3):
+        p = run(["docker", "pull", "-q", ref], check=False, capture=True, timeout=1800)
+        if p.returncode == 0:
+            return
+        time.sleep(10 * (attempt + 1))
+    raise Failure(f"Couldn't pull {ref}: {(p.stderr or '').strip()[-300:]}")
+
+
+def logs_tail(name: str, lines: int = 30) -> str:
+    p = subprocess.run(["docker", "logs", "--tail", str(lines), name], text=True, capture_output=True)
+    return (p.stdout + p.stderr).strip()
+
+
+def wait_healthy(timeout: float, version: str | None = None) -> bool:
+    """Waits for Keelson's /api/health to answer (with `version`, when given); False when it doesn't in time."""
+    deadline = time.time() + timeout
+    restarts = None
+    while time.time() < deadline:
+        h = keelson_health()
+        if h and h.get("ok") and (version is None or h.get("version") == version):
+            return True
+        c = inspect("keelson")
+        if c:
+            count = c.get("RestartCount", 0)
+            restarts = count if restarts is None else restarts
+            if count - restarts >= 3:
+                return False
+        time.sleep(3)
+    return False
+
+
+def keep_images(state: dict) -> None:
+    """Removes Keelson's and Caddy's images other than the ones running and the ones before them (for a way back)."""
+    keep = set()
+    for key in ("keelson", "previous", "caddy", "caddy_previous"):
+        d = (state.get(key) or {}).get("digest")
+        if d:
+            keep.add(d)
+    out = output(["docker", "images", "--digests", "--format", "{{.Repository}} {{.Digest}} {{.ID}}"]) or ""
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) != 3:
+            continue
+        repo, digest, image_id = parts
+        if repo in (IMAGE, "caddy", "docker.io/library/caddy") and digest not in keep:
+            subprocess.run(["docker", "rmi", image_id], capture_output=True)
+    subprocess.run(["docker", "image", "prune", "-f"], capture_output=True)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Setting the instance up
+
+
+def fetch_from_bucket(key: str, dest: str) -> None:
+    src = read_json(SOURCE)
+    if not src or not src.get("bucket"):
+        raise Failure(f"{SOURCE} doesn't say which bucket holds this deployment's files.")
+    run([aws_cli(), "s3", "cp", "--only-show-errors", "--region", src["region"], f"s3://{src['bucket']}/{key}", dest], capture=True, timeout=300)
+
+
+def tool_version_of(text: str) -> int:
+    m = re.search(r"^TOOL_VERSION = (\d+)$", text, re.M)
+    return int(m[1]) if m else 0
+
+
+def install_tool(text: str, source: str) -> bool:
+    """Installs another keelsonctl when it is newer (or, from this deployment's bucket, as new), after checking it runs."""
+    if os.path.exists(BIN):
+        with open(BIN) as f:
+            if f.read() == text:
+                return False
+    theirs, ours = tool_version_of(text), TOOL_VERSION
+    if theirs < ours or (theirs == ours and source != "bucket"):
+        return False
+    fd, tmp = tempfile.mkstemp(prefix="keelsonctl-", suffix=".py")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    try:
+        run([sys.executable, tmp, "--version"], capture=True, timeout=30)
+        os.chmod(tmp, 0o755)
+        shutil.move(tmp, BIN)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    say(f"Installed keelsonctl {theirs} from {source}.")
+    return True
+
+
+def reexec(extra: list[str]) -> None:
+    args = [a for a in sys.argv[1:] if a not in extra] + extra
+    os.execv(sys.executable, [sys.executable, BIN, *args])
+
+
+def sync_files(tool: bool = True) -> tuple[bool, bool]:
+    """Fetches deploy.json and keelsonctl from the deployment's bucket. Returns (settings changed, keelsonctl replaced)."""
+    with tempfile.TemporaryDirectory(prefix="keelsonctl-") as tmp:
+        fetch_from_bucket("deploy.json", tmp + "/deploy.json")
+        with open(tmp + "/deploy.json") as f:
+            text = f.read()
+        json.loads(text)
+        changed = write_file(CONFIG, text, 0o644)
+        replaced = False
+        if tool:
+            fetch_from_bucket("keelsonctl", tmp + "/keelsonctl")
+            with open(tmp + "/keelsonctl") as f:
+                replaced = install_tool(f.read(), "bucket")
+    return changed, replaced
+
+
+def tool_from_release(version: str) -> bool:
+    """Takes the deploy tools of a release when they are newer than these. Releases from before them have none."""
+    try:
+        text = http_get(RAW_TOOL.format(version=version), accept="text/plain").decode()
+    except (urllib.error.URLError, OSError, UnicodeDecodeError):
+        return False
+    if not text.startswith("#!/usr/bin/env python3") or tool_version_of(text) <= TOOL_VERSION:
+        return False
+    return install_tool(text, f"Keelson {version}")
+
+
+def mount_data(cfg: dict, wait: float = 0) -> None:
+    if os.path.ismount(DATA_ROOT):
+        return
+    deadline = time.time() + wait
+    dev = data_device(cfg)
+    while not dev and time.time() < deadline:
+        time.sleep(5)
+        dev = data_device(cfg)
+    if not dev:
+        raise Failure(
+            f"The data disk ({cfg.get('data_volume_id') or 'unknown volume'}) isn't attached to this instance. "
+            "In the EC2 console, check that it is attached as /dev/sdf, then run sudo keelsonctl doctor --fix."
+        )
+    probe = subprocess.run(["blkid", "-p", "-o", "value", "-s", "TYPE", dev], text=True, capture_output=True)
+    fstype = probe.stdout.strip()
+    if probe.returncode == 2 and not fstype:
+        children = (output(["lsblk", "-no", "NAME", dev]) or "").split()
+        if len(children) > 1:
+            raise Failure(f"{dev} has partitions but no filesystem keelsonctl knows. Nothing was changed.")
+        say(f"Formatting the new data disk {dev}.")
+        run(["mkfs.ext4", "-q", "-L", "keelson-data", "-m", "1", dev])
+        fstype = "ext4"
+    elif fstype != "ext4":
+        raise Failure(f"{dev} holds a {fstype or 'unknown'} filesystem, not the ext4 keelsonctl makes. Nothing was changed.")
+    uuid = (output(["blkid", "-o", "value", "-s", "UUID", dev]) or "").strip()
+    if not uuid:
+        raise Failure(f"Couldn't read the UUID of {dev}.")
+    entry = f"UUID={uuid} {DATA_ROOT} ext4 defaults,nofail,x-systemd.device-timeout=60s 0 2"
+    with open("/etc/fstab") as f:
+        lines = [line for line in f.read().splitlines() if not (len(line.split()) > 1 and line.split()[1] == DATA_ROOT)]
+    write_file("/etc/fstab", "\n".join(lines + [entry]) + "\n", 0o644)
+    os.makedirs(DATA_ROOT, exist_ok=True)
+    run(["systemctl", "daemon-reload"])
+    run(["mount", DATA_ROOT])
+
+
+def prepare_dirs() -> None:
+    for path, mode, uid in ((DATA, 0o700, KEELSON_UID), (DATA + "/tmp", 0o700, KEELSON_UID), (CADDY_DATA, 0o700, 0), (CADDY_CONFIG, 0o700, 0), (BACKUPS, 0o700, 0)):
+        os.makedirs(path, exist_ok=True)
+        os.chmod(path, mode)
+        os.chown(path, uid, uid)
+    os.makedirs(CADDY_DIR, exist_ok=True)
+    os.makedirs(CACHE, exist_ok=True)
+    if not os.path.exists(ENV_FILE):
+        write_file(ENV_FILE, ENV_FILE_TEXT, 0o600)
+
+
+def apt_env() -> dict:
+    return {**os.environ, "DEBIAN_FRONTEND": "noninteractive", "NEEDRESTART_MODE": "a"}
+
+
+def install_docker() -> None:
+    if output(["docker", "compose", "version"]) and output(["dpkg-query", "-W", "docker-ce"]):
+        return
+    run([*APT, "update"], env=apt_env(), timeout=1800)
+    run([*APT, "install", "-y", "ca-certificates", "gnupg", "unattended-upgrades", "cloud-guest-utils"], env=apt_env(), timeout=1800)
+    key = http_get("https://download.docker.com/linux/ubuntu/gpg", accept="*/*")
+    with tempfile.TemporaryDirectory() as home:
+        listing = run(["gpg", "--homedir", home, "--show-keys", "--with-colons"], capture=True, input=key.decode()).stdout
+    fingerprints = [line.split(":")[9] for line in listing.splitlines() if line.startswith("fpr:")]
+    if DOCKER_KEY_FINGERPRINT not in fingerprints:
+        raise Failure("Docker's signing key didn't have the fingerprint Docker publishes. Nothing was installed.")
+    os.makedirs("/etc/apt/keyrings", exist_ok=True)
+    write_file("/etc/apt/keyrings/docker.asc", key.decode(), 0o644)
+    release = {}
+    with open("/etc/os-release") as f:
+        for line in f:
+            k, _, v = line.strip().partition("=")
+            release[k] = v.strip('"')
+    codename = release.get("UBUNTU_CODENAME") or release.get("VERSION_CODENAME")
+    arch = (output(["dpkg", "--print-architecture"]) or "").strip()
+    write_file(
+        "/etc/apt/sources.list.d/docker.sources",
+        f"# {HEADER}\nTypes: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: {codename}\nComponents: stable\n"
+        f"Architectures: {arch}\nSigned-By: /etc/apt/keyrings/docker.asc\n",
+    )
+    run([*APT, "update"], env=apt_env(), timeout=1800)
+    run(
+        [*APT, "install", "-y", "docker-ce", "docker-ce-cli", "containerd.io", "docker-buildx-plugin", "docker-compose-plugin"],
+        env=apt_env(),
+        timeout=1800,
+    )
+
+
+def configure_docker() -> bool:
+    """Docker's settings and its wait for the data disk; says whether Docker had to restart."""
+    merged, changed = daemon_json()
+    if changed:
+        write_json(DAEMON_JSON, merged)
+    dropin = write_file(DOCKER_DROPIN, DOCKER_DROPIN_TEXT)
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "enable", "--now", "docker"], capture=True)
+    if changed or dropin:
+        run(["systemctl", "restart", "docker"])
+    return changed
+
+
+def configure_updates(cfg: dict) -> None:
+    write_file(UNATTENDED, unattended_conf(cfg))
+    write_file(AUTO_UPGRADES, AUTO_UPGRADES_TEXT)
+    write_file(UPDATE_SERVICE, UPDATE_SERVICE_TEXT)
+    write_file(UPDATE_TIMER, update_timer_text(cfg))
+    write_file(MOTD, MOTD_TEXT, 0o755)
+    run(["systemctl", "daemon-reload"])
+    for unit in ("apt-daily.timer", "apt-daily-upgrade.timer", "keelson-update.timer"):
+        run(["systemctl", "enable", "--now", unit], capture=True, check=False)
+
+
+def apply_files(cfg: dict, state: dict) -> tuple[bool, bool]:
+    """Writes the Caddyfile and compose.yaml; says whether each changed."""
+    caddy = write_file(CADDYFILE, caddyfile(cfg))
+    comp = write_file(COMPOSE, compose_yaml(cfg, state))
+    return caddy, comp
+
+
+def reload_caddy() -> None:
+    p = run(["docker", "exec", "keelson-caddy", "caddy", "reload", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"], check=False, capture=True)
+    if p.returncode != 0:
+        compose("restart", "caddy", capture=True)
+
+
+def newest_line() -> tuple[str, str]:
+    releases = fetch_releases()
+    if not releases:
+        raise Failure("GitHub lists no stable Keelson release.")
+    return releases[0]["line"], releases[0]["version"]
+
+
+def start_images(cfg: dict, state: dict) -> None:
+    """Pulls the release line's image and Caddy's, and pins compose.yaml to what was pulled."""
+    if not state.get("line"):
+        line = cfg["release_line"] if LINE_RE.match(cfg["release_line"] or "") else newest_line()[0]
+        state["line"] = line
+    for key, ref in (("keelson", f"{IMAGE}:{state['line']}"), ("caddy", CADDY_IMAGE)):
+        if not (state.get(key) or {}).get("digest"):
+            say(f"Pulling {ref}.")
+            pull(ref)
+            entry = {"digest": repo_digest(ref)}
+            if key == "keelson":
+                entry["version"] = image_version(ref)
+            state[key] = entry
+    save_state(state)
+
+
+def cmd_bootstrap(args) -> int:
+    require_root()
+    with Lock(wait=600):
+        step("Reading this deployment's settings")
+        try:
+            sync_files(tool=False)
+        except Failure as e:
+            if not os.path.exists(CONFIG):
+                raise
+            say(f"Using the settings already here: {e}")
+        cfg = load_config()
+        say(f"Keelson will answer at https://{cfg['hostname']}.")
+
+        step("Mounting the data disk")
+        mount_data(cfg, wait=900)
+        prepare_dirs()
+        state = load_state()
+
+        step("Installing Docker from Docker's repository")
+        install_docker()
+        configure_docker()
+
+        step("Keeping Ubuntu, Docker, Keelson and Caddy up to date")
+        configure_updates(cfg)
+        say(
+            f"Ubuntu and Docker update themselves daily, restarting at {cfg['reboot_time']} UTC when an update needs it. "
+            + (f"Keelson and Caddy update at {cfg['update_time']} UTC." if cfg["auto_update"] else "Keelson updates when you run sudo keelsonctl update.")
+        )
+
+        step("Starting Keelson behind Caddy")
+        start_images(cfg, state)
+        apply_files(cfg, state)
+        compose("up", "-d", "--remove-orphans")
+        if not wait_healthy(600):
+            say(logs_tail("keelson"))
+            raise Failure("Keelson didn't start. Its log is above; sudo keelsonctl doctor says more.")
+        keep_images(state)
+        write_file(READY, now() + "\n")
+
+    step("Checking the instance")
+    code = doctor(fix=True, interactive=False)
+    say()
+    print_setup(cfg)
+    return code
+
+
+def print_setup(cfg: dict) -> None:
+    session = keelson_session() or {}
+    if session.get("setupRequired"):
+        code = setup_code()
+        say(f"Open https://{cfg['hostname']} and create the admin account" + (f" with this setup code: {code}" if code else "; sudo keelsonctl setup-code shows the code."))
+    else:
+        say(f"Keelson is at https://{cfg['hostname']}.")
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Updates
+
+
+def update_os() -> None:
+    step("Updating Ubuntu and Docker")
+    # apt's own lines are left out: through Session Manager (./deploy.sh run update) only the first 24,000 characters of
+    # what a command prints come back, and a large update would push the result out of them. A failure keeps its tail.
+    run([*APT, "update"], env=apt_env(), timeout=1800, capture=True)
+    upgrade = run([*APT, "full-upgrade", "-y"], env=apt_env(), timeout=3600, capture=True)
+    run([*APT, "autoremove", "-y"], env=apt_env(), timeout=1800, capture=True)
+    # Snaps (the AWS CLI, the SSM agent) refresh themselves; refreshing the agent here would end the session running this.
+    names = updated_packages(upgrade.stdout or "")
+    if names:
+        listed = ", ".join(names[:12]) + (f" and {len(names) - 12} more" if len(names) > 12 else "")
+        say(f"Updated {len(names)} package{'s' if len(names) != 1 else ''}: {listed}.")
+    say("Ubuntu and Docker are up to date.")
+
+
+def updated_packages(apt_output: str) -> list[str]:
+    """The packages an apt-get run set up, by name, without the architecture."""
+    return sorted(set(re.findall(r"^Setting up ([^\s:]+)", apt_output, re.M)))
+
+
+def update_caddy(cfg: dict, state: dict) -> str | None:
+    pull(CADDY_IMAGE)
+    digest = repo_digest(CADDY_IMAGE)
+    if not digest or digest == (state.get("caddy") or {}).get("digest"):
+        return None
+    before = state.get("caddy")
+    state["caddy_previous"], state["caddy"] = before, {"digest": digest}
+    save_state(state)
+    apply_files(cfg, state)
+    compose("up", "-d", "caddy", capture=True)
+    for _ in range(20):
+        if http_redirects(cfg["hostname"]):
+            return "Caddy updated"
+        time.sleep(3)
+    state["caddy"], state["caddy_previous"] = before, None
+    save_state(state)
+    apply_files(cfg, state)
+    compose("up", "-d", "caddy", capture=True)
+    raise Failure("The new Caddy didn't answer, so the previous one runs again. sudo keelsonctl logs caddy shows why.")
+
+
+def switch_keelson(cfg: dict, state: dict, line: str, digest: str, version: str | None, backup: str | None, wait: float) -> bool:
+    """Runs another Keelson image, keeping the one before as the way back. False (and the previous one again) when it doesn't start."""
+    before = {"line": state["line"], **(state.get("keelson") or {}), "backup": backup, "at": now()}
+    state["previous"], state["line"], state["keelson"] = before, line, {"digest": digest, "version": version}
+    save_state(state)
+    apply_files(cfg, state)
+    compose("up", "-d", "keelson", capture=True)
+    if wait_healthy(wait, version):
+        return True
+    say(paint("31", f"Keelson {version or line} didn't start. Its log:"))
+    say(logs_tail("keelson", 40))
+    return False
+
+
+def update_in_line(cfg: dict, state: dict) -> str | None:
+    ref = f"{IMAGE}:{state['line']}"
+    pull(ref)
+    digest = repo_digest(ref)
+    current = state.get("keelson") or {}
+    if not digest or digest == current.get("digest"):
+        return None
+    version = image_version(ref)
+    if switch_keelson(cfg, state, state["line"], digest, version, None, 600):
+        return f"Keelson {current.get('version') or '?'} -> {version or digest[:19]}"
+    go_back(cfg, state, restore=False)
+    raise Failure(f"Keelson {version} didn't start, so {current.get('version') or 'the previous version'} runs again.")
+
+
+def go_back(cfg: dict, state: dict, restore: bool) -> None:
+    prev = state.get("previous")
+    if not prev or not prev.get("digest"):
+        raise Failure("There's no previous version to go back to.")
+    if restore and prev.get("backup"):
+        restore_backup(prev["backup"], start=False)
+    state["line"], state["keelson"], state["previous"] = prev["line"], {"digest": prev["digest"], "version": prev.get("version")}, None
+    save_state(state)
+    apply_files(cfg, state)
+    compose("up", "-d", "keelson", capture=True)
+    if not wait_healthy(900):
+        raise Failure("The previous version didn't start either. sudo keelsonctl doctor says more.")
+    say(f"Keelson {prev.get('version') or prev['line']} runs again.")
+
+
+def change_line(cfg: dict, state: dict, releases: list[dict], target: str, assume_yes: bool) -> str | None:
+    current = (state.get("keelson") or {}).get("version") or "0.0.0"
+    newer = [
+        r
+        for r in releases
+        if compare_versions(r["version"], current) > 0 and line_key(state["line"]) < line_key(r["line"]) <= line_key(target)
+    ]
+    if not newer:
+        say(f"Keelson {current} is already on {state['line']}, which is {target} or newer.")
+        return None
+    top = newer[0]
+    major = parse_version(top["version"])[0] > (parse_version(current) or (0,))[0]
+    kind = "a new major version" if major else "a new release line"
+    step(f"Keelson {top['version']} is {kind}")
+    breaking = []
+    for r in reversed(newer):
+        notes = breaking_notes(r["body"])
+        breaking += notes
+        say(f"  {r['version']}  {r['published']}  {r['url']}")
+        for n in notes:
+            say("    " + paint("33", n))
+    say(
+        "\nMoving to it takes a backup first, migrates Keelson's database, and can be undone with sudo keelsonctl rollback "
+        "(which restores that backup). Keelson is unavailable for a minute or two."
+    )
+    if breaking:
+        say(paint("33", f"{len(breaking)} breaking change(s) above may need you to act. Read them before going on."))
+    if not assume_yes:
+        if not sys.stdin.isatty():
+            say(f"Not moving to {top['line']}: run sudo keelsonctl update on the instance to read the notes and confirm.")
+            return None
+        if breaking:
+            if input(f"Type {top['line']} to move to Keelson {top['version']}: ").strip() != top["line"]:
+                say("Staying on " + state["line"] + ".")
+                return None
+        elif not ask(f"Move to Keelson {top['version']} now?"):
+            say("Staying on " + state["line"] + ".")
+            return None
+    ref = f"{IMAGE}:{top['line']}"
+    say(f"Pulling {ref}.")
+    pull(ref)
+    digest, version = repo_digest(ref), image_version(ref)
+    backup = make_backup(stop=True, reason="before-" + (version or top["line"]), restart=False)
+    if switch_keelson(cfg, state, top["line"], digest, version, backup, 1800):
+        keep_images(state)
+        state.pop("notice", None)
+        save_state(state)
+        return f"Keelson {current} -> {version}"
+    say("Restoring the backup and going back.")
+    go_back(cfg, state, restore=True)
+    raise Failure(f"Keelson {version} didn't start, so {current} runs again with the data from before. Nothing after the backup was lost.")
+
+
+def wait_for_quiet(limit: float) -> bool:
+    """Waits for a running scan's scanners to finish, so an update doesn't cut them off; False when they don't in time."""
+    deadline = time.time() + limit
+    while True:
+        busy = scanners_running()
+        if not busy:
+            return True
+        if time.time() >= deadline:
+            return False
+        say(f"A scan is running ({', '.join(busy)}); waiting for it.")
+        time.sleep(600)
+
+
+def record(state: dict, result: str, message: str) -> None:
+    state["last_update"] = {"at": now(), "result": result, "message": message}
+    save_state(state)
+
+
+def cmd_update(args) -> int:
+    require_root()
+    with Lock(wait=1800 if args.auto else 0):
+        if not args.no_sync and os.path.exists(SOURCE):
+            try:
+                changed, replaced = sync_files()
+            except Failure as e:
+                say(f"Couldn't read this deployment's files ({e}); going on with the ones here.")
+                changed, replaced = False, False
+            if replaced:
+                reexec(["--no-sync"])
+            if changed:
+                apply_settings(load_config(), load_state())
+        cfg, state = load_config(), load_state()
+        if not state.get("line"):
+            raise Failure("Keelson isn't installed here yet: sudo keelsonctl bootstrap.")
+        releases = []
+        try:
+            releases = fetch_releases()
+            if releases and tool_from_release(releases[0]["version"]):
+                reexec(["--no-sync"])
+        except Failure as e:
+            say(str(e))
+
+        if args.auto and args.line:
+            raise Failure("--auto takes compatible updates only; move to a release line with sudo keelsonctl update --to LINE.")
+        if args.line and not LINE_RE.match(args.line):
+            raise Failure(f"{args.line} isn't a release line: give one such as 0.27, or 1 from 1.0.")
+        newest = releases[0] if releases else None
+        newer_line = newest and line_key(newest["line"]) > line_key(state["line"])
+        notice = None
+        if newer_line:
+            notice = f"Keelson {newest['version']} starts a new release line" + (
+                ", with breaking changes" if any(breaking_notes(r["body"]) for r in releases if line_key(r["line"]) > line_key(state["line"])) else ""
+            )
+
+        if args.auto and not cfg["auto_update"]:
+            state["notice"] = notice
+            record(state, "checked", "Automatic updates are off: nothing changed.")
+            say("Automatic updates are off; nothing changed.")
+            return 0
+        if args.auto and not wait_for_quiet(3 * 3600):
+            record(state, "deferred", "A scan ran past the update window; the update waits for tomorrow night.")
+            return 0
+
+        done, failed = [], []
+        if not args.auto and not args.no_os:
+            try:
+                update_os()
+            except Failure as e:
+                failed.append(str(e))
+        step("Updating Caddy and Keelson")
+        for what in (lambda: update_caddy(cfg, state), lambda: update_in_line(cfg, state)):
+            try:
+                msg = what()
+                if msg:
+                    done.append(msg)
+            except Failure as e:
+                failed.append(str(e))
+        compose("up", "-d", capture=True, check=False)
+
+        if newer_line or args.line:
+            target = args.line or newest["line"]
+            if args.auto:
+                say(notice + ": run sudo keelsonctl update to read its notes and move to it.")
+            else:
+                try:
+                    msg = change_line(cfg, state, releases, target, args.yes)
+                    if msg:
+                        done.append(msg)
+                        notice = None
+                except Failure as e:
+                    failed.append(str(e))
+        state = load_state()
+        state["notice"] = notice
+        keep_images(state)
+        message = "; ".join(done) or "Everything was already up to date."
+        if failed:
+            message = "; ".join(done + failed)
+        record(state, "failed" if failed else "ok", message)
+        step("Done")
+        for d in done:
+            say(paint("32", "  " + d))
+        for f in failed:
+            say(paint("31", "  " + f))
+        if not done and not failed:
+            say(f"  Keelson {(state.get('keelson') or {}).get('version') or state['line']} and Caddy are up to date.")
+        if os.path.exists("/var/run/reboot-required"):
+            say(f"  An Ubuntu update needs a restart. It happens at {cfg['reboot_time']} UTC, or run sudo reboot now; Keelson starts again by itself.")
+        return 1 if failed else 0
+
+
+def cmd_rollback(args) -> int:
+    require_root()
+    with Lock():
+        cfg, state = load_config(), load_state()
+        prev = state.get("previous")
+        if not prev:
+            raise Failure("There's no previous version to go back to.")
+        cur = state.get("keelson") or {}
+        restore = prev.get("line") != state.get("line") and bool(prev.get("backup"))
+        say(f"Going back from Keelson {cur.get('version') or state['line']} to {prev.get('version') or prev['line']}.")
+        if restore:
+            say(
+                paint("33", f"That needs the backup taken before the update ({os.path.basename(prev['backup'])}): ")
+                + "scans, findings and triage made since then are lost."
+            )
+        if not args.yes and not ask("Go back?"):
+            return 1
+        go_back(cfg, state, restore=restore)
+        return 0
+
+
+def apply_settings(cfg: dict, state: dict) -> None:
+    """Brings the instance in line with deploy.json after it changed."""
+    configure_updates(cfg)
+    if not state.get("line"):
+        return
+    caddy_changed, compose_changed = apply_files(cfg, state)
+    if compose_changed:
+        compose("up", "-d", "--remove-orphans", capture=True)
+    elif caddy_changed:
+        reload_caddy()
+    grow = check_growth(cfg)
+    for f in grow:
+        if f.fix:
+            f.fix()
+
+
+def cmd_sync(args) -> int:
+    require_root()
+    with Lock(wait=600):
+        changed, replaced = sync_files(tool=not args.no_tool)
+        if replaced:
+            reexec(["--no-tool"])
+        cfg, state = load_config(), load_state()
+        mount_data(cfg)
+        apply_settings(cfg, state)
+        say("This instance follows deploy.json." + (" It changed." if changed else ""))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Backups
+
+
+def safe_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
+    members = []
+    for m in tar.getmembers():
+        if m.name == BACKUP_MANIFEST:
+            continue
+        parts = m.name.split("/")
+        if m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir()):
+            raise Failure(f"The backup holds {m.name!r}, which keelsonctl won't extract.")
+        members.append(m)
+    return members
+
+
+def make_backup(stop: bool, reason: str, restart: bool = True) -> str:
+    """Keelson's data but the scanners' files and the SQL data, as a tar.gz only root can read, on the data disk."""
+    os.makedirs(BACKUPS, mode=0o700, exist_ok=True)
+    state = load_state()
+    k = state.get("keelson") or {}
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    path = f"{BACKUPS}/keelson-{stamp}-{re.sub(r'[^A-Za-z0-9.-]', '', reason)}.tar.gz"
+    snapshot = None
+    running = (inspect("keelson") or {}).get("State", {}).get("Running")
+    if stop and running:
+        say("Stopping Keelson for a complete copy.")
+        compose("stop", "keelson", capture=True)
+    elif running:
+        # An online copy of the database through SQLite's own backup, in Keelson's container, while it keeps running.
+        snapshot = f"tmp/keelsonctl-{stamp}.db"
+        js = "const s=require('node:sqlite');const d=new s.DatabaseSync('/data/keelson.db');s.backup(d,process.argv[1]).then(()=>d.close(),e=>{console.error(e.message);process.exit(1)})"
+        run(["docker", "exec", "keelson", "node", "-e", js, "/data/" + snapshot], capture=True, timeout=1800)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w:gz") as tar:
+            manifest = json.dumps({"created": now(), "line": state.get("line"), "version": k.get("version"), "digest": k.get("digest"), "online": bool(snapshot)}).encode()
+            info = tarfile.TarInfo(BACKUP_MANIFEST)
+            info.size = len(manifest)
+            info.mtime = int(time.time())
+            tar.addfile(info, io.BytesIO(manifest))
+            for entry in sorted(os.listdir(DATA)):
+                if entry in BACKUP_EXCLUDE or (snapshot and entry.startswith("keelson.db")):
+                    continue
+                tar.add(os.path.join(DATA, entry), arcname=entry)
+            if snapshot:
+                tar.add(os.path.join(DATA, snapshot), arcname="keelson.db")
+    finally:
+        if snapshot and os.path.exists(os.path.join(DATA, snapshot)):
+            os.unlink(os.path.join(DATA, snapshot))
+        if stop and running and restart:
+            compose("start", "keelson", capture=True)
+    say(f"Backed up to {path} ({size_text(os.path.getsize(path))}).")
+    prune_backups(KEEP_BACKUPS)
+    return path
+
+
+def list_backups() -> list[str]:
+    try:
+        return sorted((os.path.join(BACKUPS, f) for f in os.listdir(BACKUPS) if f.endswith(".tar.gz")), reverse=True)
+    except OSError:
+        return []
+
+
+def prune_backups(keep: int) -> int:
+    freed = 0
+    state = load_state()
+    protected = (state.get("previous") or {}).get("backup")
+    for path in list_backups()[keep:]:
+        if path == protected:
+            continue
+        freed += os.path.getsize(path)
+        os.unlink(path)
+    return freed
+
+
+def restore_backup(path: str, start: bool = True) -> None:
+    with tarfile.open(path, "r:gz") as tar:
+        members = safe_members(tar)
+        names = {m.name.split("/")[0] for m in members}
+        say("Stopping Keelson.")
+        compose("stop", "keelson", capture=True, check=False)
+        aside = f"{BACKUPS}/replaced-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')}"
+        os.makedirs(aside, mode=0o700)
+        for entry in os.listdir(DATA):
+            if entry in names or entry.startswith("keelson.db") or entry == "datastore":
+                shutil.move(os.path.join(DATA, entry), os.path.join(aside, entry))
+        for m in members:
+            if hasattr(tarfile, "data_filter"):
+                tar.extract(m, DATA, filter="data")
+            else:
+                tar.extract(m, DATA)
+    for root, dirs, files in os.walk(DATA):
+        for name in dirs + files:
+            os.lchown(os.path.join(root, name), KEELSON_UID, KEELSON_UID)
+    say(f"Restored {os.path.basename(path)}. What it replaced is in {aside}.")
+    if start:
+        compose("up", "-d", "keelson", capture=True)
+
+
+def cmd_backup(args) -> int:
+    require_root()
+    with Lock():
+        make_backup(stop=args.stop, reason="manual")
+    say("The newest backups are kept on the data disk, which is also snapshotted daily. They hold credentials.json, so keep any copy as safe as the tokens.")
+    return 0
+
+
+def cmd_backups(args) -> int:
+    require_root()
+    found = list_backups()
+    if not found:
+        say(f"No backups in {BACKUPS} yet: sudo keelsonctl backup takes one.")
+    for p in found:
+        say(f"{os.path.basename(p)}  {size_text(os.path.getsize(p))}")
+    return 0
+
+
+def cmd_restore(args) -> int:
+    require_root()
+    with Lock():
+        found = list_backups()
+        path = args.file or (found[0] if found else None)
+        if not path or not os.path.exists(path):
+            raise Failure("No backup to restore. sudo keelsonctl backups lists them.")
+        if not path.startswith("/"):
+            path = os.path.join(BACKUPS, path)
+        with tarfile.open(path, "r:gz") as tar:
+            try:
+                manifest = json.load(tar.extractfile(BACKUP_MANIFEST))
+            except (KeyError, ValueError, TypeError):
+                manifest = {}
+        running = (load_state().get("keelson") or {}).get("version")
+        say(f"Restoring {os.path.basename(path)}, taken {manifest.get('created', 'at an unknown time')} from Keelson {manifest.get('version') or 'unknown'}.")
+        say("Scans, findings and triage made after it are lost. What it replaces is kept beside the backups.")
+        if not args.yes and not ask("Restore it?"):
+            return 1
+        restore_backup(path, start=False)
+        cfg, state = load_config(), load_state()
+        if manifest.get("digest") and running and manifest.get("version") and compare_versions(manifest["version"], running) > 0:
+            say(f"The backup is from a newer Keelson ({manifest['version']}), which runs instead.")
+            state["previous"], state["line"], state["keelson"] = None, manifest["line"], {"digest": manifest["digest"], "version": manifest["version"]}
+            save_state(state)
+            apply_files(cfg, state)
+        compose("up", "-d", "keelson", capture=True)
+        if not wait_healthy(900):
+            raise Failure("Keelson didn't start on the restored data. sudo keelsonctl logs keelson says why.")
+        say("Keelson runs on the restored data.")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Doctor
+
+
+class Finding:
+    LEVELS = {"ok": "ok", "info": "info", "warn": "warn", "fail": "fail"}
+
+    def __init__(self, level: str, title: str, detail: str = "", fix=None, fix_text: str = "", guide: list[str] | None = None):
+        self.level, self.title, self.detail, self.fix, self.fix_text, self.guide = level, title, detail, fix, fix_text, guide or []
+
+
+def mark(level: str) -> str:
+    return {"ok": paint("32", "[ok]  "), "info": paint("36", "[info]"), "warn": paint("33", "[warn]"), "fail": paint("31", "[fail]")}[level]
+
+
+def check_docker() -> list[Finding]:
+    if not shutil.which("docker"):
+        return [Finding("fail", "Docker isn't installed", fix=install_docker, fix_text="install Docker from Docker's repository")]
+    if not docker_running():
+
+        def start():
+            run(["systemctl", "enable", "--now", "docker"])
+
+        return [Finding("fail", "Docker isn't running", output(["systemctl", "is-active", "docker"]) or "", start, "start Docker")]
+    found = [Finding("ok", "Docker " + (output(["docker", "info", "--format", "{{.ServerVersion}}"]) or "").strip() + " is running")]
+    if not output(["docker", "compose", "version"]):
+        found.append(
+            Finding("fail", "Docker Compose isn't installed", fix=lambda: run([*APT, "install", "-y", "docker-compose-plugin"], env=apt_env()), fix_text="install it")
+        )
+    _, changed = daemon_json()
+    if changed or not os.path.exists(DOCKER_DROPIN):
+        found.append(
+            Finding(
+                "warn",
+                "Docker's settings aren't Keelson's",
+                "Keelson's instance rotates container logs, keeps containers running while Docker updates, and starts them only once the data disk is mounted.",
+                fix=lambda: (configure_docker(), compose("up", "-d", "--force-recreate", capture=True)),
+                fix_text="set them and restart Docker (Keelson restarts)",
+            )
+        )
+    return found
+
+
+def check_data_disk(cfg: dict) -> list[Finding]:
+    if os.path.ismount(DATA_ROOT):
+        found = [Finding("ok", f"The data disk is mounted at {DATA_ROOT}")]
+        try:
+            st = os.stat(DATA)
+            if st.st_uid != KEELSON_UID:
+                found.append(
+                    Finding(
+                        "fail",
+                        f"{DATA} isn't Keelson's",
+                        "Keelson runs as uid 1000 and can't write there.",
+                        fix=lambda: run(["chown", "-R", f"{KEELSON_UID}:{KEELSON_UID}", DATA]),
+                        fix_text="give it to uid 1000",
+                    )
+                )
+        except FileNotFoundError:
+            found.append(Finding("fail", f"{DATA} is missing", fix=prepare_dirs, fix_text="make it"))
+        return found
+    dev = data_device(cfg)
+    if dev:
+        return [Finding("fail", "The data disk is attached but not mounted", dev, fix=lambda: mount_data(cfg), fix_text=f"mount it at {DATA_ROOT}")]
+    return [
+        Finding(
+            "fail",
+            "The data disk isn't attached",
+            f"Keelson keeps everything on {cfg.get('data_volume_id') or 'its data volume'}; without it Docker doesn't start Keelson.",
+            guide=[
+                "In the EC2 console, under Volumes, find the volume tagged KeelsonData and attach it to this instance as /dev/sdf,",
+                "or run ./deploy.sh again from your clone, which attaches it. Then run sudo keelsonctl doctor --fix.",
+            ],
+        )
+    ]
+
+
+def free_docker_space(nearly_full: bool = False) -> None:
+    """Stopped containers, build cache, and images nothing here runs. `docker image prune` alone removes only untagged
+    images, so an image pulled by hand stayed. The Keelson and Caddy images before the running ones are kept as the way
+    back, unless the disk is nearly full: a rollback pulls them again then."""
+    for cmd in (["docker", "container", "prune", "-f"], ["docker", "builder", "prune", "-af"]):
+        subprocess.run(cmd, capture_output=True)
+    state = load_state()
+    if nearly_full:
+        state = {k: v for k, v in state.items() if k not in ("previous", "caddy_previous")}  # this cleanup only, not saved
+    keep_images(state)
+    used = set()
+    for container in (output(["docker", "ps", "-aq"]) or "").split():
+        used.add((output(["docker", "inspect", "-f", "{{.Image}}", container]) or "").strip())
+    listing = output(["docker", "images", "--no-trunc", "--format", "{{.ID}} {{.Repository}} {{.Tag}}"]) or ""
+    for ref in unused_images(listing, used):
+        subprocess.run(["docker", "rmi", ref], capture_output=True)
+    subprocess.run(["docker", "image", "prune", "-f"], capture_output=True)
+
+
+def unused_images(listing: str, used: set) -> list[str]:
+    """The tagged images in `docker images` (ID, repository, tag) that no container uses, but Keelson's and Caddy's,
+    which keep_images looks after. Untagged ones are left to `docker image prune`."""
+    refs = []
+    for line in listing.splitlines():
+        parts = line.split()
+        if len(parts) == 3 and parts[1] not in (IMAGE, "caddy", "docker.io/library/caddy") and parts[0] not in used and parts[2] != "<none>":
+            refs.append(f"{parts[1]}:{parts[2]}")
+    return refs
+
+
+def free_system_space() -> None:
+    subprocess.run(["journalctl", "--vacuum-size=200M"], capture_output=True)
+    subprocess.run([*APT, "clean"], capture_output=True, env=apt_env())
+    out = output(["snap", "list", "--all"]) or ""
+    for line in out.splitlines()[1:]:
+        f = line.split()
+        if len(f) >= 6 and "disabled" in f[5]:
+            subprocess.run(["snap", "remove", f[0], "--revision", f[2]], capture_output=True)
+
+
+def free_data_space() -> None:
+    prune_backups(2)
+    for entry in os.listdir(BACKUPS) if os.path.isdir(BACKUPS) else []:
+        path = os.path.join(BACKUPS, entry)
+        if entry.startswith("replaced-") and os.path.getmtime(path) < time.time() - 7 * 86400:
+            shutil.rmtree(path, ignore_errors=True)
+    if scanners_running():
+        return
+    tmp = DATA + "/tmp"
+    cutoff = time.time() - 6 * 3600
+    for entry in os.listdir(tmp) if os.path.isdir(tmp) else []:
+        path = os.path.join(tmp, entry)
+        if entry.startswith("keelson-") and os.path.getmtime(path) < cutoff:
+            shutil.rmtree(path, ignore_errors=True)
+
+
+def space_level(info: dict, data: bool) -> str:
+    """fail, warn or ok for a filesystem: the data disk needs room for the scanners' databases and the images Trivy unpacks."""
+    avail, share = info["avail"], info["avail"] / info["size"] if info["size"] else 0
+    lo, hi = (3 * GB, 10 * GB) if data else (1 * GB, 3 * GB)
+    if avail < lo or share < 0.05:
+        return "fail"
+    if avail < hi or share < (0.15 if data else 0.10):
+        return "warn"
+    if "inodes" in info and info["inodes"]:
+        ishare = info["ifree"] / info["inodes"]
+        if ishare < 0.02:
+            return "fail"
+        if ishare < 0.10:
+            return "warn"
+    return "ok"
+
+
+def check_space(cfg: dict) -> list[Finding]:
+    places = [("system", "/")]
+    if docker_running():
+        places.append(("Docker", docker_root()))
+    if os.path.ismount(DATA_ROOT):
+        places.append(("data", DATA_ROOT))
+    by_mount: dict = {}
+    for role, path in places:
+        info = df(path)
+        if info:
+            by_mount.setdefault(info["mount"], (info, []))[1].append(role)
+    found = []
+    for mount, (info, roles) in by_mount.items():
+        data = "data" in roles
+        level = space_level(info, data)
+        what = "data disk" if data else "system disk" + (", where Docker keeps its images," if "Docker" in roles else "") if "system" in roles else "Docker's disk"
+        detail = f"{size_text(info['avail'])} free of {size_text(info['size'])} on {mount}"
+        if "ifree" in info:
+            detail += f", {info['ifree'] * 100 // max(info['inodes'], 1)}% of inodes free"
+        if level == "ok":
+            found.append(Finding("ok", f"The {what} has room", detail))
+            continue
+        fixes, guide = [], []
+        if "Docker" in roles:
+            fixes.append(lambda full=(level == "fail"): free_docker_space(full))
+            detail += (
+                ". Docker keeps images, stopped containers and build cache here, apart from Keelson's data disk, "
+                "so it can run out while the data disk has room"
+            )
+            dsf = output(["docker", "system", "df"])
+            if dsf:
+                detail += ":\n" + "\n".join("        " + line for line in dsf.strip().splitlines())
+        if "system" in roles:
+            fixes.append(free_system_space)
+            usage = (output(["journalctl", "--disk-usage"]) or "").strip()
+            if usage:
+                detail += f"\n        {usage}"
+            guide += [
+                f"Raise root_volume_gb in deploy/aws/deployments/{cfg['name']}.tfvars and run ./deploy.sh again (or grow the volume in the EC2 console);",
+                "then sudo keelsonctl doctor --fix grows the filesystem.",
+            ]
+        if data:
+            fixes.append(free_data_space)
+            parts = []
+            for label, path in (
+                ("scanners' databases (tools)", DATA + "/tools"),
+                ("scanners' temporary files (tmp)", DATA + "/tmp"),
+                ("SQL data (datastore)", DATA + "/datastore"),
+                ("Keelson's copies before migrations (backups)", DATA + "/backups"),
+                ("keelsonctl's backups", BACKUPS),
+            ):
+                if os.path.exists(path):
+                    parts.append(f"        {size_text(du(path)):>9}  {label}")
+            if parts:
+                detail += ". Where the space is:\n" + "\n".join(parts)
+            guide += [
+                f"Raise data_volume_gb in deploy/aws/deployments/{cfg['name']}.tfvars and run ./deploy.sh again: the disk grows in place,",
+                "and deploy.sh grows the filesystem after it (or grow the volume in the EC2 console, then sudo keelsonctl doctor --fix).",
+            ]
+
+        def fix(fns=tuple(fixes)):
+            for fn in fns:
+                fn()
+
+        found.append(
+            Finding(
+                level,
+                f"The {what} is running out of space",
+                detail,
+                fix=fix if fixes else None,
+                fix_text="remove what can be fetched or made again (unused images, build cache, old logs and backups, stale temporary files)",
+                guide=guide,
+            )
+        )
+    return found
+
+
+def check_growth(cfg: dict) -> list[Finding]:
+    """A disk made larger in AWS while its filesystem kept the old size."""
+    found = []
+    dev = data_device(cfg) if os.path.ismount(DATA_ROOT) else None
+    if dev:
+        dump = output(["dumpe2fs", "-h", dev]) or ""
+        blocks = re.search(r"^Block count:\s+(\d+)", dump, re.M)
+        bsize = re.search(r"^Block size:\s+(\d+)", dump, re.M)
+        disk = int((output(["blockdev", "--getsize64", dev]) or "0").strip() or 0)
+        if blocks and bsize and disk - int(blocks[1]) * int(bsize[1]) > 256 * 1024**2:
+            found.append(
+                Finding(
+                    "warn",
+                    "The data disk is larger than its filesystem",
+                    f"{size_text(disk)} disk, {size_text(int(blocks[1]) * int(bsize[1]))} filesystem",
+                    fix=lambda: run(["resize2fs", dev], capture=True),
+                    fix_text="grow the filesystem (online, nothing stops)",
+                )
+            )
+    root_src = (output(["findmnt", "-no", "SOURCE", "/"]) or "").strip()
+    parent = (output(["lsblk", "-no", "PKNAME", root_src]) or "").strip() if root_src else ""
+    num = re.search(r"(\d+)$", root_src)
+    # growpart says whether the partition can grow. Sizes can't: the same disk holds /boot and the EFI partition, about
+    # 1 GB on Ubuntu 26.04, so a disk always looks larger than its root partition.
+    if parent and num and partition_can_grow(output(["growpart", "--dry-run", "/dev/" + parent, num[1]])):
+        disk = int((output(["blockdev", "--getsize64", "/dev/" + parent]) or "0").strip() or 0)
+        part = int((output(["blockdev", "--getsize64", root_src]) or "0").strip() or 0)
+
+        def grow_root(p=parent, n=num[1], src=root_src):
+            run(["growpart", "/dev/" + p, n], capture=True)
+            run(["resize2fs", src], capture=True)
+
+        found.append(Finding("warn", "The system disk is larger than its partition", f"{size_text(disk)} disk, {size_text(part)} partition", grow_root, "grow it"))
+    return found
+
+
+def partition_can_grow(dry_run: str | None) -> bool:
+    """What `growpart --dry-run` printed (None when it exits non-zero, as it does for NOCHANGE)."""
+    return (dry_run or "").startswith("CHANGE:")
+
+
+def check_containers(cfg: dict) -> list[Finding]:
+    if not docker_running():
+        return []
+    found = []
+    for name, label in (("keelson", "Keelson"), ("keelson-caddy", "Caddy")):
+        c = inspect(name)
+        st = (c or {}).get("State") or {}
+        if not c or not st.get("Running"):
+            found.append(
+                Finding(
+                    "fail",
+                    f"{label} isn't running",
+                    (f"It stopped: {st.get('Status')}, exit {st.get('ExitCode')}" + (", out of memory" if st.get("OOMKilled") else "")) if c else "No container.",
+                    fix=lambda: compose("up", "-d", capture=True),
+                    fix_text="start it",
+                    guide=[f"sudo keelsonctl logs {name.replace('keelson-', '')} shows why it stopped."],
+                )
+            )
+            continue
+        restarts = c.get("RestartCount", 0)
+        if restarts > 2:
+            found.append(
+                Finding(
+                    "warn",
+                    f"{label} restarted {restarts} times",
+                    "Its last lines:\n" + "\n".join("        " + line for line in logs_tail(name, 8).splitlines()),
+                    guide=[f"sudo keelsonctl logs {name.replace('keelson-', '')} shows the rest."],
+                )
+            )
+        else:
+            found.append(Finding("ok", f"{label} is running"))
+    if os.path.exists(COMPOSE) and load_state().get("line"):
+        expected = compose_yaml(cfg, load_state())
+        if open(COMPOSE).read() != expected or not os.path.exists(CADDYFILE) or open(CADDYFILE).read() != caddyfile(cfg):
+            found.append(
+                Finding(
+                    "warn",
+                    "compose.yaml or the Caddyfile was changed by hand, or is out of date",
+                    "keelsonctl makes both from deploy.json and its state; settings of Keelson's own go in " + ENV_FILE + ".",
+                    fix=lambda: apply_settings(cfg, load_state()),
+                    fix_text="write them again and apply them",
+                )
+            )
+    return found
+
+
+def check_keelson(cfg: dict) -> list[Finding]:
+    if not inspect("keelson"):
+        return []
+    h = keelson_health()
+    if not h:
+        return [
+            Finding(
+                "fail",
+                "Keelson doesn't answer",
+                "Its own address doesn't answer /api/health. It may still be starting (a migration, or the first start).",
+                guide=["sudo keelsonctl logs keelson shows what it is doing."],
+            )
+        ]
+    found = [Finding("ok", f"Keelson {h.get('version')} answers")]
+    dock = output(["docker", "exec", "keelson", "df", "-P", "/data"], timeout=20)
+    host = df(DATA)
+    if dock and host and len(dock.splitlines()) > 1:
+        total = int(dock.splitlines()[1].split()[1]) * 1024
+        if abs(total - host["size"]) > 0.02 * host["size"]:
+            found.append(
+                Finding(
+                    "fail",
+                    "Keelson's /data isn't the data disk",
+                    f"The container sees {size_text(total)} at /data; the data disk is {size_text(host['size'])}.",
+                    fix=lambda: (apply_files(cfg, load_state()), compose("up", "-d", "--force-recreate", "keelson", capture=True)),
+                    fix_text="recreate Keelson's container on the data disk",
+                )
+            )
+    if cfg["machine_role"]:
+        probe = "fetch('http://169.254.169.254/latest/api/token',{method:'PUT',headers:{'x-aws-ec2-metadata-token-ttl-seconds':'60'},signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"
+        if subprocess.run(["docker", "exec", "keelson", "node", "-e", probe], capture_output=True).returncode != 0:
+            found.append(
+                Finding(
+                    "fail",
+                    "Keelson can't reach the instance's role",
+                    "Keelson is to sign in with \"This machine's role\", but the metadata service doesn't answer its container.",
+                    guide=[
+                        "The instance's metadata hop limit must be 2: run ./deploy.sh again, or",
+                        "aws ec2 modify-instance-metadata-options --instance-id " + (imds("meta-data/instance-id") or "<id>") + " --http-put-response-hop-limit 2 --http-tokens required",
+                    ],
+                )
+            )
+    session = keelson_session() or {}
+    if session.get("setupRequired"):
+        found.append(Finding("info", "Nobody has an account yet", f"Open https://{cfg['hostname']} and create the admin with the code from sudo keelsonctl setup-code."))
+    return found
+
+
+def caddy_errors() -> list[str]:
+    lines = logs_tail("keelson-caddy", 200).splitlines()
+    picked = []
+    for line in lines:
+        if '"level":"error"' in line or '"level":"warn"' in line:
+            try:
+                entry = json.loads(line)
+                picked.append(f"{entry.get('msg', '')}: {entry.get('error', '')}".strip(": "))
+            except ValueError:
+                picked.append(line[:300])
+    return picked[-4:]
+
+
+def check_https(cfg: dict) -> list[Finding]:
+    if not inspect("keelson-caddy"):
+        return []
+    host = cfg["hostname"]
+    found = []
+    if not http_redirects(host):
+        found.append(Finding("fail", "Caddy doesn't answer on port 80", guide=["sudo keelsonctl logs caddy shows why."]))
+    p = https_probe(host)
+    if not p["cert_ok"]:
+        errs = caddy_errors()
+        found.append(
+            Finding(
+                "fail",
+                f"HTTPS for {host} isn't working yet",
+                f"Caddy has {p['error']}." + ("\n        Caddy says:\n" + "\n".join("          " + e for e in errs) if errs else ""),
+                guide=[
+                    "Caddy asks Let's Encrypt for a certificate once the name points here and port 80 is open to the internet,",
+                    "and retries on its own. The DNS check above says whether the name points here.",
+                ],
+            )
+        )
+        return found
+    left = (p["expires"] - time.time()) / 86400
+    life = (p["expires"] - p["issued"]) / 86400
+    if left < max(3, life / 6):
+        found.append(
+            Finding(
+                "warn",
+                f"The certificate for {host} expires in {left:.0f} days and wasn't renewed",
+                "\n".join("        " + e for e in caddy_errors()),
+                fix=lambda: compose("restart", "caddy", capture=True),
+                fix_text="restart Caddy, which tries again",
+                guide=["Renewal needs port 80 open to the internet and the name pointing here."],
+            )
+        )
+    else:
+        found.append(Finding("ok", f"HTTPS works, with a certificate valid for {left:.0f} more days"))
+    if p["status"] and p["status"] >= 500:
+        found.append(Finding("fail", f"Caddy answers {p['status']}: it can't reach Keelson", guide=["sudo keelsonctl logs keelson"]))
+    return found
+
+
+def check_dns(cfg: dict) -> list[Finding]:
+    host = cfg["hostname"]
+    mine = imds("meta-data/public-ipv4")
+    try:
+        answers = sorted({a[4][0] for a in socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)})
+    except socket.gaierror:
+        answers = []
+    if not mine:
+        return [Finding("warn", "This instance has no public address", "Without one nobody reaches it, and Let's Encrypt can't check the name.")]
+    if not answers:
+        return [
+            Finding(
+                "fail",
+                f"{host} doesn't resolve",
+                guide=[f"Create an A record for {host} pointing at {mine} (or a CNAME to {imds('meta-data/public-hostname') or 'this address'})."],
+            )
+        ]
+    if mine not in answers:
+        return [
+            Finding(
+                "fail",
+                f"{host} points at {', '.join(answers)}, not at this instance ({mine})",
+                "A proxy in front (such as Cloudflare's) must pass port 80's /.well-known/acme-challenge/ through for Let's Encrypt.",
+                guide=[f"Change the A record for {host} to {mine}."],
+            )
+        ]
+    return [Finding("ok", f"{host} points at this instance ({mine})")]
+
+
+def check_outbound() -> list[Finding]:
+    hosts = ("ghcr.io", "api.github.com", "registry-1.docker.io", "acme-v02.api.letsencrypt.org", "download.docker.com")
+    failed = []
+    ctx = ssl.create_default_context()
+    for h in hosts:
+        try:
+            with socket.create_connection((h, 443), timeout=5) as raw, ctx.wrap_socket(raw, server_hostname=h):
+                pass
+        except OSError as e:
+            failed.append(f"{h} ({getattr(e, 'strerror', None) or e})")
+    if failed:
+        return [
+            Finding(
+                "fail",
+                "Some of what the instance needs can't be reached",
+                ", ".join(failed),
+                guide=[
+                    "Check the security group's outbound rules, the subnet's network ACL and its route to an internet gateway.",
+                    "Updates, certificates and Keelson's scans all need HTTPS out.",
+                ],
+            )
+        ]
+    return [Finding("ok", "GitHub, Docker's registry and Let's Encrypt can be reached")]
+
+
+def meminfo() -> dict:
+    info = {}
+    with open("/proc/meminfo") as f:
+        for line in f:
+            k, _, v = line.partition(":")
+            info[k] = int(v.split()[0]) * 1024
+    return info
+
+
+def make_swap(size_gb: int = 4) -> None:
+    if os.path.exists(SWAPFILE):
+        return
+    run(["fallocate", "-l", f"{size_gb}G", SWAPFILE])
+    os.chmod(SWAPFILE, 0o600)
+    run(["mkswap", SWAPFILE], capture=True)
+    run(["swapon", SWAPFILE])
+    with open("/etc/fstab") as f:
+        text = f.read()
+    if SWAPFILE not in text:
+        write_file("/etc/fstab", text.rstrip("\n") + f"\n{SWAPFILE} none swap sw 0 0\n")
+
+
+def check_memory() -> list[Finding]:
+    m = meminfo()
+    total, avail, swap = m.get("MemTotal", 0), m.get("MemAvailable", 0), m.get("SwapTotal", 0)
+    killed = (inspect("keelson") or {}).get("State", {}).get("OOMKilled")
+    kernel = output(["journalctl", "-k", "-q", "--since", "-7d", "--grep", "Out of memory"]) or ""
+    ooms = len([line for line in kernel.splitlines() if line.strip()])
+    detail = f"{size_text(total)} memory, {size_text(avail)} available, {size_text(swap)} swap"
+    if killed or ooms:
+        root = df("/")
+        can_swap = not swap and root and root["avail"] > 8 * GB
+        return [
+            Finding(
+                "fail",
+                "Processes were stopped for lack of memory" + (f" ({ooms} times this week)" if ooms else ""),
+                detail + ". Trivy and Grype need the most, while a scan runs.",
+                fix=make_swap if can_swap else None,
+                fix_text="add 4 GB of swap on the system disk",
+                guide=[
+                    "Choose an instance type with more memory (instance_type in your deployment's tfvars, then ./deploy.sh again:",
+                    "the instance restarts on the new type, with its data).",
+                ],
+            )
+        ]
+    if total < 7 * GB:
+        return [Finding("warn", "Less than 8 GB of memory", detail + ". Scans of large registries may run out.")]
+    return [Finding("ok", "Memory: " + detail)]
+
+
+def check_time() -> list[Finding]:
+    synced = (output(["timedatectl", "show", "-p", "NTPSynchronized", "--value"]) or "").strip()
+    if synced == "yes":
+        return [Finding("ok", "The clock is synchronized")]
+
+    def fix():
+        for unit in ("chrony", "systemd-timesyncd"):
+            if output(["systemctl", "is-enabled", unit]):
+                run(["systemctl", "restart", unit], check=False)
+                return
+
+    return [
+        Finding(
+            "warn",
+            "The clock isn't synchronized",
+            "Certificates and AWS's request signing need the right time.",
+            fix,
+            "restart the time service",
+        )
+    ]
+
+
+def check_updates(cfg: dict) -> list[Finding]:
+    found = []
+    if not (os.path.exists(UNATTENDED) and output(["dpkg-query", "-W", "unattended-upgrades"])) or not os.path.exists(UPDATE_TIMER):
+
+        def fix():
+            run([*APT, "install", "-y", "unattended-upgrades"], env=apt_env(), check=False)
+            configure_updates(cfg)
+
+        found.append(Finding("fail", "Automatic updates aren't set up", fix=fix, fix_text="set them up"))
+    else:
+        for unit in ("apt-daily-upgrade.timer", "keelson-update.timer"):
+            if (output(["systemctl", "is-enabled", unit]) or "").strip() != "enabled":
+                found.append(
+                    Finding("warn", f"{unit} is off", fix=lambda u=unit: run(["systemctl", "enable", "--now", u], capture=True), fix_text="turn it on")
+                )
+        result = (output(["systemctl", "show", "keelson-update.service", "-p", "Result", "--value"]) or "").strip()
+        last = load_state().get("last_update") or {}
+        if result not in ("", "success") or last.get("result") == "failed":
+            found.append(
+                Finding(
+                    "warn",
+                    "The last nightly update failed",
+                    last.get("message", ""),
+                    guide=["journalctl -u keelson-update shows the run; sudo keelsonctl update tries again now."],
+                )
+            )
+        elif not found:
+            found.append(Finding("ok", "Ubuntu, Docker, Caddy and Keelson update automatically" if cfg["auto_update"] else "Ubuntu and Docker update automatically"))
+    if os.path.exists("/var/run/reboot-required"):
+        pkgs = ""
+        try:
+            pkgs = ", ".join(sorted(set(open("/var/run/reboot-required.pkgs").read().split())))
+        except OSError:
+            pass
+        found.append(
+            Finding(
+                "info",
+                "An Ubuntu update needs a restart",
+                f"It happens at {cfg['reboot_time']} UTC, or run sudo reboot now; Keelson starts again by itself." + (f" ({pkgs})" if pkgs else ""),
+            )
+        )
+    return found
+
+
+def check_versions() -> list[Finding]:
+    state = load_state()
+    current = (state.get("keelson") or {}).get("version")
+    if not current or not state.get("line"):
+        return []
+    try:
+        releases = fetch_releases(max_age=3600)
+    except Failure as e:
+        return [Finding("info", "Couldn't check for Keelson updates", str(e))]
+    in_line = [r for r in releases if r["line"] == state["line"]]
+    found = []
+    if in_line and compare_versions(in_line[0]["version"], current) > 0:
+        found.append(Finding("info", f"Keelson {in_line[0]['version']} is out on {state['line']}", "The nightly update takes it, or sudo keelsonctl update now."))
+    if releases and line_key(releases[0]["line"]) > line_key(state["line"]):
+        found.append(
+            Finding("info", f"Keelson {releases[0]['version']} starts a new release line", "sudo keelsonctl update shows its notes and asks before moving to it.")
+        )
+    if not found:
+        found.append(Finding("ok", f"Keelson {current} is the newest on {state['line']}"))
+    return found
+
+
+def run_checks(cfg: dict) -> list[Finding]:
+    found = []
+    checks = [
+        ("Docker", check_docker),
+        ("data disk", lambda: check_data_disk(cfg)),
+        ("disk space", lambda: check_space(cfg)),
+        ("disk sizes", lambda: check_growth(cfg)),
+        ("memory", check_memory),
+        ("containers", lambda: check_containers(cfg)),
+        ("Keelson", lambda: check_keelson(cfg)),
+        ("DNS", lambda: check_dns(cfg)),
+        ("HTTPS", lambda: check_https(cfg)),
+        ("network", check_outbound),
+        ("clock", check_time),
+        ("updates", lambda: check_updates(cfg)),
+        ("versions", check_versions),
+    ]
+    for name, fn in checks:
+        try:
+            found += fn()
+        except Exception as e:  # a check that breaks says so instead of hiding the others
+            found.append(Finding("warn", f"Couldn't check {name}", f"{type(e).__name__}: {e}"))
+    return found
+
+
+def print_findings(found: list[Finding], quiet_ok: bool = False) -> None:
+    for f in found:
+        if quiet_ok and f.level == "ok":
+            continue
+        say(f"{mark(f.level)} {f.title}")
+        if f.detail and f.level != "ok":
+            for line in f.detail.splitlines():
+                say("       " + line if not line.startswith("        ") else line)
+        elif f.detail:
+            say("       " + paint("2", f.detail))
+
+
+GENERAL_GUIDE = f"""
+If something is still wrong, these show what each part is doing:
+  sudo keelsonctl logs keelson         Keelson's log
+  sudo keelsonctl logs caddy           certificates and requests
+  sudo journalctl -u docker -n 100     Docker itself
+  sudo journalctl -u keelson-update    the nightly updates
+  sudo cat /var/log/keelson-bootstrap.log   the first boot
+Restarting often helps with a stuck scan or proxy: sudo keelsonctl restart.
+To ask for help, open an issue at {ISSUES} with what sudo keelsonctl doctor printed (it holds no secret).
+"""
+
+
+def doctor(fix: bool, interactive: bool) -> int:
+    cfg = load_config()
+    found = run_checks(cfg)
+    print_findings(found)
+    fixable = [f for f in found if f.fix and f.level in ("warn", "fail")]
+    if fixable:
+        say(f"\nkeelsonctl can fix {len(fixable)} of these:")
+        for f in fixable:
+            say(f"  - {f.title}: {f.fix_text}")
+        if not fix and not interactive:
+            say("To fix them: sudo keelsonctl doctor --fix on the instance, or ./deploy.sh run doctor --fix.")
+        if fix or (interactive and ask("Fix them now?", default=True)):
+            with Lock(wait=600):
+                for f in fixable:
+                    say(f"Fixing: {f.title}")
+                    try:
+                        f.fix()
+                    except Exception as e:
+                        say(paint("31", f"  That didn't work: {e}"))
+            say("\nChecking again:")
+            found = run_checks(cfg)
+            print_findings(found, quiet_ok=True)
+    left = [f for f in found if f.level in ("warn", "fail")]
+    for f in left:
+        if f.guide:
+            say(f"\n{f.title}:")
+            for g in f.guide:
+                say("  " + g)
+    if any(f.level == "fail" for f in found):
+        say(GENERAL_GUIDE)
+        return 1
+    if not left:
+        say(paint("32", "\nEverything keelsonctl checks is fine."))
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    require_root()
+    # Without a terminal (./deploy.sh run doctor, a script) it only reports: fixing waits for --fix, as it says.
+    return doctor(fix=args.fix, interactive=not args.no_fix and sys.stdin.isatty())
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Everyday commands
+
+
+def setup_code() -> str | None:
+    p = subprocess.run(["docker", "logs", "keelson"], text=True, capture_output=True)
+    return parse_setup_code(p.stdout + "\n" + p.stderr)
+
+
+def parse_setup_code(log: str) -> str | None:
+    """The code from Keelson's latest start, while it said nobody has an account yet."""
+    code = None
+    for line in log.splitlines():
+        if re.search(r"^\s*Keelson \d", line):
+            code = None
+        m = SETUP_CODE_RE.match(line)
+        if m:
+            code = m[1]
+    return code
+
+
+def cmd_setup_code(args) -> int:
+    require_root()
+    cfg = load_config()
+    session = keelson_session()
+    if session is not None and not session.get("setupRequired"):
+        say("The admin account exists already. To get back in, sudo keelsonctl reset-password <username>.")
+        return 0
+    code = setup_code()
+    if not code:
+        raise Failure("Keelson's log has no setup code. sudo keelsonctl restart prints a new one.")
+    say(f"Open https://{cfg['hostname']} and create the admin account with this setup code:\n\n    {code}\n\nIt works once.")
+    return 0
+
+
+def cmd_reset_password(args) -> int:
+    require_root()
+    return run(["docker", "exec", "keelson", "node", "dist/bin.js", "--reset-password", args.username], check=False).returncode
+
+
+def cmd_logs(args) -> int:
+    require_root()
+    name = {"keelson": "keelson", "caddy": "keelson-caddy"}[args.service]
+    cmd = ["docker", "logs", "--tail", str(args.lines), name] + (["-f"] if args.follow else [])
+    try:
+        return subprocess.run(cmd).returncode
+    except KeyboardInterrupt:
+        return 0
+
+
+def cmd_restart(args) -> int:
+    require_root()
+    services = [args.service] if args.service else ["keelson", "caddy"]
+    compose("restart", *services)
+    if "keelson" in services and not wait_healthy(300):
+        raise Failure("Keelson didn't come back. sudo keelsonctl logs keelson says why.")
+    say("Restarted " + " and ".join(services) + ".")
+    return 0
+
+
+def cmd_status(args) -> int:
+    try:
+        cfg = load_config()
+    except Failure as e:
+        if args.motd:
+            return 0
+        raise e
+    state = load_state()
+    k = state.get("keelson") or {}
+    if args.motd:
+        lines = [f"Keelson {k.get('version') or ''} at https://{cfg['hostname']}. sudo keelsonctl status, doctor, update, help."]
+        for info in (df("/"), df(DATA_ROOT) if os.path.ismount(DATA_ROOT) else None):
+            if info and space_level(info, info["mount"] == DATA_ROOT) != "ok":
+                lines.append(f"  {info['mount']} has {size_text(info['avail'])} free: sudo keelsonctl doctor")
+        if not os.path.ismount(DATA_ROOT):
+            lines.append("  The data disk isn't mounted: sudo keelsonctl doctor")
+        if state.get("notice"):
+            lines.append(f"  {state['notice']}: sudo keelsonctl update")
+        if (state.get("last_update") or {}).get("result") == "failed":
+            lines.append("  The last update failed: sudo keelsonctl doctor")
+        say("\n".join(lines) + "\n")
+        return 0
+    say(paint("1", f"Keelson at https://{cfg['hostname']}"))
+    h = keelson_health() if os.geteuid() == 0 else None
+    c = inspect("keelson") or {}
+    started = ((c.get("State") or {}).get("StartedAt") or "")[:16].replace("T", " ")
+    say(f"  Keelson    {k.get('version') or '?'} on release line {state.get('line') or '?'}, " + ("answering" if h else "not answering") + (f", since {started} UTC" if started else ""))
+    p = https_probe(cfg["hostname"])
+    say("  HTTPS      " + (f"certificate valid until {time.strftime('%Y-%m-%d', time.gmtime(p['expires']))}" if p["cert_ok"] else p["error"]))
+    say(f"  Address    {imds('meta-data/public-ipv4') or 'none'}")
+    for label, path in (("System", "/"), ("Data", DATA_ROOT)):
+        info = df(path) if path == "/" or os.path.ismount(path) else None
+        say(f"  {label:<10} " + (f"{size_text(info['avail'])} free of {size_text(info['size'])}" if info else "not mounted"))
+    when = f"nightly at {cfg['update_time']} UTC" if cfg["auto_update"] else "when you run sudo keelsonctl update"
+    say(f"  Updates    Keelson and Caddy {when}; Ubuntu and Docker daily, restarting at {cfg['reboot_time']} UTC if needed")
+    last = state.get("last_update")
+    if last:
+        say(f"  Last run   {last['at'][:16].replace('T', ' ')} UTC, {last['result']}: {last['message']}")
+    if state.get("notice"):
+        say(paint("33", f"  {state['notice']}: sudo keelsonctl update"))
+    if state.get("previous"):
+        prev = state["previous"]
+        say(f"  Way back   {prev.get('version') or prev.get('line')} (sudo keelsonctl rollback)")
+    say(f"  Tools      keelsonctl {TOOL_VERSION}")
+    return 0
+
+
+def cmd_wait_ready(args) -> int:
+    """For deploy.sh, through Session Manager: waits for the first boot to finish and says how it went."""
+    require_root()
+    try:
+        subprocess.run(["cloud-init", "status", "--wait"], capture_output=True, timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        say(f"The first boot is still running after {args.timeout // 60} minutes.")
+    if not os.path.exists(READY):
+        say("The first boot didn't finish. Its log ends with:")
+        try:
+            with open("/var/log/keelson-bootstrap.log") as f:
+                say("".join(f.readlines()[-25:]))
+        except OSError:
+            pass
+        return 1
+    say("ready")
+    if args.sync:
+        # A separate run, so a newer keelsonctl from the bucket does the applying; then that keelsonctl reports, or this
+        # one would say what the copy it was just replaced by no longer does.
+        subprocess.run([BIN, "sync"], check=False)
+        os.execv(sys.executable, [sys.executable, BIN, "wait-ready", "--timeout", str(args.timeout)])
+    cfg = load_config()
+    session = keelson_session() or {}
+    if session.get("setupRequired"):
+        code = setup_code()
+        if code:
+            say(f"setup-code {code}")
+    doctor(fix=False, interactive=False)
+    print_setup(cfg)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Selftest: pure functions, checked by the repository's tests (test/deploy.test.ts) on any machine.
+
+
+def cmd_selftest(args) -> int:
+    failures = []
+
+    def expect(cond: bool, what: str) -> None:
+        if not cond:
+            failures.append(what)
+
+    expect(compare_versions("0.26.1", "0.26.0") > 0, "patch order")
+    expect(compare_versions("0.27.0", "0.26.9") > 0, "minor order")
+    expect(compare_versions("1.0.0", "0.99.0") > 0, "major order")
+    expect(compare_versions("0.27.0-rc.1", "0.27.0") < 0, "prerelease before release")
+    expect(release_line("0.26.3") == "0.26" and release_line("1.4.0") == "1" and release_line("2.0.0") == "2", "release lines")
+    expect(line_key("0.27") > line_key("0.26") and line_key("1") > line_key("0.99") and line_key("2") > line_key("1"), "line order")
+    rel = stable_releases(
+        [
+            {"tag_name": "v0.27.0-rc.1", "prerelease": True},
+            {"tag_name": "v0.26.1", "body": "Fixes"},
+            {"tag_name": "v0.27.0", "body": "- **Breaking:** KEELSON_X is gone. Use KEELSON_Y.\n- New check"},
+            {"tag_name": "v0.25.0", "draft": True},
+            {"tag_name": "not-a-version"},
+        ]
+    )
+    expect([r["version"] for r in rel] == ["0.27.0", "0.26.1"], "stable releases, newest first")
+    expect(breaking_notes(rel[0]["body"]) == ["**Breaking:** KEELSON_X is gone. Use KEELSON_Y."], "breaking notes")
+    expect(breaking_notes("- New check\n- Faster") == [], "no breaking notes")
+
+    cfg = dict(DEFAULT_CONFIG, hostname="keelson.example.com", region="eu-west-1")
+    cf = caddyfile(cfg)
+    expect("keelson.example.com {" in cf and "reverse_proxy keelson:4317" in cf, "Caddy proxies the hostname to Keelson")
+    expect("email" not in cf and "disable_tlsalpn_challenge" not in cf, "open HTTPS keeps Caddy's default issuers")
+    cf2 = caddyfile(dict(cfg, acme_email="ops@example.com", https_open=False))
+    expect("email ops@example.com" in cf2 and "disable_tlsalpn_challenge" in cf2, "restricted HTTPS checks the name over port 80")
+    expect("protocols h1 h2" in cf and "Strict-Transport-Security" in cf, "HTTP/1.1 and 2 only, with HSTS")
+
+    state = {"line": "0.26", "keelson": {"digest": "sha256:" + "a" * 64}, "caddy": {"digest": "sha256:" + "b" * 64}}
+    yml = compose_yaml(cfg, state)
+    expect(f'image: "{IMAGE}:0.26@sha256:{"a" * 64}"' in yml, "Keelson pinned by digest on its line")
+    expect('image: "caddy:2@sha256:' in yml, "Caddy pinned by digest")
+    expect('KEELSON_TRUST_PROXY: "1"' in yml and 'AWS_EC2_METADATA_DISABLED: "true"' in yml, "trusts Caddy, and leaves the role alone")
+    expect("4317:" not in yml and '"80:80"' in yml and '"443:443"' in yml, "only Caddy's ports are published")
+    expect("create_host_path: false" in yml, "never starts on a folder Docker made")
+    expect('KEELSON_UPDATE_COMMAND: "sudo keelsonctl update"' in yml, "Keelson's Settings say how this instance updates")
+    yml2 = compose_yaml(dict(cfg, machine_role=True), {"line": "0.26"})
+    expect('AWS_REGION: "eu-west-1"' in yml2 and "AWS_EC2_METADATA_DISABLED" not in yml2, "the machine's role, in its region")
+    expect(f'image: "{IMAGE}:0.26"' in yml2, "a tag alone before the first pull")
+
+    log = "\n  Keelson 0.26.0\n\n  Auth:   sign-in, no users yet\n\n  No admin yet: open the URL to create the admin account, with this setup code:\n\n      ABCD-EFGH-JKMN\n\n"
+    expect(parse_setup_code(log) == "ABCD-EFGH-JKMN", "setup code from the log")
+    expect(parse_setup_code(log + "\n  Keelson 0.26.1\n\n  Auth:   sign-in, 1 user\n") is None, "no code after a start with an admin")
+
+    expect(space_level({"avail": 50 * GB, "size": 100 * GB}, True) == "ok", "half free is fine")
+    expect(space_level({"avail": 8 * GB, "size": 100 * GB}, True) == "warn", "8 GB free on the data disk warns")
+    expect(space_level({"avail": 2 * GB, "size": 100 * GB}, True) == "fail", "2 GB free on the data disk fails")
+    expect(space_level({"avail": 5 * GB, "size": 30 * GB}, False) == "ok", "5 GB free on the system disk is fine")
+    expect(space_level({"avail": 20 * GB, "size": 100 * GB, "inodes": 1000, "ifree": 10}, True) == "fail", "out of inodes fails")
+    expect("Docker:${distro_codename}" in unattended_conf(cfg) and '"04:30"' in unattended_conf(cfg), "Docker and Ubuntu updates, restart time")
+    expect("OnCalendar=*-*-* 03:30:00 UTC" in update_timer_text(cfg), "nightly update time")
+    expect(tool_version_of("x\nTOOL_VERSION = 7\n") == 7 and tool_version_of("nothing") == 0, "tool version")
+
+    # From a real Ubuntu 26.04 instance: a 30 GB disk holds a 29 GB root partition beside /boot and the EFI partition.
+    expect(not partition_can_grow("NOCHANGE: partition 1 is size 60815327. it cannot be grown\n"), "a full-size partition isn't grown")
+    expect(not partition_can_grow(None), "growpart's NOCHANGE exits 1")
+    expect(partition_can_grow("CHANGE: partition=1 start=2099200 old: size=60815327 end=62914526 new: size=81786847 end=83886046\n"), "a grown disk")
+    listing = "\n".join(
+        [
+            f"sha256:{'1' * 64} {IMAGE} 0.26",
+            f"sha256:{'2' * 64} caddy 2",
+            f"sha256:{'3' * 64} alpine 3",
+            f"sha256:{'4' * 64} busybox latest",
+            f"sha256:{'5' * 64} <none> <none>",
+        ]
+    )
+    expect(unused_images(listing, {f"sha256:{'4' * 64}"}) == ["alpine:3"], "unused images, but Keelson's, Caddy's and what runs")
+    apt = "Unpacking curl (8.18.0-1ubuntu2.9) over (8.18.0-1ubuntu2.8) ...\nSetting up libcurl4t64:arm64 (8.18.0-1ubuntu2.9) ...\nSetting up curl (8.18.0-1ubuntu2.9) ...\n"
+    expect(updated_packages(apt) == ["curl", "libcurl4t64"], "updated packages from apt's output")
+
+    with tempfile.TemporaryDirectory() as d:
+        bad = os.path.join(d, "bad.tar.gz")
+        with tarfile.open(bad, "w:gz") as t:
+            info = tarfile.TarInfo("../escape")
+            info.size = 0
+            t.addfile(info, io.BytesIO(b""))
+        try:
+            with tarfile.open(bad) as t:
+                safe_members(t)
+            failures.append("a backup with ../ is refused")
+        except Failure:
+            pass
+
+    for f in failures:
+        print("FAIL", f)
+    print(f"{'ok' if not failures else 'failed'}: keelsonctl {TOOL_VERSION} selftest")
+    return 1 if failures else 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+
+
+CHANGES = ("update", "rollback", "backup", "restore", "sync", "bootstrap", "doctor", "restart")
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="keelsonctl",
+        description="Runs Keelson on this instance: status, doctor, updates, backups. Commands that change something need sudo.",
+    )
+    parser.add_argument("--version", action="version", version=f"keelsonctl {TOOL_VERSION}")
+    sub = parser.add_subparsers(dest="command", metavar="command")
+
+    p = sub.add_parser("status", help="what runs, where, and how up to date it is")
+    p.add_argument("--motd", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("doctor", help="check everything keelsonctl knows can go wrong, and offer to fix it")
+    p.add_argument("--fix", action="store_true", help="fix what it can without asking")
+    p.add_argument("--no-fix", action="store_true", help="only report")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("update", help="update Ubuntu, Docker, Caddy and Keelson; offers a new release line with its notes")
+    p.add_argument("--to", dest="line", help="move to this release line, such as 0.27 (1 from 1.0)")
+    p.add_argument("--yes", action="store_true", help="don't ask before moving to a new release line")
+    p.add_argument("--auto", action="store_true", help="the nightly run: compatible updates only, never a new line")
+    p.add_argument("--no-os", action="store_true", help="leave Ubuntu and Docker alone")
+    p.add_argument("--no-sync", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_update)
+
+    p = sub.add_parser("rollback", help="go back to the version before the last update")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(func=cmd_rollback)
+
+    p = sub.add_parser("backup", help="back up Keelson's data now (online, unless --stop)")
+    p.add_argument("--stop", action="store_true", help="stop Keelson for the copy instead of copying it while it runs")
+    p.set_defaults(func=cmd_backup)
+
+    p = sub.add_parser("backups", help="list the backups on the data disk")
+    p.set_defaults(func=cmd_backups)
+
+    p = sub.add_parser("restore", help="restore a backup (the newest, unless named)")
+    p.add_argument("file", nargs="?")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser("logs", help="Keelson's or Caddy's log")
+    p.add_argument("service", nargs="?", default="keelson", choices=["keelson", "caddy"])
+    p.add_argument("-f", "--follow", action="store_true")
+    p.add_argument("-n", "--lines", type=int, default=200)
+    p.set_defaults(func=cmd_logs)
+
+    p = sub.add_parser("restart", help="restart Keelson and Caddy, or one of them")
+    p.add_argument("service", nargs="?", choices=["keelson", "caddy"])
+    p.set_defaults(func=cmd_restart)
+
+    p = sub.add_parser("setup-code", help="the code for creating the first admin")
+    p.set_defaults(func=cmd_setup_code)
+
+    p = sub.add_parser("reset-password", help="give a user a one-time password")
+    p.add_argument("username")
+    p.set_defaults(func=cmd_reset_password)
+
+    p = sub.add_parser("sync", help="apply this deployment's settings after deploy.sh or Terraform changed them")
+    p.add_argument("--no-tool", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(func=cmd_sync)
+
+    p = sub.add_parser("bootstrap", help="set the instance up (first boot runs it; safe to run again)")
+    p.set_defaults(func=cmd_bootstrap)
+
+    p = sub.add_parser("wait-ready")  # for deploy.sh; left out of the help
+    p.add_argument("--timeout", type=int, default=1500)
+    p.add_argument("--sync", action="store_true")
+    p.set_defaults(func=cmd_wait_ready)
+
+    p = sub.add_parser("selftest")  # for the repository's tests; left out of the help
+    p.set_defaults(func=cmd_selftest)
+
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 0
+    global LOG
+    if args.command in CHANGES and os.geteuid() == 0:
+        # Closing the Session Manager tab mustn't stop an update halfway.
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        try:
+            LOG = open("/var/log/keelsonctl.log", "a")
+            LOG.write(f"\n--- {now()} keelsonctl {TOOL_VERSION} {' '.join(argv)}\n")
+        except OSError:
+            LOG = None
+    try:
+        return args.func(args)
+    except Failure as e:
+        say(paint("31", f"keelsonctl: {e}"))
+        return 1
+    except KeyboardInterrupt:
+        say("\nStopped.")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

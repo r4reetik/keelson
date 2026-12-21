@@ -268,6 +268,8 @@ export interface UpdateStatus {
   lockedOff: boolean;
   current: string;
   install: InstallKind;
+  /** How this installation is updated, when whoever runs it says (KEELSON_UPDATE_COMMAND): shown in place of the usual steps. */
+  command: string | null;
   /** The release line this version updates within without breaking changes: "0.4", or "1" from 1.0. */
   line: string;
   /** The newest stable release, when it's newer than this one. */

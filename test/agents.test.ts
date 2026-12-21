@@ -15,7 +15,7 @@ const agents = read("AGENTS.md");
 function namedPaths(md: string): string[] {
   const code = [...md.matchAll(/`([^`\s]+)`/g)].map((m) => m[1]);
   const links = [...md.matchAll(/\]\(([^)#\s]+)(?:#[^)]*)?\)/g)].map((m) => m[1]).filter((p) => !/^https?:/.test(p));
-  const repoPath = /^(?:src|web|test|dev|scripts|docs|\.github)\/[\w./-]+$|^[\w.-]+\.(?:md|json)$|^Dockerfile$|^\.nvmrc$/;
+  const repoPath = /^(?:src|web|test|dev|scripts|docs|deploy|\.github)\/[\w./-]+$|^[\w.-]+\.(?:md|json)$|^Dockerfile$|^\.nvmrc$/;
   return [...new Set([...code, ...links])].filter((p) => repoPath.test(p) && !p.includes("*"));
 }
 

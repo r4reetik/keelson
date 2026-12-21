@@ -98,6 +98,13 @@ describe("checker", () => {
     assert.equal(locked.status().enabled, false);
     assert.equal(locked.status().lockedOff, true);
   });
+
+  test("says how this installation is updated when KEELSON_UPDATE_COMMAND names it", () => {
+    const base = { version: "0.4.0", repository: "r4reetik/keelson", install: "docker" as const, enabled: () => true };
+    assert.equal(new UpdateChecker({ ...base, command: " sudo keelsonctl update " }).status().command, "sudo keelsonctl update");
+    assert.equal(new UpdateChecker({ ...base, command: " " }).status().command, null, "blank is unset");
+    assert.equal(new UpdateChecker(base).status().command, null);
+  });
 });
 
 describe("routes", () => {

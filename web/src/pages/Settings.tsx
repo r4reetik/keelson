@@ -264,6 +264,10 @@ function LinksCard({ s, save }: { s: Settings; save: Save }) {
 
 /** How to move to `version`, for the way this copy was installed. */
 function upgradeSteps(u: UpdateStatus, version: string): { text: string; command: string } {
+  if (u.command) {
+    // Set by whoever runs this installation (KEELSON_UPDATE_COMMAND), such as the AWS deployment's keelsonctl.
+    return { text: "This installation has its own way to update. Run this where Keelson runs:", command: u.command };
+  }
   if (u.install === "docker") {
     const sameLine = u.latest?.sameLine;
     return {
@@ -362,10 +366,15 @@ function UpdatesCard({ s, save, locked }: { s: Settings; save: Save; locked: boo
               )}
               {u.inLine && (
                 <p className="text-sm text-kumo-default">
-                  Not ready for {u.latest?.version}? {u.inLine.version} is the newest compatible update on {u.line}:{" "}
-                  <code className="rounded bg-kumo-recessed px-1.5 py-0.5 font-mono text-xs">
-                    {u.install === "docker" ? `ghcr.io/r4reetik/keelson:${u.line}` : `git checkout v${u.inLine.version}`}
-                  </code>{" "}
+                  Not ready for {u.latest?.version}? {u.inLine.version} is the newest compatible update on {u.line}
+                  {u.command ? ". " : ": "}
+                  {!u.command && (
+                    <>
+                      <code className="rounded bg-kumo-recessed px-1.5 py-0.5 font-mono text-xs">
+                        {u.install === "docker" ? `ghcr.io/r4reetik/keelson:${u.line}` : `git checkout v${u.inLine.version}`}
+                      </code>{" "}
+                    </>
+                  )}
                   <Link href={u.inLine.url} target="_blank" rel="noreferrer">
                     Notes
                   </Link>

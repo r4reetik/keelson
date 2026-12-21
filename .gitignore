@@ -6,3 +6,12 @@ coverage/
 CLAUDE.local.md
 .claude/settings.local.json
 .claude/worktrees/
+
+# deploy.sh: your answers and Terraform's state (deploy/aws/README.md), never committed
+deploy/aws/deployments/
+deploy/aws/terraform/.terraform/
+deploy/aws/terraform/terraform.tfstate*
+deploy/aws/terraform/*_override.tf
+# Terraform's lock file too: deploy.sh runs on many platforms, and a lock file made on one changes on the others.
+# Terraform still checks HashiCorp's signature on the provider every time it installs it.
+deploy/aws/terraform/.terraform.lock.hcl

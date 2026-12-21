@@ -67,6 +67,13 @@ docker compose pull && docker compose up -d
 Image-update tools that watch a registry (Watchtower and similar, or Renovate if you deploy from a Git
 repository) work the same way; point them at the line tag, not `:latest`.
 
+## On the AWS deployment
+
+An instance set up with [deploy/aws](../deploy/aws/README.md) takes compatible updates every night by itself, and
+goes back to the version before when the new one doesn't answer. `sudo keelsonctl update` takes them now, and offers
+the next release line with its release notes; it backs up the database first and restores it if the new version
+doesn't start. `sudo keelsonctl rollback` goes back to the version before the last update.
+
 ## What happens on upgrade
 
 On start, Keelson applies any database migrations the new version brings, in order, so you can skip

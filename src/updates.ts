@@ -77,6 +77,8 @@ export interface UpdateCheckerOptions {
   /** "owner/name" on GitHub; null turns checking off (a fork without a repository). */
   repository: string | null;
   install: InstallKind;
+  /** KEELSON_UPDATE_COMMAND: how this installation is updated, such as `sudo keelsonctl update` on the AWS deployment. */
+  command?: string | null;
   /** Read on every check, so the Settings switch applies without a restart. */
   enabled: () => boolean;
   /** Switched off by KEELSON_UPDATE_CHECK=off, whatever Settings says. */
@@ -96,6 +98,7 @@ export class UpdateChecker {
       lockedOff: !!o.lockedOff,
       current: o.version,
       install: o.install,
+      command: o.command?.trim() || null,
       line: releaseLine(o.version),
       latest: null,
       inLine: null,

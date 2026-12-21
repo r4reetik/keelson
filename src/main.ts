@@ -127,6 +127,7 @@ export async function start(o: StartOptions): Promise<Running> {
           version: VERSION,
           repository: REPOSITORY,
           install: installKind(),
+          command: env("UPDATE_COMMAND"),
           lockedOff: env("UPDATE_CHECK") === "off",
           enabled: () => repo.settings.get().updates.check,
           log: log.info,

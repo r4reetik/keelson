@@ -58,6 +58,19 @@ on, that page asks for the setup code Keelson prints when it starts (`docker com
 reaches the address first can't take it over. The code works once; a restart before the admin exists prints a new
 one. Create the admin before you share the address.
 
+## On AWS, with one script
+
+[deploy/aws](../deploy/aws/README.md) sets Keelson up on one EC2 instance in your AWS account from a few questions:
+Docker, Caddy in front of Keelson with a Let's Encrypt certificate at your own hostname (every request is HTTPS, and
+Keelson's port is never published), a data disk with daily snapshots, and the instance role Keelson can scan AWS with.
+Ubuntu and Docker update themselves, Keelson takes compatible updates every night with a way back, and `keelsonctl` on
+the instance diagnoses and fixes what it knows goes wrong, such as a disk filling as Docker sees it while the system
+has room.
+
+```bash
+cd deploy/aws && ./deploy.sh
+```
+
 The admin then adds people on the **Users** page, choosing a role for each (viewer, analyst, manager or admin; the
 [README](../README.md#users-and-roles) says what each can do). Keelson gives each new person a one-time password,
 shown once, for the admin to hand over; the person chooses their own password when they first sign in. Resetting a
@@ -119,6 +132,7 @@ keelson.example.com {
 | | `KEELSON_ALLOWED_HOSTS` | | Extra names for this machine when Keelson listens on loopback, comma-separated |
 | | `KEELSON_LOG=json` | text | Log one JSON object per line, for log collectors |
 | | `KEELSON_UPDATE_CHECK=off` | on | Never check GitHub for new releases, whatever Settings say |
+| | `KEELSON_UPDATE_COMMAND` | | The command that updates this installation, which Settings → Updates shows in place of the usual steps. The AWS deployment sets it to `sudo keelsonctl update` |
 | | `KEELSON_EXPLOIT_DATA=off` | on | Never read the three public files that say how likely a vulnerability in an image or on a server is to be exploited: FIRST's EPSS scores (`epss.empiricalsecurity.com`) and the CVEs Metasploit and nuclei-templates cover (`raw.githubusercontent.com`). They are read once a day once images or servers are scanned, kept under `tools` in the data folder, and listed with where each comes from under Settings. Without them attack paths count no public exploit. CISA's list of known exploited vulnerabilities is still read |
 | | `KEELSON_ADDRESS_LISTS=off` | on | Never read the address ranges vendors publish (AWS, Google, GitHub, Zscaler, Netskope, Datadog and others) for known addresses' labels. They are read once a day from each vendor's own file, kept under `tools` in the data folder, and listed with where each comes from on the Known addresses page |
 | | `KEELSON_AMASS` | `amass` on the `PATH` | Path to the [OWASP Amass](https://owasp.org/www-project-amass/) 5 binary Sonar runs, or `off` to never run it. The Docker image includes it, on its `PATH` |

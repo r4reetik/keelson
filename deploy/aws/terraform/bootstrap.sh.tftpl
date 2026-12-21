@@ -1,0 +1,35 @@
+#!/bin/bash
+# Keelson's first boot on EC2, made by deploy/aws/terraform (see deploy/aws/README.md). It installs the AWS CLI, fetches
+# keelsonctl from this deployment's bucket and lets it do the rest. Everything is logged to
+# /var/log/keelson-bootstrap.log; `sudo keelsonctl doctor` says what went wrong if it stopped.
+set -uo pipefail
+exec > >(tee -a /var/log/keelson-bootstrap.log) 2>&1
+echo "Keelson bootstrap started at $(date -u +%FT%TZ)"
+
+install -d -m 0755 /etc/keelson
+cat >/etc/keelson/source.json <<'EOF'
+{"bucket": "${bucket}", "region": "${region}"}
+EOF
+
+# The network can drop for a moment while the Elastic IP takes over the address the instance started with.
+retry() {
+  for _ in $(seq 1 30); do
+    "$@" && return 0
+    echo "Trying again in 10 seconds: $*"
+    sleep 10
+  done
+  return 1
+}
+
+if ! command -v aws >/dev/null && [ ! -x /snap/bin/aws ]; then
+  retry snap wait system seed.loaded
+  retry snap install aws-cli --classic || { echo "Couldn't install the AWS CLI from the Snap Store."; exit 1; }
+fi
+AWS=$(command -v aws || echo /snap/bin/aws)
+retry "$AWS" s3 cp --only-show-errors --region "${region}" "s3://${bucket}/keelsonctl" /usr/local/bin/keelsonctl.new || {
+  echo "Couldn't fetch keelsonctl from s3://${bucket}. Check the instance role's read-deploy-files policy."
+  exit 1
+}
+install -m 0755 /usr/local/bin/keelsonctl.new /usr/local/bin/keelsonctl
+rm -f /usr/local/bin/keelsonctl.new
+exec /usr/local/bin/keelsonctl bootstrap
