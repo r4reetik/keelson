@@ -1,4 +1,4 @@
-import { Badge, Table, Link } from "@cloudflare/kumo";
+import { Badge, Table, Link, cn } from "@cloudflare/kumo";
 import { ArrowSquareOutIcon } from "@phosphor-icons/react";
 import { useScanStatusPart, useScopedApi, useShell } from "../shell.tsx";
 import { usePaged } from "../components/paging.tsx";
@@ -138,11 +138,13 @@ export function ScansPage() {
               {coverage.map((c) => (
                 // Platforms share labels ("Repositories" is GitHub's, GitLab's and Gitea's): the platform is part of the key.
                 <Table.Row key={`${c.provider ?? ""}|${c.label}`}>
-                  <Table.Cell className="whitespace-nowrap">{c.label}</Table.Cell>
+                  <Table.Cell className="min-w-56">{c.label}</Table.Cell>
                   <Table.Cell className="whitespace-nowrap">
                     <Flag value={c.ok} on={multi ? "Readable in all" : "Readable"} off={`Not readable${c.status ? ` (${c.status})` : ""}`} />
                   </Table.Cell>
-                  <Table.Cell className="max-w-xl text-sm text-kumo-subtle">{c.ok ? "—" : <CoverageFixes c={c} install={session.install} />}</Table.Cell>
+                  <Table.Cell className={cn("max-w-xl text-sm text-kumo-subtle", !c.ok && "min-w-sm")}>
+                    {c.ok ? "—" : <CoverageFixes c={c} install={session.install} />}
+                  </Table.Cell>
                 </Table.Row>
               ))}
             </Table.Body>
@@ -178,7 +180,7 @@ function CoverageFixes({ c, install }: { c: Coverage; install: InstallKind }) {
         </span>
       ) : null}
       {c.message && (
-        <span className="truncate" title={c.message}>
+        <span className="line-clamp-3 break-words" title={c.message}>
           {/* Only the platform's own answers are quoted as the platform's; a scanner's error is Keelson's or the scanner's. */}
           {fix.kind === "credential" ? `${info.label} said: ` : ""}
           {c.message}

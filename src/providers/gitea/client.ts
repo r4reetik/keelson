@@ -23,6 +23,8 @@ export type Json = any;
 
 const TIMEOUT_MS = 30_000;
 const MAX_IN_FLIGHT = 6;
+/** The longest message a coverage gap keeps: room for the names it lists (files zizmor couldn't audit, installed Apps). */
+const MAX_GAP_MESSAGE = 1000;
 /** The most Gitea gives per page unless its administrator changed MAX_RESPONSE_ITEMS; the instance is asked (#pageSize). */
 const PAGE = 50;
 
@@ -174,7 +176,7 @@ export class GiteaClient {
             permission,
             ok: false,
             status: (err as GiteaError)?.status || 0,
-            message: String((err as Error)?.message || err).slice(0, 200),
+            message: String((err as Error)?.message || err).slice(0, MAX_GAP_MESSAGE),
           },
     );
   }

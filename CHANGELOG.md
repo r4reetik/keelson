@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **One workflow file no longer turns off ten checks for the whole organization.** zizmor, which reads workflows on GitHub and Gitea, stops at YAML that GitHub accepts and a strict parser doesn't, most often quoted text over several lines that closes at its key's own indent. Data coverage then said "zizmor failed: input is not valid YAML", and its checks were skipped in every repository. Keelson now gives zizmor the same file indented the way it asks, so the file is checked too. If zizmor still can't read a file, data coverage names it and every other file is checked.
+- **Keelson's own workflow checks read past such text.** They stopped at the same line and missed the jobs below it, so a workflow that lets outsiders run code there could pass. The next scan reads every workflow again, and may report findings (`GAC-006`, `GAC-007`, `TEA-001`, `TEA-002`) it missed before.
+- **Data coverage names the installed GitHub Apps it could read** when GitHub returns one with no details, so you can tell which one is missing on the organization's GitHub Apps page.
+- **"What to do" in the Data coverage table stays on screen in All accounts.** Long source names now wrap, and a message shows up to three lines instead of one.
+
 ## 0.27.4
 
 - **Add accounts says why a platform refused, not only what is needed.** A data source that couldn't be read showed what it needs even when you had already given it. It now also shows the platform's own answer, on every platform.

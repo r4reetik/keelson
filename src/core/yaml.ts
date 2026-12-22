@@ -47,10 +47,31 @@ export function parseYaml(text: string): YamlNode | null {
   return new Reader(text).document();
 }
 
+/**
+ * The same document with every line that continues quoted text or a flow collection indented further than its key.
+ * YAML asks for that; GitHub doesn't, and closes such text at the key's own indent just as well, while a stricter
+ * parser gives up on the file. The space at the start of those lines means nothing, so what the document says stays
+ * the same, and so does the line everything is on. Throws as parseYaml does.
+ */
+export function indentWrapped(text: string): string {
+  const reader = new Reader(text);
+  reader.document();
+  // Lines at the even places, and the line break that follows each at the odd ones.
+  const parts = text.split(/(\r\n?|\n)/);
+  for (const [line, least] of reader.wrapped) {
+    const raw = parts[line * 2];
+    const space = /^[ \t]*/.exec(raw)![0];
+    if (space.length < least || space.includes("\t")) parts[line * 2] = " ".repeat(least) + raw.slice(space.length);
+  }
+  return parts.join("");
+}
+
 class Reader {
   private lines: string[];
   private i = 0;
   private anchors = new Map<string, YamlNode | null>();
+  /** Lines (from 0) that continue quoted text or a flow collection begun above, with the least indent YAML asks of each. */
+  readonly wrapped = new Map<number, number>();
 
   constructor(text: string) {
     this.lines = text.replace(/\r\n?/g, "\n").replace(/\t/g, "  ").split("\n");
@@ -159,7 +180,7 @@ class Reader {
       return keep(null);
     }
     if (/^[|>]/.test(rest)) return keep(this.block(rest, ind, at));
-    if (rest.startsWith("[") || rest.startsWith("{")) return keep(this.flow(rest, at));
+    if (rest.startsWith("[") || rest.startsWith("{")) return keep(this.flow(rest, ind, at));
     if (rest.startsWith('"') || rest.startsWith("'")) return keep(this.quoted(rest, ind, at));
     return keep(this.plain(rest, ind, at));
   }
@@ -195,13 +216,13 @@ class Reader {
   private quoted(start: string, ind: number, at: number): YamlScalar {
     const q = start[0];
     let text = start;
-    // A quoted scalar may continue on the lines below until its closing quote.
-    while (closingQuote(text, q) < 0 && this.i < this.lines.length && (indentOf(this.lines[this.i]) > ind || !this.lines[this.i].trim())) {
-      text += ` ${this.lines[this.i].trim()}`;
-      this.i++;
-    }
+    // A quoted scalar continues on the lines below until its closing quote, however little they are indented: GitHub
+    // reads one that closes at its key's own indent. Stopping there dropped the rest of the file, jobs included, unseen.
+    while (closingQuote(text, q) < 0 && this.i < this.lines.length) text += ` ${this.wrap(ind)}`;
     const end = closingQuote(text, q);
-    const body = end < 0 ? text.slice(1) : text.slice(1, end);
+    // A quote never closed: the file isn't YAML a runner would accept, so nothing is read from it.
+    if (end < 0) throw new SyntaxError(`Unclosed quote on line ${at + 1}`);
+    const body = text.slice(1, end);
     return { kind: "scalar", line: at + 1, textLine: at + 1, value: q === "'" ? body.replace(/''/g, "'") : unescapeDouble(body) };
   }
 
@@ -223,12 +244,17 @@ class Reader {
     return { kind: "scalar", line: at + 1, textLine: at + 1, value: parts.join(" ").trim() };
   }
 
-  private flow(start: string, at: number): YamlNode | null {
+  /** The next line, as one that continues what began at `ind`, without the space around it. */
+  private wrap(ind: number): string {
+    const line = this.lines[this.i].trim();
+    if (line) this.wrapped.set(this.i, ind + 1);
+    this.i++;
+    return line;
+  }
+
+  private flow(start: string, ind: number, at: number): YamlNode | null {
     let text = cutFlowComment(start);
-    while (!balanced(text) && this.i < this.lines.length) {
-      text += ` ${cutFlowComment(this.lines[this.i].trim())}`;
-      this.i++;
-    }
+    while (!balanced(text) && this.i < this.lines.length) text += ` ${cutFlowComment(this.wrap(ind))}`;
     // A bracket never closed: the file isn't YAML a runner would accept, so nothing is read from it.
     if (!balanced(text)) throw new SyntaxError(`Unclosed flow collection on line ${at + 1}`);
     const p = new Flow(text, at + 1);

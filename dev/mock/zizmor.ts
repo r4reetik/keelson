@@ -21,6 +21,10 @@ export interface MockZizmorOptions {
   garbled?: boolean;
   /** Fail as the real one does when it can't run. */
   fail?: string;
+  /** Files (regex on the path) whose run fails, as when zizmor crashes on one, while it works for others. */
+  failOn?: RegExp;
+  /** Files (regex on the path) its YAML parser refuses whatever is done to them. */
+  refuse?: RegExp;
   /** The version it says it is. */
   version?: string;
   /** Called with each run's folder, arguments' files and whether it was strict, to check what zizmor is given. */
@@ -122,6 +126,23 @@ function hitsIn(path: string, text: string): Hit[] | null {
   return hits;
 }
 
+/**
+ * Whether zizmor's second YAML parser would refuse a file GitHub reads: quoted text that goes on, or closes, on a line
+ * indented no further than its key. The real one then ends the whole run with an error, strict or not.
+ */
+function strictlyInvalid(text: string): boolean {
+  const lines = text.split("\n");
+  return lines.some((line, row) => {
+    const m = /^(\s*(?:-\s+)?)[\w-]+:\s+(["'])(.*)$/.exec(line);
+    if (!m || m[3].includes(m[2])) return false;
+    for (let k = row + 1; k < lines.length; k++) {
+      if (lines[k].trim() && /^\s*/.exec(lines[k])![0].length <= m[1].length) return true;
+      if (lines[k].includes(m[2])) return false;
+    }
+    return false;
+  });
+}
+
 /** One finding as zizmor prints it. */
 function finding(path: string, lines: string[], h: Hit) {
   const location = (kind: "Primary" | "Related", row: number, annotation: string) => ({
@@ -145,11 +166,15 @@ function finding(path: string, lines: string[], h: Hit) {
 }
 
 /** What the stand-in prints for these files of `dir`: "" when it audited nothing. */
-export function mockZizmor(dir: string, files: string[], strict: boolean): string {
+export function mockZizmor(dir: string, files: string[], strict: boolean, refuse?: RegExp): string {
   const out: unknown[] = [];
   let audited = 0;
   for (const path of files) {
     const text = readFileSync(join(dir, path), "utf8");
+    if (refuse?.test(path) || strictlyInvalid(text)) {
+      if (strict) return "";
+      throw new ZizmorError("zizmor failed: 2: input is not valid YAML: error at line 1, column 1", "zizmor's YAML parser refuses it");
+    }
     const hits = hitsIn(path, text);
     if (!hits) {
       if (strict) return "";
@@ -180,7 +205,8 @@ export function installMockZizmor(o?: MockZizmorOptions): () => void {
     zizmor.audit = async (_bin, dir, files, strict) => {
       current.onAudit?.({ dir, files: [...files], strict });
       if (current.fail) throw new ZizmorError(current.fail);
-      return current.garbled ? "No findings to report. Good job!\n" : mockZizmor(dir, files, strict);
+      if (files.some((f) => current.failOn?.test(f))) throw new ZizmorError("zizmor failed: exit code 101");
+      return current.garbled ? "No findings to report. Good job!\n" : mockZizmor(dir, files, strict, current.refuse);
     };
     restoreReal = () => {
       Object.assign(zizmor, real);

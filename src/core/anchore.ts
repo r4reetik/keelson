@@ -110,7 +110,14 @@ export async function runChild(
     cwd,
     okCodes = [0],
     fail = (m: string) => new Error(m),
-  }: { seconds: number; env?: Record<string, string>; cwd?: string; okCodes?: number[]; fail?: (message: string) => Error },
+  }: {
+    seconds: number;
+    env?: Record<string, string>;
+    cwd?: string;
+    okCodes?: number[];
+    /** Makes the error of a failed run, from its message and, when the scanner itself ended it, its exit code and what it printed. */
+    fail?: (message: string, ended?: { code: number | null; stderr: string }) => Error;
+  },
 ): Promise<string> {
   const home = await tempFolder(name.toLowerCase());
   const childEnv: NodeJS.ProcessEnv = {
@@ -170,7 +177,7 @@ export async function runChild(
         if (timedOut) return reject(fail(`${name} didn't finish within ${Math.round(seconds / 60)} minutes.`));
         if (size > MAX_OUTPUT) return reject(fail(`${name}'s output was larger than Keelson reads.`));
         if (code != null && okCodes.includes(code)) return resolve(Buffer.concat(out).toString("utf8"));
-        reject(fail(`${name} failed: ${lastError(err) || `exit code ${code}`}`));
+        reject(fail(`${name} failed: ${lastError(err) || `exit code ${code}`}`, { code, stderr: err }));
       });
     });
   } finally {

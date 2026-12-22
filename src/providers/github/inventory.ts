@@ -67,11 +67,22 @@ export async function collectGithub(
     client.list<Json>("installations", `/orgs/${org}/installations`, {
       key: "installations",
       // Each App is judged on its own, so one GitHub says nothing about doesn't keep the others from being judged.
-      empty: (n, total) =>
+      // The ones it does describe are named, so the other can be told apart on the organization's own list.
+      empty: (n, total, described) =>
         client.note(
           "emptyApps",
           false,
-          new Error(`GitHub returned ${n} of ${total} installed Apps with no details, so Keelson can't check ${n === 1 ? "it" : "them"}.`),
+          new Error(
+            `GitHub returned ${n} of ${total} installed Apps with no details, so Keelson can't check ${n === 1 ? "it" : "them"}.${
+              described.length
+                ? ` The ones it described: ${described
+                    .map((a) => String(a.app_slug ?? ""))
+                    .filter(Boolean)
+                    .sort()
+                    .join(", ")}.`
+                : ""
+            }`,
+          ),
         ),
     }),
     readForkPrs(client),

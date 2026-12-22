@@ -439,7 +439,13 @@ describe("an entry GitHub leaves empty (null) in a list", () => {
     assert.ok(findings.some((f) => f.checkId === "GHK-004" && f.resource === "mock-ci"));
     assert.deepEqual(
       gaps.map((g) => [g.key, g.message, g.skippedChecks]),
-      [["emptyApps", "GitHub returned 1 of 4 installed Apps with no details, so Keelson can't check it.", []]],
+      [
+        [
+          "emptyApps",
+          "GitHub returned 1 of 4 installed Apps with no details, so Keelson can't check it. The ones it described: keelson-mock-org, mock-ci, mock-linter.",
+          [],
+        ],
+      ],
     );
     // No permission fixes it, so nobody is sent to replace the App.
     assert.equal(coverageFix(gaps[0]).kind, "none");

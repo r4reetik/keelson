@@ -4,7 +4,7 @@
 // the Add accounts flow.
 
 import type { GiteaClient } from "./client.ts";
-import { toolNeed } from "../../shared/tools.ts";
+import { toolNeed, UNAUDITED_NEED } from "../../shared/tools.ts";
 
 export interface GiteaSource {
   label: string;
@@ -62,6 +62,11 @@ const DEFS = {
   zizmor: {
     label: "Risky patterns in workflows and composite actions (zizmor)",
     permission: toolNeed("zizmor"),
+  },
+  // Its own source, which no check requires: every file zizmor could audit is still judged.
+  zizmorFiles: {
+    label: "Workflows and composite actions zizmor couldn't audit",
+    permission: UNAUDITED_NEED,
   },
   anonymous: {
     label: "Whether the instance shows public repositories without signing in",

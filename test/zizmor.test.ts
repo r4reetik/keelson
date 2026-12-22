@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { auditFiles, reduceZizmor, zizmor, zizmorArgs, ZizmorError, zizmorPath } from "../src/core/zizmor.ts";
+import { auditFiles, reduceZizmor, refusal, zizmor, zizmorArgs, ZizmorError, zizmorPath } from "../src/core/zizmor.ts";
 import { reportZizmor, zizmorCheckMeta, type ZizmorCheckIds } from "../src/core/zizmor-checks.ts";
 import { reportWorkflows, type WorkflowInput, type WorkflowTarget } from "../src/core/workflow-checks.ts";
 import { readWorkflow } from "../src/core/workflows.ts";
@@ -17,7 +17,7 @@ import type { EvalInput } from "../src/core/checks/define.ts";
 import type { DependencyInventory } from "../src/core/sbom/index.ts";
 import { ZIZMOR_AUDITS, type ZizmorAudit, type ZizmorFinding, type ZizmorLevel, type ZizmorScan } from "../src/shared/zizmor.ts";
 import { isPlatformDetector } from "../src/shared/detectors.ts";
-import { SCANNER_TOOLS, toolNeed } from "../src/shared/tools.ts";
+import { coverageFix, SCANNER_TOOLS, toolNeed, UNAUDITED_NEED } from "../src/shared/tools.ts";
 import { installMockZizmor, MOCK_ZIZMOR_VERSION, mockZizmor } from "../dev/mock/zizmor.ts";
 import { Scanner } from "../src/scanner.ts";
 import { Repo } from "../src/store/repo.ts";
@@ -111,6 +111,49 @@ describe("running zizmor", () => {
       // Its findings never change the exit code (--no-exit-codes), so 14 is a failure, not "found something".
       await assert.rejects(() => zizmor.audit(script(dir, "fourteen", "echo '[]'; exit 14"), dir, ["a.yml"], true), ZizmorError);
       assert.equal(await zizmor.version(script(dir, "mute", "exit 1")), null);
+    } finally {
+      done();
+    }
+  });
+
+  test("a file it can't load or audit is told apart from zizmor not working, and nothing the file says is kept", async () => {
+    // As 1.33.1 prints it for a workflow GitHub runs (zizmorcore/zizmor#2586), on a run that isn't strict.
+    const yaml = (at: string) =>
+      [
+        "\u001b[1m\u001b[31mfatal\u001b[0m: no audit was performed",
+        "error: failed to load file://./.github/workflows/renovate.yml as workflow",
+        "  |",
+        "  = help: this typically indicates a bug in zizmor; please report it",
+        "",
+        "Caused by:",
+        "    0: failed to load file://./.github/workflows/renovate.yml as workflow",
+        "    1: failed to load internal pathing document",
+        `    2: input is not valid YAML: error at ${at}`,
+      ].join("\n");
+    assert.equal(refusal(1, yaml("line 1, column 1")), "zizmor's YAML parser refuses it");
+    assert.equal(refusal(1, yaml("line 12, column 3")), "zizmor's YAML parser refuses it at line 12");
+    assert.equal(
+      refusal(1, "Caused by:\n    0: failed to load file://./a.yml as workflow\n    1: unknown variant `mock-secret-text`"),
+      "zizmor couldn't load it",
+    );
+    assert.equal(
+      refusal(1, "fatal: no audit was performed\n'cache-poisoning' audit failed on file://./a.yml\n\nCaused by:\n    mock-secret-text"),
+      "zizmor's cache-poisoning audit failed on it",
+    );
+    assert.equal(refusal(1, "fatal: no audit was performed\nfailed to load audit rules"), null, "zizmor itself");
+    assert.equal(refusal(101, yaml("line 1, column 1")), null, "a crash");
+
+    const { dir, done } = folder();
+    try {
+      const bin = script(dir, "refuses", `cat >&2 <<'EOF'\n${yaml("line 1, column 1")}\nEOF\nexit 1`);
+      await assert.rejects(
+        () => zizmor.audit(bin, dir, ["a.yml"], false),
+        (e) => e instanceof ZizmorError && e.refused === "zizmor's YAML parser refuses it",
+      );
+      await assert.rejects(
+        () => zizmor.audit(script(dir, "crashes", "exit 101"), dir, ["a.yml"], false),
+        (e) => e instanceof ZizmorError && e.refused === null,
+      );
     } finally {
       done();
     }
@@ -670,6 +713,66 @@ describe("a GitHub scan with zizmor", () => {
     assert.match(missing.error ?? missing.message ?? JSON.stringify(missing), /isn't installed where Keelson runs/);
   });
 
+  // GitHub runs this; zizmor's YAML parser refuses it because the list closes at its key's own indent.
+  const WRAPPED = [
+    "on: push",
+    "jobs:",
+    "  a:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - uses: mock-actions/renovate@v1",
+    "        env:",
+    "          RULES: '[",
+    '            {"host": "registry.example.com"}',
+    "          ]'",
+    "          ACTIONS_ALLOW_UNSECURE_COMMANDS: true",
+    "",
+  ].join("\n");
+  const WRAPPED_PATH = ".github/workflows/renovate.yml";
+  const gapOf = (snap: any, key: string) => snap.coverage.find((c: any) => c.key === key && !c.ok);
+
+  test("a file whose YAML only GitHub accepts is audited all the same, at the lines it has there", async () => {
+    // One such file in one repository skipped all ten checks for a real organization (2026-12-22).
+    const { snap, findings } = await githubScan({ files: { web: { [WRAPPED_PATH]: WRAPPED } } });
+    assert.deepEqual([gapOf(snap, "zizmor"), gapOf(snap, "zizmorFiles")], [undefined, undefined]);
+    const found = findings.find((x) => x.checkId === "GAC-009" && x.resource === `web/${WRAPPED_PATH}`)!;
+    assert.ok(found.evidence?.chain?.some((s) => s.value.includes("insecure-commands at line 11 ")));
+  });
+
+  test("a file it can't be made to load is named, and every other file is still judged", async () => {
+    const o = { files: { web: { [WRAPPED_PATH]: WRAPPED } }, zizmor: { refuse: /renovate\.yml$/ } };
+    const first = await githubScan(o);
+    const usual = await githubScan();
+    const ids = zizmorIds("github");
+    const of = (list: typeof usual.findings) => list.filter((x) => ids.includes(x.checkId as never)).map((x) => `${x.checkId} ${x.resource}`);
+    assert.ok(of(usual.findings).length);
+    assert.deepEqual(of(first.findings), of(usual.findings));
+    for (const id of ids) assert.equal(first.snap.checks[id]?.evaluated, usual.snap.checks[id]?.evaluated, `${id}: the file isn't passed either`);
+    // Kept with the audit, so the next scan says it too without running zizmor again.
+    let runs = 0;
+    const again = await githubScan({ ...o, zizmor: { ...o.zizmor, onAudit: () => runs++ } }, first.ctx);
+    assert.equal(runs, 0);
+    for (const { snap } of [first, again]) {
+      assert.equal(gapOf(snap, "zizmor"), undefined);
+      const gap = gapOf(snap, "zizmorFiles");
+      assert.equal(gap.message, `Not audited: web/${WRAPPED_PATH} (zizmor's YAML parser refuses it).`);
+      assert.equal(gap.permission, UNAUDITED_NEED);
+      assert.deepEqual(gap.skippedChecks, []);
+      assert.equal(coverageFix(gap).kind, "none", "nobody is sent to replace the App");
+    }
+  });
+
+  test("when it fails on one repository only, the others are judged, and the next scan tries that one again", async () => {
+    const { snap, findings, ctx } = await githubScan({ zizmor: { failOn: /release\.yml$/ } });
+    assert.equal(gapOf(snap, "zizmor"), undefined);
+    assert.equal(gapOf(snap, "zizmorFiles").message, "Not audited: every workflow in api (zizmor failed: exit code 101).");
+    assert.ok(findings.some((x) => x.checkId === "GAC-014" && x.zone === "web"));
+    const given: string[] = [];
+    const next = await githubScan({ zizmor: { onAudit: (r) => given.push(...r.files) } }, ctx);
+    assert.deepEqual(given, [".github/workflows/release.yml"]);
+    assert.equal(gapOf(next.snap, "zizmorFiles"), undefined);
+  });
+
   test("zizmor installed later audits what was already cached, without making an SBOM again", async () => {
     const first = await githubScan({ zizmor: { missing: true } });
     let syft = 0;
@@ -735,6 +838,16 @@ describe("Gitea and GitLab", () => {
       assert.ok(out.evaluation.findings.some((x) => x.checkId === "TEA-001" && !x.pass));
     } finally {
       without();
+    }
+    const refusing = installMockGitea({ zizmor: { refuse: /release\.yml$/ } });
+    try {
+      const out = await gitea.scan(scanInput(accountRepo(MOCK_GITEA_ACCOUNT, "gitea"), MOCK_GITEA_ACCOUNT, MOCK_GITEA_TOKEN));
+      assert.ok(out.coverage.find((c) => c.key === "zizmor")!.ok);
+      assert.match(out.coverage.find((c) => c.key === "zizmorFiles")!.message!, /^Not audited: web\/\.gitea\/workflows\/release\.yml /);
+      const judged = out.evaluation.results.filter((r) => zizmorIds("gitea").includes(r.checkId as never)).map((r) => r.resource);
+      assert.ok(judged.length && !judged.some((r) => r.endsWith("release.yml")), "the others are judged, and it isn't passed");
+    } finally {
+      refusing();
     }
   });
 

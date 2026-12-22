@@ -227,7 +227,7 @@ export function codeHost(client: GitlabClient, projects: Pick<GitlabProject, "id
     coverage: { get: () => client.coverage.get("projects") },
     // GitLab runs its own CI, not Actions workflows: zizmor has nothing to audit here, and isn't run.
     actions: false,
-    note: (source, ok, err) => source !== "zizmor" && client.note(source, ok, err),
+    note: (source, ok, err) => source !== "zizmor" && source !== "zizmorFiles" && client.note(source, ok, err),
     async raw(path) {
       const m = /^\/repos\/.+?\/([^/]+)\/(git\/trees\/|git\/blobs\/|languages$)(.*)$/.exec(path);
       const project = m ? byName.get(decodeURIComponent(m[1])) : undefined;

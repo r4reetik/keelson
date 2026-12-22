@@ -411,7 +411,7 @@ permissions. An image a workload runs from a public package is scanned by the cl
 | Organization owners | Organization permissions → Members: Read-only | GID-004 |
 | Actions permissions | Organization permissions → Administration: Read-only | GAC-001, GAC-002, GAC-003 |
 | Organization webhooks | Organization permissions → Webhooks: Read-only | GHK-001, GHK-002 |
-| Installed GitHub Apps that GitHub gives no details for | a look at the organization's Settings → GitHub Apps page: no permission makes GitHub tell Keelson more about them | Supporting data for other checks |
+| Installed GitHub Apps that GitHub gives no details for | a look at the organization's Settings → GitHub Apps page, for the App not named here (no permission makes GitHub describe it) | Supporting data for other checks |
 | Installed GitHub Apps | Organization permissions → Administration: Read-only | GHK-004 |
 | Workflow policy for fork pull requests | Organization permissions → Administration: Read-only | GAC-004 |
 | Self-hosted runners and runner groups | Organization permissions → Self-hosted runners: Read-only | GAC-005 |
@@ -436,6 +436,7 @@ permissions. An image a workload runs from a public package is scanned by the cl
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | GDP-001, GDP-002, GDP-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | GLI-001 |
 | Risky patterns in workflows and composite actions (zizmor) | zizmor: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_ZIZMOR | GAC-008, GAC-009, GAC-010, GAC-011, GAC-012, GAC-013, GAC-014, GAC-015, GAC-016, GAC-017 |
+| Workflows and composite actions zizmor couldn't audit | a look at the files named here (zizmor loads only strict YAML, and GitHub accepts more) | Supporting data for other checks |
 | Secret scanning alerts | Repository permissions → Secret scanning alerts: Read-only | GSC-003 |
 
 ## GitLab
@@ -507,6 +508,7 @@ runs, when installed, and aren't token scopes.
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | TED-001, TED-002, TED-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | TED-006 |
 | Risky patterns in workflows and composite actions (zizmor) | zizmor: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_ZIZMOR | TEA-003, TEA-004, TEA-005, TEA-006, TEA-007, TEA-008, TEA-009, TEA-010, TEA-011 |
+| Workflows and composite actions zizmor couldn't audit | a look at the files named here (zizmor loads only strict YAML, and GitHub accepts more) | Supporting data for other checks |
 | Whether the instance shows public repositories without signing in | None: one request without the token | TER-001 |
 
 ## Internet (Sonar)

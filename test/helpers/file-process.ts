@@ -19,17 +19,24 @@ import { SCANNER_TOOLS } from "../../src/shared/tools.ts";
 /** A process, as `ps` shows it. */
 export type Left = { pid: number; ppid: number; command: string };
 
-/** Every running process, from `ps` (macOS and Linux), without `ps` itself. Exited ones that haven't been reaped yet
- *  (Z) are left out: there is nothing left to kill. */
+/** The processes in what `ps` printed, without the one numbered `self`. Exited ones that haven't been reaped yet (Z) are
+ *  left out, and so are ones macOS says are on their way out (E among the letters of their state): there is nothing left
+ *  to kill. The `ps` run a moment before is often still one of those on a busy machine, and counting it failed files,
+ *  and with them a check or a release, that had left nothing behind. */
+export function running(printed: string, self?: number): Left[] {
+  return printed
+    .split("\n")
+    .map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line))
+    .filter((m): m is RegExpExecArray => m !== null && !/^Z|E/.test(m[3]) && Number(m[1]) !== self)
+    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[4] }));
+}
+
+/** Every running process, from `ps` (macOS and Linux), without `ps` itself. */
 export function processes(): Left[] {
   const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid=,stat=,command="], { encoding: "utf8" });
   if (ps.error) throw ps.error;
   if (ps.status !== 0) throw new Error(`ps exited with ${ps.status ?? ps.signal}`);
-  return ps.stdout
-    .split("\n")
-    .map((line) => /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line))
-    .filter((m): m is RegExpExecArray => m !== null && m[3][0] !== "Z" && Number(m[1]) !== ps.pid)
-    .map((m) => ({ pid: Number(m[1]), ppid: Number(m[2]), command: m[4] }));
+  return running(ps.stdout, ps.pid);
 }
 
 /** Every process below `root`, children before their own children. */

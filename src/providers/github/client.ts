@@ -25,6 +25,8 @@ export const GITHUB_API = "https://api.github.com";
 const MAX_IN_FLIGHT = 8;
 const TIMEOUT_MS = 30_000;
 const MAX_WAIT_MS = 60_000;
+/** The longest message a coverage gap keeps: room for the names it lists (files zizmor couldn't audit, installed Apps). */
+const MAX_GAP_MESSAGE = 1000;
 const API_VERSION = "2022-11-28";
 /** A raw GitHub payload; inventory.ts turns it into the typed shapes in types.ts. */
 export type Json = any;
@@ -220,7 +222,7 @@ export class GithubClient {
       max = 10_000,
       absent,
       empty,
-    }: { key?: string; max?: number; absent?: (e: GithubError) => boolean; empty?: (count: number, total: number) => void } = {},
+    }: { key?: string; max?: number; absent?: (e: GithubError) => boolean; empty?: (count: number, total: number, described: T[]) => void } = {},
   ): Promise<T[] | null> {
     const out: T[] = [];
     try {
@@ -234,7 +236,7 @@ export class GithubClient {
       const whole = out.filter((i) => i != null);
       if (whole.length < out.length) {
         if (!empty) throw new GithubError(0, "GitHub returned an entry with no details in this list, so Keelson can't tell what it left out.");
-        empty(out.length - whole.length, out.length);
+        empty(out.length - whole.length, out.length, whole);
       }
       this.note(source, true);
       return whole;
@@ -263,7 +265,7 @@ export class GithubClient {
             permission,
             ok: false,
             status: (err as GithubError)?.status || 0,
-            message: String((err as Error)?.message || err).slice(0, 200),
+            message: String((err as Error)?.message || err).slice(0, MAX_GAP_MESSAGE),
           },
     );
   }

@@ -20,17 +20,45 @@
 // the audits Keelson uses (src/shared/zizmor.ts).
 
 import { accessSync, constants } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { env } from "../env.ts";
 import { AnchoreError, runChild } from "./anchore.ts";
 import { diskFullMessage } from "./temp.ts";
-import { ZIZMOR_AUDITS, type ZizmorAudit, type ZizmorFinding, type ZizmorLevel } from "../shared/zizmor.ts";
+import { indentWrapped } from "./yaml.ts";
+import { ZIZMOR_AUDITS, type ZizmorAudit, type ZizmorFinding, type ZizmorLevel, type ZizmorScan } from "../shared/zizmor.ts";
 
 /** How long one repository's audit may take. A real one takes a fraction of a second. Tests lower it. */
 export const zizmorLimits = { seconds: 120 };
 
-/** A failure of zizmor itself: a coverage gap, like the other scanners' (an AnchoreError, so it is handled as theirs are). */
-export class ZizmorError extends AnchoreError {}
+/** A failure of zizmor: a coverage gap, like the other scanners' (an AnchoreError, so it is handled as theirs are). */
+export class ZizmorError extends AnchoreError {
+  /** zizmor works, and it is one file it couldn't load or audit: why, in Keelson's words. */
+  readonly refused: string | null;
+  constructor(message: string, refused: string | null = null) {
+    super(message);
+    this.refused = refused;
+  }
+}
+
+/**
+ * Why zizmor couldn't load or audit a file, from what it printed as it ended with code 1; null when that isn't what it
+ * says. A file whose YAML GitHub reads and zizmor's stricter parser doesn't ends the whole run, whether or not the run
+ * is strict (learned on a real organization, 2026-12-22). zizmor's own words can quote the file, so only the place and
+ * the audit's name are taken from them.
+ */
+export function refusal(code: number | null, stderr: string): string | null {
+  if (code !== 1) return null;
+  const said = stderr.replace(/\u001b\[[0-9;]*m/g, "");
+  if (/\bfailed to load \S.* as /.test(said)) {
+    if (!/not valid YAML/.test(said)) return "zizmor couldn't load it";
+    const at = /not valid YAML: error at line (\d+), column (\d+)/.exec(said);
+    // Line 1, column 1 is where the parser says it gave up on the whole file, not where the trouble is.
+    return `zizmor's YAML parser refuses it${at && at[1] !== "1" ? ` at line ${at[1]}` : ""}`;
+  }
+  const audit = /'([a-z][a-z0-9-]*)' audit failed on /.exec(said);
+  return audit ? `zizmor's ${audit[1]} audit failed on it` : null;
+}
 
 /** zizmor's binary: KEELSON_ZIZMOR (a path, or "off"), else `zizmor` on the PATH; null when there is none. */
 export function zizmorPath(vars: NodeJS.ProcessEnv = process.env): string | null {
@@ -73,7 +101,7 @@ const run = (bin: string, args: string[], seconds: number, cwd?: string, okCodes
     okCodes,
     // Said twice: the flag, and the variable zizmor reads for the same thing.
     env: { ZIZMOR_OFFLINE: "true" },
-    fail: (m) => new ZizmorError(diskFullMessage("zizmor", m) ?? m),
+    fail: (m, ended) => new ZizmorError(diskFullMessage("zizmor", m) ?? m, ended ? refusal(ended.code, ended.stderr) : null),
   });
 
 /**
@@ -93,7 +121,8 @@ export const zizmor = {
   /**
    * zizmor's JSON for these files of `dir`, or "" when it audited nothing. With `strict` it audits all of them or none:
    * a file it can't read as a workflow or an action ends the run (exit code 1) with nothing printed. Without, such a
-   * file is left out, and a run left with no file at all ends with exit code 3 and nothing printed.
+   * file is left out, and a run left with no file at all ends with exit code 3 and nothing printed. One whose YAML its
+   * second, stricter parser can't load ends the run either way: without `strict` that is an error that says so (`refused`).
    */
   audit: (bin: string, dir: string, files: string[], strict: boolean): Promise<string> =>
     run(bin, zizmorArgs(files, strict), zizmorLimits.seconds, dir, strict ? [0, 1] : [0, 3]),
@@ -151,22 +180,54 @@ export function reduceZizmor(findings: unknown[], files: string[]): ZizmorFindin
 }
 
 /**
- * Audits the files of `dir` and returns which of them zizmor audited and what it found, reduced. All of them in one
- * run; when zizmor can't read one of them (a workflow that isn't valid, an action.yml that is something else's), each
- * is audited on its own, so the others still are and the one it couldn't read is known: it is left out of `files`,
- * and nothing is concluded from it. Throws ZizmorError when zizmor itself fails.
+ * One file's audit. When zizmor refuses its YAML, the file is written again with its wrapped lines indented as YAML
+ * asks (indentWrapped: the same document, line for line), which is what zizmor most often stumbles over, and audited
+ * once more.
  */
-export async function auditFiles(bin: string, dir: string, files: string[]): Promise<{ files: string[]; findings: ZizmorFinding[] }> {
+async function auditOne(bin: string, dir: string, file: string): Promise<unknown[] | null> {
+  const audit = async () => listOf(await zizmor.audit(bin, dir, [file], false));
+  try {
+    return await audit();
+  } catch (e) {
+    if (!(e instanceof ZizmorError) || !e.refused) throw e;
+    const path = join(dir, file);
+    const text = await readFile(path, "utf8");
+    let indented = text;
+    try {
+      indented = indentWrapped(text);
+    } catch {
+      /* Keelson can't read it either: zizmor's refusal stands */
+    }
+    if (indented === text) throw e;
+    await writeFile(path, indented);
+    return await audit();
+  }
+}
+
+/**
+ * Audits the files of `dir`, a temporary folder of their own, and returns which of them zizmor audited and what it
+ * found, reduced. All of them in one run; when zizmor can't read one of them (a workflow that isn't valid, an
+ * action.yml that is something else's), each is audited on its own, so the others still are and the one it couldn't
+ * read is known: it is left out of `files`, and nothing is concluded from it. One GitHub may well run and zizmor
+ * failed on is in `refused`, so the scan can say so. Throws ZizmorError when zizmor itself fails.
+ */
+export async function auditFiles(bin: string, dir: string, files: string[]): Promise<Omit<ZizmorScan, "version">> {
   if (!files.length) return { files: [], findings: [] };
   const all = listOf(await zizmor.audit(bin, dir, files, true));
   if (all) return { files: [...files].sort(), findings: reduceZizmor(all, files) };
   const audited: string[] = [];
   const found: unknown[] = [];
+  const refused: { path: string; why: string }[] = [];
   for (const file of files) {
-    const one = listOf(await zizmor.audit(bin, dir, [file], false));
-    if (!one) continue;
-    audited.push(file);
-    found.push(...one);
+    try {
+      const one = await auditOne(bin, dir, file);
+      if (!one) continue;
+      audited.push(file);
+      found.push(...one);
+    } catch (e) {
+      if (!(e instanceof ZizmorError) || !e.refused) throw e;
+      refused.push({ path: file, why: e.refused });
+    }
   }
-  return { files: audited.sort(), findings: reduceZizmor(found, audited) };
+  return { files: audited.sort(), findings: reduceZizmor(found, audited), ...(refused.length ? { refused } : {}) };
 }

@@ -17,9 +17,10 @@ import type { TokenLevel, UntrustedCode, WorkflowAssume, WorkflowFacts, Workflow
 
 /**
  * Bump when what's read from a workflow changes, so every repository's workflows are read again (and only them: the SBOM
- * isn't remade). 2: zizmor's audit of the same files is kept beside the reading (src/core/zizmor.ts).
+ * isn't remade). 2: zizmor's audit of the same files is kept beside the reading (src/core/zizmor.ts). 3: a file is read
+ * past quoted text that closes at its key's own indent; the jobs below it used to be missed.
  */
-export const WORKFLOW_FORMAT = 2;
+export const WORKFLOW_FORMAT = 3;
 
 /** Events whose runs have the repository's secrets and a token that may write, and that someone without write access can cause. */
 export const OUTSIDE_EVENTS = ["pull_request_target", "issue_comment", "issues", "discussion", "discussion_comment", "workflow_run", "gollum"] as const;

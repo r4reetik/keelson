@@ -49,9 +49,9 @@ export interface CodeHost {
   /** One GET under the platform's API. Rejects with an error that has a `status`. */
   raw(path: string): Promise<Json>;
   /** Records whether a source was readable, as the platform's client does for its own sources. */
-  note(source: "manifests" | "syft" | "grype" | "grant" | "zizmor", ok: boolean, err?: unknown): void;
+  note(source: "manifests" | "syft" | "grype" | "grant" | "zizmor" | "zizmorFiles", ok: boolean, err?: unknown): void;
   coverage: { get(key: "repos"): { ok: boolean } | undefined };
-  /** False for a platform that doesn't run Actions workflows (GitLab): zizmor then isn't run, and "zizmor" is never noted. */
+  /** False for a platform that doesn't run Actions workflows (GitLab): zizmor then isn't run, and neither "zizmor" nor "zizmorFiles" is noted. */
   actions?: boolean;
 }
 
@@ -151,9 +151,10 @@ export async function collectDependencies(
   else client.note("syft", true);
   if (!grypeBin) client.note("grype", false, new AnchoreError(notInstalled("Grype")));
   if (!grantBin) client.note("grant", false, new AnchoreError(notInstalled("Grant")));
-  // zizmor, where the platform runs workflows. Cached audits count as read; a repository it fails on now marks it unreadable.
+  // zizmor, where the platform runs workflows. Cached audits count as read; what it fails on now is noted once every
+  // repository was tried (noteLeftOut).
   const zizmorBin = client.actions === false ? null : zizmor.path();
-  const audit: Auditor | null = zizmorBin ? { bin: zizmorBin, version: await zizmor.version(zizmorBin) } : null;
+  const audit: Auditor | null = zizmorBin ? { bin: zizmorBin, version: await zizmor.version(zizmorBin), failed: new Map() } : null;
   if (client.actions !== false) client.note("zizmor", !!audit, audit ? undefined : new ZizmorError(notInstalled("zizmor")));
 
   // 1. Each repository's file list, and its SBOM: the cached one when no manifest or lock file changed.
@@ -165,6 +166,7 @@ export async function collectDependencies(
     if (c) cached.set(r.name, c);
     onProgress({ phase: "Reading dependency manifests", done: ++done, total: targets.length });
   });
+  if (audit) noteLeftOut(client, audit, cached);
   // Repositories that are gone, archived or emptied take their SBOM with them, once the list is known to be complete.
   if (!client.coverage.get("repos") || client.coverage.get("repos")?.ok)
     for (const key of cache.keys("sbom:")) if (!cached.has(key.slice(5))) cache.delete(key);
@@ -214,6 +216,34 @@ export async function collectDependencies(
 interface Auditor {
   bin: string;
   version: string | null;
+  /** Repositories whose files it failed on in this scan, with the error. Nothing is cached of them, so the next scan tries again. */
+  failed: Map<string, unknown>;
+}
+
+/** Files and repositories a gap names; the rest are counted. */
+const LEFT_OUT_NAMED = 10;
+
+/**
+ * Says what zizmor didn't audit. When it failed and audited nothing anywhere, it is zizmor that doesn't work: the
+ * source is unreadable and its checks are skipped. When it works, what it failed on is a gap of its own, which names
+ * each file and which no check requires: one file in one repository doesn't stop the checks of every other.
+ */
+function noteLeftOut(client: CodeHost, audit: Auditor, cached: Map<string, Cached>): void {
+  const left: string[] = [];
+  let works = false;
+  for (const [repo, { zizmor: scan }] of cached) {
+    if (!scan || scan.version !== audit.version || audit.failed.has(repo)) continue;
+    if (scan.files.length || scan.refused) works = true;
+    for (const f of scan.refused ?? []) left.push(`${repo}/${f.path} (${f.why})`);
+  }
+  if (audit.failed.size && !works) {
+    client.note("zizmor", false, audit.failed.values().next().value);
+    return;
+  }
+  for (const [repo, e] of audit.failed) left.push(`every workflow in ${repo} (${(e as Error).message})`);
+  if (!left.length) return;
+  const more = left.length - LEFT_OUT_NAMED;
+  client.note("zizmorFiles", false, new Error(`Not audited: ${left.sort().slice(0, LEFT_OUT_NAMED).join("; ")}${more > 0 ? `; and ${more} more` : ""}.`));
 }
 
 /** Writes fetched files into a folder, as the repository lays them out. */
@@ -231,30 +261,28 @@ async function writeFiles(dir: string, contents: Map<string, string>): Promise<v
 const plainPath = (p: string) => p.split("/").every((seg) => seg && seg !== "." && seg !== "..");
 
 /**
- * zizmor's audit of the workflow and action files in `dir`, reduced. Undefined when zizmor failed: the source is then
- * unreadable for this scan, nothing is cached of it, and the next scan audits the repository again.
+ * zizmor's audit of a repository's workflow and action files in `dir`, reduced. Undefined when zizmor failed: the
+ * repository is then among the audit's `failed`, nothing is cached of it, and the next scan audits it again.
  */
-async function auditIn(client: CodeHost, audit: Auditor, dir: string, paths: Iterable<string>, queue: Limit): Promise<ZizmorScan | undefined> {
+async function auditIn(repo: string, audit: Auditor, dir: string, paths: Iterable<string>, queue: Limit): Promise<ZizmorScan | undefined> {
   const files = [...paths].filter((p) => (WORKFLOW_FILE.test(p) || ACTION_FILE.test(p)) && plainPath(p));
   try {
-    const found = await queue.run(() => auditFiles(audit.bin, dir, files));
-    client.note("zizmor", true);
-    return { version: audit.version, ...found };
+    return { version: audit.version, ...(await queue.run(() => auditFiles(audit.bin, dir, files))) };
   } catch (e) {
-    client.note("zizmor", false, e);
+    audit.failed.set(repo, e);
     return undefined;
   }
 }
 
 /** The same, for files fetched for it alone: written to a folder of their own, which is deleted right after. */
-async function auditFetched(client: CodeHost, audit: Auditor, contents: Map<string, string>, queue: Limit): Promise<ZizmorScan | undefined> {
+async function auditFetched(repo: string, audit: Auditor, contents: Map<string, string>, queue: Limit): Promise<ZizmorScan | undefined> {
   if (!contents.size) return emptyAudit(audit);
   const dir = await tempFolder("sbom");
   try {
     await writeFiles(dir, contents);
-    return await auditIn(client, audit, dir, contents.keys(), queue);
+    return await auditIn(repo, audit, dir, contents.keys(), queue);
   } catch (e) {
-    client.note("zizmor", false, e);
+    audit.failed.set(repo, e);
     return undefined;
   } finally {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
@@ -310,7 +338,7 @@ async function readRepo(
       workflowFormat: WORKFLOW_FORMAT,
     };
     if (audit && !audited) {
-      const found = await auditFetched(client, audit, workflows, syftQueue);
+      const found = await auditFetched(r.name, audit, workflows, syftQueue);
       if (found) filled.zizmor = found;
     }
     cache.put(`sbom:${r.name}`, filled);
@@ -356,10 +384,12 @@ async function readRepo(
         }
       } catch (e) {
         error = (e as Error).message;
-        client.note(syftBin ? "syft" : "zizmor", false, e);
+        if (syftBin) client.note("syft", false, e);
+        // The files couldn't be written, so there is nothing for zizmor to read either.
+        if (!written) audit?.failed.set(r.name, e);
       }
       // The same folder, before it is deleted: zizmor reads the workflows and composite actions among the files.
-      if (audit && written && !missed) audited = await auditIn(client, audit, dir, contents.keys(), syftQueue);
+      if (audit && written && !missed) audited = await auditIn(r.name, audit, dir, contents.keys(), syftQueue);
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }

@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseYaml, yget, yitems, ytext } from "../src/core/yaml.ts";
+import { indentWrapped, parseYaml, yget, yitems, ytext } from "../src/core/yaml.ts";
 import { readWorkflow, readWorkflows, gateOf } from "../src/core/workflows.ts";
 import { oidcJobs, reportWorkflows, type WorkflowInput, type WorkflowTarget } from "../src/core/workflow-checks.ts";
 import { outsiderJobs } from "../src/core/github-trust.ts";
@@ -82,6 +82,53 @@ jobs:
   assert.equal(ytext(yget(steps[2], "run")), "folded text");
   assert.equal(ytext(yget(steps[3], "run")), "echo a continued");
   assert.equal(steps[3]?.line, 17);
+});
+
+test("quoted text that closes at its key's own indent doesn't end the file", () => {
+  // GitHub reads this, and so must Keelson: it used to stop at the closing line and pass a file whose other jobs it never saw.
+  const file = (close: string, eol = "\n") =>
+    [
+      "on: pull_request_target",
+      "jobs:",
+      "  rules:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - uses: mock-actions/renovate@v1",
+      "        env:",
+      "          RULES: '[",
+      '            {"host": "registry.example.com"}',
+      `${close}]'`,
+      "          MODE: ${{",
+      "            'on' }}",
+      "  build:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - uses: actions/checkout@v1",
+      "        with:",
+      `          ref: \${{ github.event.pull_request.head.sha }}`,
+      "      - run: make",
+      "",
+    ].join(eol);
+  const at = readWorkflow(".github/workflows/a.yml", file(" ".repeat(10)));
+  assert.deepEqual(
+    at.jobs.map((j) => j.id),
+    ["rules", "build"],
+  );
+  assert.deepEqual(at, readWorkflow(".github/workflows/a.yml", file(" ".repeat(12))), "read as the same file indented further is");
+  const steps = yitems(yget(yget(yget(parseYaml(file(" ".repeat(10))), "jobs"), "rules"), "steps"));
+  assert.equal(ytext(yget(yget(steps[0], "env"), "RULES")), '[ {"host": "registry.example.com"} ]');
+
+  // The strict form of the same document: only the lines that continue the text move, whatever ends each line.
+  for (const eol of ["\n", "\r\n"]) {
+    assert.equal(indentWrapped(file(" ".repeat(10), eol)), file(" ".repeat(11), eol));
+    assert.equal(indentWrapped(file(" ".repeat(12), eol)), file(" ".repeat(12), eol), "nothing to change");
+  }
+  assert.equal(indentWrapped("on:\n  push:\n    branches: [\n    main\n  ]\njobs: {}\n"), "on:\n  push:\n    branches: [\n     main\n     ]\njobs: {}\n");
+  // A script is text: its lines are never moved, whatever quotes they hold.
+  const script = "jobs:\n  a:\n    steps:\n      - run: |\n          echo 'one\n          two'\n";
+  assert.equal(indentWrapped(script), script);
+  // A quote never closed isn't YAML anyone runs: nothing is concluded, where the rest of the file used to be left out.
+  assert.equal(readWorkflow(".github/workflows/a.yml", "on: push\nname: 'open\njobs:\n  a:\n    steps: []\n").unreadable, true);
 });
 
 test("a workflow is reduced to its events, permissions, jobs and what each takes in, never its text", () => {

@@ -158,7 +158,10 @@ file each finding is about, so it is reduced as it is read (`reduceZizmor`) to t
 confidence, the file and the line, for the audits Keelson uses (`src/shared/zizmor.ts`). The reduced audit is kept
 with the repository's SBOM (`sbom:<repo>`) and made again only when a picked file changes or zizmor's version does.
 When zizmor can't read one file (a workflow that isn't valid), each file is audited on its own, and the one it
-couldn't read is left out: nothing passes on a file that wasn't audited.
+couldn't read is left out: nothing passes on a file that wasn't audited. zizmor also refuses YAML that GitHub accepts,
+most often quoted text over several lines that closes at its key's own indent: such a file is audited again with those
+lines indented further (`indentWrapped` in `src/core/yaml.ts`), which changes nothing it says. A file zizmor still
+fails on is named in the `zizmorFiles` coverage gap, which skips no check.
 
 `src/core/zizmor-checks.ts` turns the audits that find a way in or a leak into checks, one finding per file and
 check, each judged with what Keelson knows and zizmor doesn't: whether the repository is public, and for the audits
@@ -167,7 +170,7 @@ rates informational or reports with low confidence is no finding, with the excep
 Three audits (`dangerous-triggers`, `unsafe-checkout`, `template-injection`) say what Keelson's own workflow checks
 say: they are shown on those findings ("zizmor reports this too") and are never findings of their own. Gitea Actions
 runs the same workflow format, so Gitea's repositories get the same checks under their own IDs, for the folder Gitea
-runs. A missing zizmor is the `zizmor` coverage gap: its checks are skipped, and Keelson's own workflow checks still
+runs. A missing zizmor, or one that fails on everything, is the `zizmor` coverage gap: its checks are skipped, and Keelson's own workflow checks still
 run. The mock (`dev/mock/zizmor.ts`) replaces it in tests and the mock dev server.
 
 ## Container images: from the repository to what runs

@@ -61,6 +61,8 @@ export interface ZizmorScan {
   /** The files zizmor audited. One it couldn't read as a workflow or an action isn't here, and nothing is concluded from it. */
   files: string[];
   findings: ZizmorFinding[];
+  /** The files zizmor failed on, each with why, in Keelson's words. They aren't among `files`, and the coverage names them. */
+  refused?: { path: string; why: string }[];
 }
 
 /** A composite action's definition, which zizmor audits beside the workflows. */

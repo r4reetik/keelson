@@ -3,7 +3,7 @@
 // settings name it), and an optional probe for the Add accounts flow.
 
 import type { GithubClient } from "./client.ts";
-import { toolNeed } from "../../shared/tools.ts";
+import { toolNeed, UNAUDITED_NEED } from "../../shared/tools.ts";
 
 export interface GithubSource {
   label: string;
@@ -36,7 +36,7 @@ const DEFS = {
   // Its own source, which no check requires: the Apps GitHub does describe are still judged.
   emptyApps: {
     label: "Installed GitHub Apps that GitHub gives no details for",
-    permission: "a look at the organization's Settings → GitHub Apps page: no permission makes GitHub tell Keelson more about them",
+    permission: "a look at the organization's Settings → GitHub Apps page, for the App not named here (no permission makes GitHub describe it)",
   },
   installations: { label: "Installed GitHub Apps", permission: ORG_ADMIN, probe: (c) => c.raw(`/orgs/${c.org}/installations?per_page=1`) },
   forkPrs: { label: "Workflow policy for fork pull requests", permission: ORG_ADMIN },
@@ -97,6 +97,11 @@ const DEFS = {
   zizmor: {
     label: "Risky patterns in workflows and composite actions (zizmor)",
     permission: toolNeed("zizmor"),
+  },
+  // Its own source, which no check requires: every file zizmor could audit is still judged.
+  zizmorFiles: {
+    label: "Workflows and composite actions zizmor couldn't audit",
+    permission: UNAUDITED_NEED,
   },
   secretScanning: {
     label: "Secret scanning alerts",

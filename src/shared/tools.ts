@@ -101,6 +101,9 @@ export function toolNeed(key: ScannerToolKey, install?: InstallKind): string {
   return t.note ? `${where}. ${t.note}` : where;
 }
 
+/** What the workflow and action files zizmor failed on need. */
+export const UNAUDITED_NEED = "a look at the files named here (zizmor loads only strict YAML, and GitHub accepts more)";
+
 /** What a scan says when a scanner isn't there: the one failure of a scanner that installing it fixes. */
 export const notInstalled = (name: string): string => `${name} isn't installed where Keelson runs.`;
 
@@ -132,6 +135,9 @@ export type CoverageFix =
   | { kind: "cluster" }
   | { kind: "none" };
 
+/** Sources no credential fixes: a registry Keelson can't connect to, entries GitHub left empty, files zizmor can't load. */
+const ELSEWHERE = new Set(["registryNetwork", "emptyApps", "zizmorFiles"]);
+
 /** Sources read from inside EKS clusters, which the cluster grants (see docs/eks.md). */
 const CLUSTER_SOURCES = new Set(["kubernetes", "kubernetesRbac", "kubernetesClusters"]);
 
@@ -140,9 +146,9 @@ export function coverageFix(c: Pick<Coverage, "key" | "permission" | "message">)
   if (c.key && CLUSTER_SOURCES.has(c.key)) return { kind: "cluster" };
   // Public DNS lookups and probes need no permission, only outbound network access.
   if (!c.permission) return { kind: "network" };
-  // Read without a credential (public files, other accounts' scans), a connection to a registry, or entries GitHub left
-  // empty: the needs line says what it takes.
-  if (c.permission.startsWith("None:") || c.key === "registryNetwork" || c.key === "emptyApps") return { kind: "none" };
+  // Read without a credential (public files, other accounts' scans), or fixed somewhere else than on the credential: the
+  // needs line says what it takes.
+  if (c.permission.startsWith("None:") || (c.key && ELSEWHERE.has(c.key))) return { kind: "none" };
   return { kind: "credential" };
 }
 

@@ -48,6 +48,8 @@ interface MockOptions {
   granted?: Record<string, string>;
   /** Lists (regex on the path) that hold an entry with nothing in it (null), as a real organization's installed Apps did. */
   empty?: RegExp[];
+  /** Files added to a repository's default branch, by its name, or put in place of the mock's own. */
+  files?: Record<string, Record<string, string>>;
 }
 
 /** What the organization granted the App: more than Keelson asks for, and write where it shouldn't be, so the token request is tested. */
@@ -650,7 +652,7 @@ export function installMockGithub(o: MockOptions = {}): () => void {
     if (rest === "/languages") return json(LANGUAGES[r.name] ?? {});
     if (rest === `/git/trees/${r.default_branch}`) {
       if (r.size === 0) return fail(409, "Git Repository is empty.");
-      const files = Object.entries(FILES[r.name] ?? { "README.md": "# mock" });
+      const files = Object.entries({ ...(FILES[r.name] ?? { "README.md": "# mock" }), ...o.files?.[r.name] });
       return json({
         sha: `tree-${r.name}`,
         truncated: false,
@@ -659,7 +661,7 @@ export function installMockGithub(o: MockOptions = {}): () => void {
     }
     const blob = /^\/git\/blobs\/([0-9a-f]{40})$/.exec(rest);
     if (blob) {
-      const text = Object.values(FILES[r.name] ?? {}).find((t) => blobSha(t) === blob[1]);
+      const text = Object.values({ ...FILES[r.name], ...o.files?.[r.name] }).find((t) => blobSha(t) === blob[1]);
       return text == null
         ? fail(404, "Not Found")
         : json({ sha: blob[1], size: Buffer.byteLength(text), encoding: "base64", content: Buffer.from(text).toString("base64") });

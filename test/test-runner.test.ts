@@ -23,7 +23,7 @@ import { exploitData } from "../src/core/exploit-data.ts";
 import { trivy } from "../src/core/trivy.ts";
 import { zizmor } from "../src/core/zizmor.ts";
 import { SCANNER_TOOLS } from "../src/shared/tools.ts";
-import { killBelow, type Left, processes, signalAll } from "./helpers/file-process.ts";
+import { killBelow, type Left, processes, signalAll, running } from "./helpers/file-process.ts";
 
 const ROOT = join(import.meta.dirname, "..");
 
@@ -97,6 +97,22 @@ async function goneWithin(marker: string, ms: number): Promise<boolean> {
   }
   return true;
 }
+
+test("a process that has ended, or is on its way out, isn't one a test left running", () => {
+  // As macOS prints them: a ps run a moment before shows as "(node)", in state E, while the system takes it down.
+  const printed = [
+    "33344 33310 SN   /usr/local/bin/node -e setInterval(() => {}, 1000);",
+    "33595 33310 ?NE  (node)",
+    "33601 33310 Z    <defunct>",
+    "33603 33310 RN   ps -A -o pid=,ppid=,stat=,command=",
+    "33700 33310 Ssl+ /usr/bin/EDITOR",
+    "",
+  ].join("\n");
+  assert.deepEqual(
+    running(printed, 33603).map((p) => p.pid),
+    [33344, 33700],
+  );
+});
 
 test("a file whose test failed with processes still running ends, says which, and takes them with it", async () => {
   const marker = `keelson-left-${randomUUID()}`;
