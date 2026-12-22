@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+0.27.1 was tagged but never published, so this release brings its changes:
+
+- **Images in GitHub Container Registry can be scanned, private ones included.** GitHub doesn't let a GitHub App list or pull an organization's packages, whatever its permissions, so the GitHub credential now takes an optional **packages token**: a personal access token (classic) with only `read:packages`. Keelson refuses one that can do more, and uses it only for packages. To add it to an organization you already connected, replace its credential on the Accounts page with the App ID, the private key and the token. Without it, Keelson says so once under data coverage, and the image checks still run on images your workloads use.
+- **Images in private and internal GitLab projects can be scanned.** The GitLab credential takes an optional **registry token**: a second access token with only `read_registry` and the Reporter role. Keelson refuses one that can do more, and uses it only to pull images from your instance's registry. To add it to a group you already connected, replace its credential on the Accounts page. Without it, those images are still listed, and data coverage says what is missing.
+- **Add accounts says exactly what a Cloudflare token is missing.** The steps now tell you to add Account API Tokens (Read), which Cloudflare's "Read all resources" template leaves out. The pre-filled link includes it, along with more of the permissions Cloudflare lets a link carry, and the page lists each one to add by hand. For an account where the token shows no zones, zone permissions read "Not tested" instead of "No access".
+- **Add accounts no longer reports a product you don't use as a missing permission** on Google Cloud (Security Command Center that isn't activated, organization policies that don't exist there) and Alibaba Cloud (Security Center and Cloud Firewall on the international site). It now judges their answers the way a scan does.
+
 ## 0.27.1
 
 - **Images in GitHub Container Registry can be scanned, private ones included.** GitHub doesn't let a GitHub App list or pull an organization's packages, whatever its permissions, so the GitHub credential now takes an optional **packages token**: a personal access token (classic) with only `read:packages`. Keelson refuses one that can do more, and uses it only for packages. To add it to an organization you already connected, replace its credential on the Accounts page with the App ID, the private key and the token. Without it, Keelson says so once under data coverage, and the image checks still run on images your workloads use.

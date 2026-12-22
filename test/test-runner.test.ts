@@ -11,8 +11,18 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { installMockAnchore } from "../dev/mock/anchore.ts";
+import { installMockExploitData } from "../dev/mock/exploit-data.ts";
+import { installMockTrivy } from "../dev/mock/trivy.ts";
+import { installMockZizmor } from "../dev/mock/zizmor.ts";
+import { anchore } from "../src/core/anchore.ts";
+import { exploitData } from "../src/core/exploit-data.ts";
+import { trivy } from "../src/core/trivy.ts";
+import { zizmor } from "../src/core/zizmor.ts";
+import { SCANNER_TOOLS } from "../src/shared/tools.ts";
 import { killBelow, type Left, processes, signalAll } from "./helpers/file-process.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -29,13 +39,13 @@ function testFlags(): string[] {
 const marked = (marker: string): Left[] => processes().filter((p) => p.command.includes(marker));
 
 /** Runs one test file as `npm test` runs each of its files, and says how it ended, or null when it hadn't within `ms`. */
-async function runAsNpmTest(body: string, ms = 60_000): Promise<{ code: number | null; out: string } | null> {
+async function runAsNpmTest(body: string, ms = 60_000, extra: NodeJS.ProcessEnv = {}): Promise<{ code: number | null; out: string } | null> {
   const dir = mkdtempSync(join(tmpdir(), "keelson-test-runner-"));
   const file = join(dir, "fixture.test.ts");
   writeFileSync(file, body);
   // Without the marker node --test sets, this run is one of its own rather than a part of the one running this file.
   const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-  const run = spawn(process.execPath, [...testFlags(), file], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+  const run = spawn(process.execPath, [...testFlags(), file], { cwd: ROOT, env: { ...env, ...extra }, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   for (const stream of [run.stdout, run.stderr]) {
     stream.setEncoding("utf8");
@@ -133,6 +143,61 @@ test("a file that stops what it starts passes, though it killed it an instant be
     assert.doesNotMatch(ended.out, /still running/);
   } finally {
     signalAll(marked(marker));
+  }
+});
+
+test("no test file finds a scanner installed on this machine, on the PATH or named in the environment", async () => {
+  // The release of 0.27.1 passed where Trivy was installed and failed on GitHub, which has none.
+  const bin = mkdtempSync(join(tmpdir(), "keelson-test-scanners-"));
+  try {
+    const named: NodeJS.ProcessEnv = {};
+    for (const [key, tool] of Object.entries(SCANNER_TOOLS)) {
+      writeFileSync(join(bin, key), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      // Half are found by name, half on the PATH.
+      if (key < "h") named[tool.variable] = join(bin, key);
+    }
+    const from = (path: string) => JSON.stringify(pathToFileURL(join(ROOT, path)).href);
+    const body = `
+      import assert from "node:assert/strict";
+      import { test } from "node:test";
+      import { anchorePath } from ${from("src/core/anchore.ts")};
+      import { trivyPath } from ${from("src/core/trivy.ts")};
+      import { zizmorPath } from ${from("src/core/zizmor.ts")};
+      import { amassPath } from ${from("src/providers/internet/amass.ts")};
+      const paths = (vars) => [...["syft", "grype", "grant"].map((t) => anchorePath(t, vars)), trivyPath(vars), zizmorPath(vars), amassPath(vars)];
+      test("finds none", () => {
+        assert.ok(paths({ PATH: process.env.PATH }).every(Boolean), "they are on the PATH");
+        assert.deepEqual(paths(), [null, null, null, null, null, null]);
+      });
+    `;
+    const ended = await runAsNpmTest(body, 60_000, { ...named, PATH: `${bin}${delimiter}${process.env.PATH}` });
+    assert.ok(ended, "the run ends");
+    assert.equal(ended.code, 0, ended.out);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+test("a mock scanner restored twice stays for whoever still uses it, and can be installed again", () => {
+  const mocks: [string, () => () => void, () => unknown][] = [
+    ["Trivy", () => installMockTrivy(), () => trivy.path],
+    ["Syft, Grype and Grant", () => installMockAnchore(), () => anchore.path],
+    ["zizmor", () => installMockZizmor(), () => zizmor.path],
+    ["the exploit data", () => installMockExploitData(), () => exploitData.request],
+  ];
+  for (const [name, install, used] of mocks) {
+    const real = used();
+    const [first, second] = [install(), install()];
+    first();
+    first();
+    assert.notEqual(used(), real, `${name}: the second user keeps the mock`);
+    second();
+    second();
+    assert.equal(used(), real, `${name}: the real one is back`);
+    const again = install();
+    assert.notEqual(used(), real, `${name}: installed again after`);
+    again();
+    assert.equal(used(), real, name);
   }
 });
 

@@ -573,7 +573,11 @@ export function installMockTrivy(o: MockTrivyOptions = {}): () => void {
       eol.load = realEol;
     };
   }
+  // Once each: a test that restores twice must not take the mock from the ones still using it, or from every one after.
+  let done = false;
   return () => {
+    if (done) return;
+    done = true;
     if (!--installed) {
       restore?.();
       restore = null;

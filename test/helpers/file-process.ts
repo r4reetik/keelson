@@ -7,9 +7,14 @@
 // for hours. The flag alone would leave the process running after the run instead, so
 // this takes every process the file started, and theirs, with it when it exits, and names
 // them: a test that leaves one behind fails its file, whatever its own assertions said.
+//
+// It also hides the scanners installed on this machine (Trivy, Syft…) from every test file.
+// Tests use the mocks; one that lost its mock found the maintainer's real Trivy, passed there,
+// and failed only on GitHub, which has none, after the release's tag was already pushed.
 
 import { spawnSync } from "node:child_process";
 import { relative } from "node:path";
+import { SCANNER_TOOLS } from "../../src/shared/tools.ts";
 
 /** A process, as `ps` shows it. */
 export type Left = { pid: number; ppid: number; command: string };
@@ -85,6 +90,8 @@ export function leftMessage(file: string, left: readonly Left[]): string {
 // Only in a test file's own process: `node --test` marks it, and the runner that starts the files doesn't load this.
 if (process.env.NODE_TEST_CONTEXT) {
   const file = relative(process.cwd(), process.argv[1] ?? "a test file");
+  // A path that isn't there, not "off": the mock scanners read "off" as a scanner turned off, and stand in otherwise.
+  for (const [key, tool] of Object.entries(SCANNER_TOOLS)) process.env[tool.variable] = `/not-in-tests/${key}`;
   process.on("exit", () => {
     let left: Left[];
     try {
