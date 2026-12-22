@@ -98,7 +98,7 @@ export const registryText = (i: ImageRow) =>
 const HOW: Record<ImageBuildRef["how"], string> = {
   attestation: "The build attestation pushed with the image names this repository as its source",
   label: "The image's own source label names this repository",
-  package: "GitHub links the package to this repository",
+  package: "The image is in this project's own registry",
   workflow: "A workflow in this repository pushes an image of this name",
   name: "Nothing names the builder; this is the one repository with the image repository's name",
 };

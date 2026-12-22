@@ -5,18 +5,14 @@
 // Keelson sends to GitHub, and it creates a token that can do less than the App
 // can; every other request is GET (test/github.test.ts fails on anything else).
 //
-// GitHub doesn't let an App list or pull an organization's packages, whatever its
-// permissions, so the credential may carry a second token for that alone: a personal
-// access token (classic) with only read:packages. One that can do more is refused.
-//
 // Limits: at most 8 requests in flight per scan. When the rate limit runs out,
 // every request with the same App waits for the reset GitHub names (up to a
 // minute); secondary limits are retried after the time GitHub asks for, and 5xx
 // and network errors twice.
 
 import { createHash, createPrivateKey, createSign, type KeyObject } from "node:crypto";
-import { GITHUB_APP_PERMISSIONS, GITHUB_PACKAGES_SCOPE, GITHUB_PERMISSION_KEYS } from "../../shared/github.ts";
-import { CREDENTIAL_SEPARATOR, namedParts } from "../../shared/providers.ts";
+import { GITHUB_APP_PERMISSIONS, GITHUB_PERMISSION_KEYS } from "../../shared/github.ts";
+import { CREDENTIAL_SEPARATOR } from "../../shared/providers.ts";
 import { normalizePem } from "../../core/pem.ts";
 
 // A one-line input drops the key's line breaks: normalizePem rewraps it (src/core/pem.ts).
@@ -45,22 +41,18 @@ export interface GithubApp {
   /** The App ID, or its client ID (Iv…), which GitHub accepts in the same place. */
   appId: string;
   key: KeyObject;
-  /** The personal access token (classic) that reads packages, when one was given. */
-  packagesToken: string | null;
 }
 
-/** "<App ID>:<private key>" as the vault stores it, or the same as named parts with a packages token. Null when the App's parts aren't usable. */
+/** "<App ID>:<private key>" as the vault stores it, or null when either part isn't usable. */
 export function parseCredentials(token: string): GithubApp | null {
-  const named = namedParts(token);
   const at = token.indexOf(CREDENTIAL_SEPARATOR);
-  if (!named && at < 0) return null;
-  const appId = (named ? (named.parts.appId ?? "") : token.slice(0, at)).trim();
-  const pem = normalizePem(named ? (named.parts.privateKey ?? "") : token.slice(at + 1));
-  const packagesToken = named?.parts.packagesToken?.trim() || null;
+  if (at < 0) return null;
+  const appId = token.slice(0, at).trim();
+  const pem = normalizePem(token.slice(at + 1));
   if (!/^(\d{1,20}|Iv[0-9A-Za-z.]{4,40})$/.test(appId) || !pem) return null;
   try {
     const key = createPrivateKey(pem);
-    return key.asymmetricKeyType === "rsa" ? { appId, key, packagesToken } : null;
+    return key.asymmetricKeyType === "rsa" ? { appId, key } : null;
   } catch {
     return null;
   }
@@ -106,7 +98,6 @@ export class GithubClient {
   readonly #app: GithubApp;
   readonly #key: string;
   #token: string | null = null;
-  #login: Promise<{ username: string; password: string }> | null = null;
   #inFlight = 0;
   #queue: (() => void)[] = [];
 
@@ -175,39 +166,6 @@ export class GithubClient {
   async page(path: string): Promise<{ body: Json; next: string | null }> {
     if (!this.#token) throw new GithubError(0, "Not connected to an organization.");
     return this.#send(path, `Bearer ${this.#token}`);
-  }
-
-  /** Whether the credential carries a token for packages. */
-  get hasPackagesToken(): boolean {
-    return !!this.#app.packagesToken;
-  }
-
-  /**
-   * The packages token as a login for ghcr.io, after asking GitHub whose it is and what it can do: it reaches Trivy, so
-   * one that can do more than read packages is refused. Asked once per client, since scopes can change between scans.
-   */
-  packagesLogin(): Promise<{ username: string; password: string }> {
-    this.#login ??= (async () => {
-      const password = this.#app.packagesToken;
-      if (!password) throw new GithubError(0, "No packages token was given.");
-      const { body, scopes } = await this.#send("/user", `Bearer ${password}`, undefined, "packages");
-      const extra = scopes?.filter((s) => s !== GITHUB_PACKAGES_SCOPE) ?? [];
-      if (!scopes?.includes(GITHUB_PACKAGES_SCOPE))
-        throw new GithubError(403, `The packages token must be a personal access token (classic) with the ${GITHUB_PACKAGES_SCOPE} scope.`);
-      if (extra.length)
-        throw new GithubError(
-          403,
-          `The packages token can do more than read packages (${extra.join(", ").slice(0, 80)}). Create one with only ${GITHUB_PACKAGES_SCOPE}.`,
-        );
-      return { username: String(body?.login ?? ""), password };
-    })();
-    return this.#login;
-  }
-
-  /** One page of the organization's packages: with the packages token when there is one, else as the App. */
-  async packagesPage(path: string): Promise<{ body: Json; next: string | null }> {
-    if (!this.hasPackagesToken) return this.page(path);
-    return this.#send(path, `Bearer ${(await this.packagesLogin()).password}`, undefined, "packages");
   }
 
   /** The organization, with the settings only its administrators see. Throws when they're missing, so the probe and the scan agree. */
@@ -311,7 +269,7 @@ export class GithubClient {
   }
 
   /** Sends one request. A body makes it the installation-token POST; everything else is GET. */
-  async #send(path: string, auth: string, body?: Json, as: "app" | "packages" = "app"): Promise<{ body: Json; next: string | null; scopes: string[] | null }> {
+  async #send(path: string, auth: string, body?: Json): Promise<{ body: Json; next: string | null }> {
     await this.#acquire();
     try {
       for (let attempt = 0; ; attempt++) {
@@ -359,23 +317,8 @@ export class GithubClient {
           /* empty or non-JSON body */
         }
         if (!res.ok)
-          throw new GithubError(
-            res.status,
-            limited ? "GitHub's rate limit for this App ran out. The next scan carries on." : messageOf(res.status, json, as, res.headers.has("x-github-sso")),
-          );
-        // What a personal access token (classic) can do, which GitHub says on every answer. Other tokens have no such header.
-        const scopes = res.headers.get("x-oauth-scopes");
-        return {
-          body: json,
-          next: nextPage(res.headers.get("link")),
-          scopes:
-            scopes === null
-              ? null
-              : scopes
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean),
-        };
+          throw new GithubError(res.status, limited ? "GitHub's rate limit for this App ran out. The next scan carries on." : messageOf(res.status, json));
+        return { body: json, next: nextPage(res.headers.get("link")) };
       }
     } finally {
       this.#release();
@@ -398,10 +341,7 @@ export class GithubClient {
 export const BAD_FORMAT =
   "Enter the GitHub App's ID (a number, under the App's General settings) and the whole private key file it generated, from -----BEGIN to -----END.";
 
-function messageOf(status: number, body: Json, as: "app" | "packages", sso: boolean): string {
-  if (as === "packages" && status === 401) return "GitHub didn't accept the packages token. It may have expired or been deleted: create a new one.";
-  if (as === "packages" && status === 403 && sso)
-    return "The packages token isn't authorized for this organization's SAML single sign-on. On GitHub's Tokens (classic) page, choose Configure SSO beside it.";
+function messageOf(status: number, body: Json): string {
   if (status === 401) return "GitHub didn't accept the App's private key. Check that it belongs to this App ID and hasn't been deleted.";
   return String(body?.message || `GitHub answered ${status}`).slice(0, 200);
 }

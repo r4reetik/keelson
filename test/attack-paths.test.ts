@@ -13,6 +13,7 @@ import {
   FOOTHOLD_CHECKS,
   FOOTHOLD_VULNS,
   footholdHref,
+  footholdPhrase,
   footholdStrength,
   identityLevel,
   impactsOf,
@@ -25,14 +26,17 @@ import {
   type FootholdKind,
   type IdentityReach,
 } from "../src/shared/attack.ts";
-import { CHECK_BY_ID } from "../src/providers/catalog.ts";
+import { CHECK_BY_ID, CHECKS } from "../src/providers/catalog.ts";
+import { imageCheckMeta } from "../src/core/image-checks.ts";
+import { IMAGE_PLATFORMS } from "../src/shared/images.ts";
 import type { MapResponse } from "../src/shared/map.ts";
 import type { OverviewData } from "../src/shared/api.ts";
 import { makeApp } from "./helpers/app.ts";
 import { installMockCloudflare, MOCK_ACCOUNT, MOCK_ACCOUNT_2, MOCK_TOKEN_2 } from "../dev/mock/cloudflare.ts";
-import { installMockAws, MOCK_AWS_TASK_TOKEN, MOCK_AWS_TOKEN } from "../dev/mock/aws.ts";
-import { MOCK_IMAGE_ENV_SECRET, MOCK_IMAGE_FILE_SECRET, MOCK_KEV } from "../dev/mock/trivy.ts";
-import { seedAccount, seedAws } from "../dev/mock/accounts.ts";
+import { installMockAws, mockAws, MOCK_AWS_TASK_TOKEN, MOCK_AWS_TOKEN } from "../dev/mock/aws.ts";
+import { installMockGitlab, MOCK_GITLAB_ACCOUNT } from "../dev/mock/gitlab.ts";
+import { MOCK_IMAGE_ENV_SECRET, MOCK_IMAGE_FILE_SECRET, MOCK_KEV, type MockTrivyOptions } from "../dev/mock/trivy.ts";
+import { seedAccount, seedAws, seedGitlab } from "../dev/mock/accounts.ts";
 import { seedKnownAddresses } from "../dev/mock/addresses.ts";
 
 describe("what a role reaches", () => {
@@ -196,6 +200,23 @@ describe("rating a path", () => {
   test("every check named a way in exists", () => {
     for (const id of Object.keys(FOOTHOLD_CHECKS)) assert.ok(CHECK_BY_ID[id], `${id} is a check`);
   });
+
+  test("every platform's image checks are ways in, and read as an image's", () => {
+    // The checks are defined once for every registry (src/core/image-checks.ts), so their titles find each platform's.
+    const shared = imageCheckMeta("X", { images: [], kev: [] }, { scanning: "", secrets: "" });
+    for (const [n, kind] of [
+      ["001", "exploited"],
+      ["002", "vulnerable"],
+      ["004", "credential"],
+    ] as const) {
+      const ids = CHECKS.filter((c) => c.title === shared[`X-${n}`].title).map((c) => c.id);
+      assert.equal(ids.length, IMAGE_PLATFORMS.length, ids.join(", "));
+      for (const id of ids) {
+        assert.equal(FOOTHOLD_CHECKS[id], kind, id);
+        if (kind !== "credential") assert.match(footholdPhrase({ kind, checkId: id }), /^runs an image with/, id);
+      }
+    }
+  });
 });
 
 describe("GET /api/attack-paths", () => {
@@ -357,6 +378,50 @@ describe("GET /api/attack-paths", () => {
       assert.equal((await t.as("viewer").call("/api/attack-paths?scope=all")).status, 200, "every role reads them");
     } finally {
       done();
+    }
+  });
+
+  test("an image in a GitLab project's registry is a way in on the service that runs it, in another account of the entity", async () => {
+    // The instance is one its users host, so AWS can't tell the registry from any other: it lists the service's image
+    // too, and the registry refuses it without a login. GitLab's account has the login, and what Trivy found.
+    const image = "registry.mock-group.example/mock-labs/backend/api";
+    const trivy: MockTrivyOptions = {
+      published: [
+        {
+          image: /mock-labs\/backend\/api/,
+          vuln: { id: MOCK_KEV, pkg: "mock-musl@1.2.5-r0", severity: "CRITICAL", fix: "1.2.5-r9", title: "A crafted request runs code." },
+        },
+      ],
+    };
+    const restore = [installMockCloudflare(), installMockAws({ trivy }), installMockGitlab({ trivy })];
+    const t = makeApp({ configured: true });
+    mockAws.webImage = `${image}:latest`;
+    try {
+      seedAws(t.repo, t.vault, { entity: "Mock Group" });
+      seedGitlab(t.repo, t.vault, { entity: "Mock Group" });
+      await t.scanner.start("manual").done;
+      const { paths } = (await t.json("/api/attack-paths?scope=all")) as AttackPathsResponse;
+      const web = paths.find((p) => p.thing.kind === "ECS service" && p.thing.name === "web")!;
+      assert.ok(web, paths.map((p) => p.title).join("\n"));
+      const ways = web.footholds.filter((f) => /^[A-Z]+M-/.test(f.checkId));
+      assert.deepEqual(ways.map((f) => [f.checkId, f.kind]).sort(), [
+        ["GLM-001", "exploited"],
+        ["GLM-002", "vulnerable"],
+      ]);
+      assert.equal(web.rating, "critical");
+      assert.match(web.title, /^The internet can reach web, which runs an image with a vulnerability attackers are exploiting, as a role that/);
+      const found = ways.find((f) => f.checkId === "GLM-001")!.found!;
+      assert.deepEqual(
+        found.map((x) => [x.image?.split("~")[0], x.total, x.vulns.map((v) => v.id)]),
+        [[MOCK_GITLAB_ACCOUNT, 1, [MOCK_KEV]]],
+        "the vulnerability, in GitLab's copy of the image",
+      );
+      const through = (await t.json(`/api/attack-paths/image?id=${encodeURIComponent(found[0].image!)}`)) as FindingPathsResponse;
+      assert.ok(through.paths.some((p) => p.key === web.key));
+    } finally {
+      mockAws.webImage = null;
+      t.cleanup();
+      for (const r of restore.reverse()) r();
     }
   });
 

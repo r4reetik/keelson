@@ -304,7 +304,7 @@ Every range that gets through to what the rule a finding is about guards, with w
 
 The images an image finding names.
 
-**Scope:** account: the accounts in view · **Key:** (account_id, fingerprint, image_key) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, fingerprint, image_key) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1310,7 +1310,7 @@ Container images, what is in them, and what runs them.
 
 Every image the account's registries list, and the images its workloads run from elsewhere, with a summary of what Keelson read from each. use is joined inside the entity, as the Images page joins it.
 
-**Scope:** account: the accounts in view · **Key:** (account_id, image_key) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, image_key) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1328,7 +1328,7 @@ Every image the account's registries list, and the images its workloads run from
 | `pulled_at` | timestamp or NULL | When it was last pulled, only where the registry records it (ECR). NULL: not recorded. |
 | `is_public` | boolean or NULL | Anyone can pull it. NULL: unknown. |
 | `own_registry` | boolean | The account's own registry holds it. False for an image a workload runs from elsewhere. |
-| `linked_repo` | text or NULL | The repository a GitHub package is linked to ("org/name"). NULL: none. |
+| `linked_repo` | text or NULL | The GitLab project whose registry holds it ("group/project"). NULL: another registry, which belongs to no one project. |
 | `platforms` | json or NULL | The platforms a multi-platform image was built for ("linux/amd64"). NULL: the registry didn't say. |
 | `picked_because` | json | Why it was picked to scan: "runs in a workload", "newest in its repository", "pulled lately". |
 | `use` | text | internet, running, pulled (in the last 30 days) or stored. Values: `internet`, `running`, `pulled`, `stored`. |
@@ -1364,7 +1364,7 @@ Every image the account's registries list, and the images its workloads run from
 
 Every tag of each image.
 
-**Scope:** account: the accounts in view · **Key:** (account_id, image_key, tag) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, image_key, tag) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1378,7 +1378,7 @@ Every tag of each image.
 
 Who builds each image, as the Images page says: from the image's source label, the repository a package is linked to, a workflow that pushes it, or a guess from the name. Join repositories on builder_account_id = repositories.account_id AND builder_repository = repositories.name.
 
-**Scope:** account: the accounts in view · **Key:** (account_id, image_key, builder_full_name) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, image_key, builder_full_name) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1389,17 +1389,17 @@ Who builds each image, as the Images page says: from the image's source label, t
 | `builder_full_name` | text | "org/name", lowercase, as the Images page shows it. |
 | `builder_repository` | text | The repository's name as repositories.name has it in the builder's account (GitLab: its path below the group). Joins `repositories.name`. |
 | `builder_account_id` | text or NULL | The code host account that holds it, in the same entity. NULL: not connected. Joins `accounts.account_id`. |
-| `how` | text | attestation, label, package, workflow or name. attestation: the source repository the image's build attestation names; label: its org.opencontainers.image.source label; package: the repository its GitHub package is linked to; workflow: a workflow that pushes an image of its name; name: the one repository of the entity named like the image repository. Values: `attestation`, `label`, `package`, `workflow`, `name`. |
+| `how` | text | attestation, label, package, workflow or name. attestation: the source repository the image's build attestation names; label: its org.opencontainers.image.source label; package: the GitLab project whose registry holds it; workflow: a workflow that pushes an image of its name; name: the one repository of the entity named like the image repository. Values: `attestation`, `label`, `package`, `workflow`, `name`. |
 | `workflow` | text or NULL | The workflow that pushes it. NULL: not known from a workflow. |
 | `revision` | text or NULL | The revision it was built from. NULL: unknown. |
 
 ### image_build_inputs
 
-The images each image's build pulled, as its build attestation says: every stage's image, the base of the final one among them unless it starts from nothing. The attestation is the build's own statement, signed by nobody. Read on ECR and on ghcr.io's public packages only. Join images on input_digest = images.digest to find an input the entity's registries hold.
+The images each image's build pulled, as its build attestation says: every stage's image, the base of the final one among them unless it starts from nothing. The attestation is the build's own statement, signed by nobody. Read on ECR only. Join images on input_digest = images.digest to find an input the entity's registries hold.
 
-**Scope:** account: the accounts in view · **Key:** (account_id, image_key, input_image) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, image_key, input_image) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
-**Filled today on:** AWS and GitHub. On Alibaba Cloud, Google Cloud and GitLab its status is unknown until Keelson reads it there.
+**Filled today on:** AWS. On Alibaba Cloud, Google Cloud and GitLab its status is unknown until Keelson reads it there.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1414,7 +1414,7 @@ The images each image's build pulled, as its build attestation says: every stage
 
 Every package, runtime and operating system in each scanned image, one row per distinct package.
 
-**Scope:** account: the accounts in view · **Key:** (account_id, image_key, kind, package_type, name, version) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, image_key, kind, package_type, name, version) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1434,7 +1434,7 @@ Every package, runtime and operating system in each scanned image, one row per d
 
 Every vulnerability Trivy matched in each scanned image, by package, with how likely it is to be exploited. EPSS scores are FIRST's (first.org/epss).
 
-**Scope:** account: the accounts in view · **Key:** (account_id, image_key, vuln_id, package_type, package_name, package_version) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, image_key, vuln_id, package_type, package_name, package_version) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1465,7 +1465,7 @@ Every vulnerability Trivy matched in each scanned image, by package, with how li
 
 Credentials found in images: the kind and the place, never the value.
 
-**Scope:** account: the accounts in view · **Key:** (account_id, image_key, kind, place) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, image_key, kind, place) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -1481,7 +1481,7 @@ Credentials found in images: the kind and the place, never the value.
 
 The runtimes each image is built around (Node.js, nginx, Python…), read from the variables official images record their version in, and whether each still gets fixes.
 
-**Scope:** account: the accounts in view · **Key:** (account_id, image_key, name, version) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`), GitHub (`github`) and GitLab (`gitlab`)
+**Scope:** account: the accounts in view · **Key:** (account_id, image_key, name, version) · **Platforms:** AWS (`aws`), Alibaba Cloud (`alibaba`), Google Cloud (`gcp`) and GitLab (`gitlab`)
 
 | Column | Type | Meaning |
 |---|---|---|

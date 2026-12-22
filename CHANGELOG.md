@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Add accounts says why a platform refused, not only what is needed.** A data source that couldn't be read showed what it needs even when you had already given it. It now also shows the platform's own answer, on every platform.
+- **GitHub Container Registry is no longer scanned, and the packages token is gone.** GitHub doesn't let a GitHub App list an organization's packages or pull a private one. The packages token that stood in for it had to be a personal access token (classic), which many organizations forbid. Connecting an organization takes only the App again. The next scan no longer lists its packages or reports findings about them (`GIM-`). If you gave Keelson a packages token, it deletes its copy when this version starts; delete the token on GitHub too. Images your workloads run from public GitHub packages are still scanned, by the cloud account that runs them, and Keelson still reads your workflows to tell which repository builds an image. GitLab's registry token isn't affected.
+- **Attack paths count images in GitLab's registry.** A vulnerability attackers exploit, a critical or high one with a fix, or a stored credential in an image from a GitLab project is now a way in on the workloads that run the image, as it already was for Amazon ECR, Alibaba Cloud Container Registry and Artifact Registry.
+- **Images from a GitLab you host yourself are listed once.** A cloud account that ran one couldn't tell your GitLab's registry from a public one, so it listed the image again: as private when it was, and with the same findings twice when it was public. Now only the GitLab account lists, scans and reports it, from the second scan after this upgrade, and the workloads that run it show what that scan found. If you triaged the cloud account's copy of such a finding, triage GitLab's instead (`GLM-`).
+- **An image a workload runs from a private registry says so.** When a registry refuses to hand over an image without a login, the image now says that it is private or gone, instead of being shown as public.
+
 ## 0.27.3
 
 - **A GitHub scan no longer fails with "Cannot read properties of null (reading 'permissions')".** GitHub can return one of an organization's installed Apps with no details, and that one entry ended the whole scan. Keelson now checks the other Apps, and data coverage says how many it couldn't check. An empty entry in any other GitHub list makes only that list unreadable: its checks are skipped, and the scan goes on.

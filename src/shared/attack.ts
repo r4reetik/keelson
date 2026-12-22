@@ -118,13 +118,13 @@ export const FOOTHOLD_CHECKS: Record<string, FootholdKind> = {
   "AIM-001": "exploited",
   "LIM-001": "exploited",
   "GCM-001": "exploited",
-  "GIM-001": "exploited",
+  "GLM-001": "exploited",
   "AEC-016": "exploited",
   // Critical or high vulnerabilities with a fix; Sonar's, from what Shodan saw on an address.
   "AIM-002": "vulnerable",
   "LIM-002": "vulnerable",
   "GCM-002": "vulnerable",
-  "GIM-002": "vulnerable",
+  "GLM-002": "vulnerable",
   "AEC-017": "vulnerable",
   "NSV-003": "vulnerable",
   // Remote administration or a database its rules open to the internet, and what Shodan saw open.
@@ -147,7 +147,7 @@ export const FOOTHOLD_CHECKS: Record<string, FootholdKind> = {
   "AIM-004": "credential",
   "LIM-004": "credential",
   "GCM-004": "credential",
-  "GIM-004": "credential",
+  "GLM-004": "credential",
   "LEC-004": "credential",
   "LCN-002": "credential",
   "GCC-001": "credential",
@@ -320,7 +320,7 @@ export function identityPhrase(i: IdentityReach): string {
 }
 
 /** Image checks: their vulnerabilities are in an image a workload runs. */
-const IMAGE_CHECK = /^(AIM|LIM|GCM|GIM)-/;
+const IMAGE_CHECK = /^(AIM|LIM|GCM|GLM)-/;
 
 /** How a way in reads in a title: an image's vulnerability says it is in the image. */
 export const footholdPhrase = (f: Pick<Foothold, "kind" | "checkId">): string =>

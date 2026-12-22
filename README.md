@@ -201,9 +201,8 @@ a software bill of materials (SBOM) with Anchore's [Syft](https://github.com/anc
 [Grype](https://github.com/anchore/grype) and [Grant](https://github.com/anchore/grant), when they are installed.
 Its GitHub Actions workflows are judged for what they let someone outside the organization do, by Keelson's own
 checks and by [zizmor](https://github.com/zizmorcore/zizmor), which runs offline on the same files.
-It doesn't read or run your code, and never reads a leaked secret's value. It also lists the organization's
-container packages in GitHub Container Registry and reads its workflows for the images they push, so each image
-can be followed back to the repository that builds it.
+It doesn't read or run your code, and never reads a leaked secret's value. It also reads its workflows for the images
+they push, so each image can be followed back to the repository that builds it.
 
 | Area | Examples |
 |---|---|
@@ -252,16 +251,15 @@ With Syft, Grype and Grant installed, each repository's dependencies are read as
 
 ### Container images
 
-Images in Amazon ECR, Alibaba Cloud Container Registry (Enterprise Edition), Google Artifact Registry and GitHub Container Registry, and the
+Images in Amazon ECR, Alibaba Cloud Container Registry (Enterprise Edition), Google Artifact Registry and GitLab's container registry, and the
 images your workloads run from public registries such as Docker Hub, scanned with Aqua's
 [Trivy](https://github.com/aquasecurity/trivy), which the Docker image includes. Every image these registries hold
-is scanned, none sampled: every repository and every tag, and the untagged builds ECR, Artifact Registry and public
-GitHub packages keep. What matters most is read
+is scanned, none sampled: every repository and every tag, and the untagged builds ECR and Artifact Registry keep. What matters most is read
 first: every image a workload runs, images pulled in the last 30 days (something runs them that Keelson can't
 see, such as a Kubernetes cluster), and the newest image of each repository. Older builds nothing runs or pulls are
 read only in the background once the scan is over, so a large registry doesn't make a scan longer, and each image is
-pulled only once. Each image is followed from the repository that builds it (its own source label, the GitHub
-package's repository, or a workflow that pushes an image of its name) to the workloads that run it (ECS
+pulled only once. Each image is followed from the repository that builds it (its own source label, the GitLab
+project whose registry holds it, or a workflow that pushes an image of its name) to the workloads that run it (ECS
 services, Elastic Container Instance groups, Function Compute functions built from an image, Cloud Run services) and to how the
 internet reaches them: an internet-facing load balancer with the hostnames that point at it, or a public address
 with an open port.
@@ -284,8 +282,9 @@ repository's code (it still depends on a vulnerable version), by a rebuild (the 
 image is behind it), or in the image's own build. Keelson keeps the packages, the vulnerabilities and the kind and
 place of each credential, never an image's files or a credential's value. Scanners run at the lowest priority on
 at most half the machine's cores, so a scan doesn't take over a laptop. The workloads of EKS clusters that let Keelson in are read
-with how the internet reaches them. ACK and GKE workloads and Lambda functions built from an image aren't read yet. Images in
-GitHub Container Registry need [a packages token](#github-1) beside the GitHub App.
+with how the internet reaches them. ACK and GKE workloads and Lambda functions built from an image aren't read yet. GitHub
+doesn't let a GitHub App list an organization's packages or pull a private one, so images in GitHub Container Registry are
+scanned only when a workload in a connected cloud account runs them and they are public.
 
 ### Sonar: external attack surface
 
@@ -517,14 +516,6 @@ prints only the audit, its severity and confidence, the file and the line are ke
 vulnerability database, about 3 GB, in the data folder and downloads it from Anchore on the first scan. From then on
 Keelson asks every 15 minutes whether Anchore has published a newer one, and downloads it as soon as it is out, as it
 does for Trivy's database and CISA's list of known exploited vulnerabilities.
-
-GitHub doesn't let an App list or pull an organization's container packages, whatever its permissions. To have the
-images in GitHub Container Registry scanned, create a
-[personal access token (classic) with only `read:packages`](https://github.com/settings/tokens/new?scopes=read:packages)
-as someone who can read them, and paste it as the **packages token** beside the App's key. If the organization uses SAML single
-sign-on, authorize the token for it under **Configure SSO**. Keelson refuses a packages token that can do anything else, and
-uses it only to list packages and pull private images. To add one to an organization you already connected, replace its
-credential on the Accounts page.
 
 ### GitLab
 

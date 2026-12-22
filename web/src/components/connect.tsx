@@ -5,7 +5,7 @@
 // useConnect; everything is worded from PROVIDER_INFO, so nothing branches on a
 // provider's name.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import {
   Badge,
   Banner,
@@ -36,7 +36,6 @@ import {
   fieldShown,
   fieldStart,
   gcpRoleCommands,
-  GITHUB_PACKAGES_TOKEN_URL,
   githubAppTemplate,
   KUBE_GROUP,
   KUBE_ROLE,
@@ -58,8 +57,8 @@ import {
 } from "../lib.ts";
 import { DialogHeader, FormGrid } from "./ui.tsx";
 import { copyText } from "./selection.tsx";
-import type { PermissionProbe, VisibleAccount, VerifyResponse, AddAccountsResponse } from "../lib.ts";
-type Probe = PermissionProbe;
+import { mergeProbes } from "../../../src/shared/probes.ts";
+import type { VerifyResponse, AddAccountsResponse } from "../lib.ts";
 type Verify = VerifyResponse;
 export type Connected = AddAccountsResponse;
 
@@ -705,15 +704,6 @@ function GithubTokenHelp() {
         organizations with one App, make it public under <span className="font-medium">Advanced</span> and install it on each. Keelson only reads, and asks
         GitHub for a read-only token on every scan.
       </li>
-      <li>
-        For the images in GitHub Container Registry, also create a <span className="font-medium">personal access token (classic)</span> with only the{" "}
-        <span className="font-medium">read:packages</span> scope, and paste it as the packages token. GitHub doesn't let an App list or pull packages, whatever
-        its permissions. Create it as someone who can read the organization's packages, and if the organization uses SAML single sign-on, choose{" "}
-        <span className="font-medium">Configure SSO</span> beside the token and authorize it.{" "}
-        <Link href={GITHUB_PACKAGES_TOKEN_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
-          Create the packages token <ArrowSquareOutIcon />
-        </Link>
-      </li>
     </ol>
   );
 }
@@ -886,7 +876,7 @@ export function useConnect({ provider, entities, defaultEntityId, newEntity }: C
     }
   };
 
-  const probes = mergeProbes(result?.probes || {}, accounts);
+  const probes = mergeProbes(result?.probes || {}, (id) => accounts.find((a) => a.id === id)?.name || id);
   return {
     provider,
     info,
@@ -1157,7 +1147,7 @@ export function PermissionsStep({ c }: { c: Connect }) {
           variant="alert"
           icon={<WarningIcon weight="fill" />}
           title={`${plural(gaps.length, "data source")} not readable`}
-          description={`You can add the ${info.accounts} now; the checks below are skipped until the ${cred} ${info.needsToRead}.`}
+          description={`You can add the ${info.accounts} now; checks that need this data are skipped until the ${cred} ${info.needsToRead}.`}
         />
       ) : (
         <Banner
@@ -1179,48 +1169,53 @@ export function PermissionsStep({ c }: { c: Connect }) {
             {[...probes]
               .sort((a, b) => Number(a.ok) - Number(b.ok))
               .map((p) => (
-                <Table.Row key={p.source}>
-                  <Table.Cell>
-                    <div className="text-kumo-default">{p.source}</div>
-                    {!p.ok && <div className="text-xs text-kumo-subtle">Needs {p.permission}</div>}
-                    {p.untested && p.message && <div className="text-xs text-kumo-subtle">{p.message}</div>}
-                  </Table.Cell>
-                  <Table.Cell className="text-xs text-kumo-subtle">{p.powers}</Table.Cell>
-                  <Table.Cell>
-                    {p.ok ? (
-                      <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                        <CheckCircleIcon weight="fill" className="text-kumo-success" />
-                        Readable
-                      </span>
-                    ) : p.untested ? (
-                      <span className="whitespace-nowrap text-kumo-subtle">Not tested</span>
-                    ) : (
-                      <span className="inline-flex items-start gap-1.5">
-                        <XCircleIcon weight="fill" className="mt-0.5 shrink-0 text-kumo-danger" />
-                        {p.missing.length < ids.length ? `No access in ${p.missing.join(", ")}` : "No access"}
-                      </span>
-                    )}
-                  </Table.Cell>
-                </Table.Row>
+                <Fragment key={p.source}>
+                  <Table.Row className={p.reasons.length ? "[&>td]:border-b-0" : undefined}>
+                    <Table.Cell>
+                      <div className="text-kumo-default">{p.source}</div>
+                      {p.untested && <div className="text-xs text-kumo-subtle">Needs {p.permission}</div>}
+                      {p.untested && p.message && <div className="text-xs text-kumo-subtle">{p.message}</div>}
+                    </Table.Cell>
+                    <Table.Cell className="text-xs text-kumo-subtle">{p.powers}</Table.Cell>
+                    <Table.Cell>
+                      {p.ok ? (
+                        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                          <CheckCircleIcon weight="fill" className="text-kumo-success" />
+                          Readable
+                        </span>
+                      ) : p.untested ? (
+                        <span className="whitespace-nowrap text-kumo-subtle">Not tested</span>
+                      ) : (
+                        <span className="inline-flex items-start gap-1.5">
+                          <XCircleIcon weight="fill" className="mt-0.5 shrink-0 text-kumo-danger" />
+                          {p.missing.length < ids.length ? `No access in ${p.missing.join(", ")}` : "No access"}
+                        </span>
+                      )}
+                    </Table.Cell>
+                  </Table.Row>
+                  {/* The whole width of the table: what it takes and why are sentences, not a column. */}
+                  {p.reasons.length > 0 && (
+                    <Table.Row>
+                      <Table.Cell colSpan={3} className="text-xs text-kumo-subtle">
+                        <div className="flex flex-col gap-2">
+                          {p.reasons.map((r) => (
+                            <div key={r.permission} className="break-words">
+                              <div>
+                                {p.reasons.length > 1 && <span className="font-medium">{r.accounts.join(", ")}: </span>}
+                                Needs {r.permission}
+                              </div>
+                              {r.message && <div>Reason: {r.message}</div>}
+                            </div>
+                          ))}
+                        </div>
+                      </Table.Cell>
+                    </Table.Row>
+                  )}
+                </Fragment>
               ))}
           </Table.Body>
         </Table>
       </LayerCard>
     </div>
   );
-}
-
-/** One row per data source; `missing` names the probed accounts that can't read it. */
-function mergeProbes(byAccount: Record<string, Probe[]>, accounts: VisibleAccount[]) {
-  const name = (id: string) => accounts.find((a) => a.id === id)?.name || id;
-  const out = new Map<string, Probe & { missing: string[] }>();
-  for (const [id, list] of Object.entries(byAccount)) {
-    for (const p of list) {
-      const cur = out.get(p.source) || out.set(p.source, { ...p, ok: true, missing: [] }).get(p.source)!;
-      // Tested in any account, it is known: only what no account could test stays untested.
-      if (!p.untested) cur.untested = undefined;
-      if (!p.ok && !p.untested) cur.missing.push(name(id));
-    }
-  }
-  return [...out.values()].map((p) => ({ ...p, ok: !p.missing.length && !p.untested }));
 }

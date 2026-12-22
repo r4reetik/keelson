@@ -13,9 +13,8 @@ import { createHash, createPublicKey, createVerify, generateKeyPairSync } from "
 import { MOCK_OWN } from "./addresses.ts";
 import { installMockAnchore } from "./anchore.ts";
 import { installMockZizmor, type MockZizmorOptions } from "./zizmor.ts";
-import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
+import { installMockTrivy, type MockTrivyOptions } from "./trivy.ts";
 import { mockNow } from "./clock.ts";
-import { attestationManifest, digestOf, minStatement } from "./provenance.ts";
 
 const DAY = 86_400_000;
 const iso = (daysAgo: number) => new Date(mockNow() - daysAgo * DAY).toISOString();
@@ -28,18 +27,6 @@ const PUBLIC = createPublicKey(privateKey);
 export const MOCK_GITHUB_TOKEN = `${MOCK_GITHUB_APP_ID}:${PEM}`;
 /** The same key pasted into a one-line input, which drops the line breaks. */
 export const MOCK_GITHUB_TOKEN_ONE_LINE = `${MOCK_GITHUB_APP_ID}:${PEM.replace(/\n/g, "")}`;
-/** A personal access token (classic) with only read:packages, and one that can do more. Not in GitHub's format: they are made up. */
-export const MOCK_GITHUB_PACKAGES_TOKEN = "mock-packages-token-0123456789";
-export const MOCK_GITHUB_BROAD_TOKEN = "mock-broad-token-0123456789";
-/** What each one's scopes are, as GitHub's x-oauth-scopes header says. */
-const PACKAGES_SCOPES: Record<string, string> = {
-  [MOCK_GITHUB_PACKAGES_TOKEN]: "read:packages",
-  [MOCK_GITHUB_BROAD_TOKEN]: "read:packages, repo",
-};
-/** The App with a packages token beside it, as Add accounts sends it. */
-export const mockGithubCredential = (packagesToken: string) =>
-  JSON.stringify({ method: "app", appId: MOCK_GITHUB_APP_ID, privateKey: PEM.trim(), packagesToken });
-export const MOCK_GITHUB_CREDENTIAL = mockGithubCredential(MOCK_GITHUB_PACKAGES_TOKEN);
 export const MOCK_GITHUB_ORG_ID = 1000001;
 export const MOCK_GITHUB_ACCOUNT = `gh_${MOCK_GITHUB_ORG_ID}`;
 const INSTALLATION = 9001;
@@ -534,149 +521,6 @@ const FILES: Record<string, Record<string, string>> = {
   },
 };
 // Container packages: the site's public image, linked to its repository, and a private one GitHub won't let an App pull.
-const PACKAGES = [
-  {
-    id: 501,
-    name: "web",
-    package_type: "container",
-    visibility: "public",
-    version_count: 3,
-    html_url: "https://github.com/orgs/mock-org/packages/container/package/web",
-    repository: { full_name: "mock-org/web", private: false },
-    updated_at: iso(3),
-  },
-  { id: 502, name: "internal-tools", package_type: "container", visibility: "private", version_count: 1, updated_at: iso(40) },
-];
-/** The web package's untagged versions: the current image's one platform and its build attestation, and an earlier build. */
-export const MOCK_GHCR_DIGEST = {
-  webAmd64: `sha256:${"07".repeat(32)}`,
-  webAttestation: `sha256:${"0b".repeat(32)}`,
-  webOld: MOCK_DIGEST.ghcrWebOld,
-};
-/** ghcr.io's anonymous pull token for the public package: anyone gets one, and it is not the App's. */
-export const MOCK_GHCR_TOKEN = "mock-ghcr-anonymous-pull-token";
-/** Its pull token for the private package, given only for the packages token. */
-export const MOCK_GHCR_PRIVATE_TOKEN = "mock-ghcr-private-pull-token";
-/**
- * The web package's build attestation, as `mode=min` writes it: the checkout it was built in (its remote in the SSH
- * form, with changes not committed) and the image the build pulled.
- */
-export const MOCK_GHCR_PROVENANCE = {
-  repo: "mock-org/web",
-  revision: "89abcdef0123456789abcdef0123456789abcdef",
-  images: [{ purl: "node@22-alpine", digest: `sha256:${"2e".repeat(32)}` }],
-  subject: MOCK_GHCR_DIGEST.webAmd64,
-};
-const GHCR_STATEMENT = minStatement(MOCK_GHCR_PROVENANCE);
-export const MOCK_GHCR_STATEMENT_LAYER = digestOf(GHCR_STATEMENT);
-/** Where ghcr.io sends the reader of a layer: GitHub's storage, by a link signed in its query. */
-export const MOCK_GHCR_STORAGE = "pkg-containers.githubusercontent.com";
-const STORAGE_SIGNATURE = "mock-signed-blob-link";
-const version = (id: number, name: string, days: number, tags: string[]) => ({
-  id,
-  name,
-  updated_at: iso(days),
-  metadata: { package_type: "container", container: { tags } },
-});
-const PACKAGE_VERSIONS: Record<string, unknown[]> = {
-  web: [
-    version(9003, MOCK_DIGEST.ghcrWeb, 3, ["latest", "2.0.0"]),
-    // The image above was pushed as an index: its one platform's part and its build attestation are untagged versions.
-    version(9002, MOCK_GHCR_DIGEST.webAmd64, 3, []),
-    version(9004, MOCK_GHCR_DIGEST.webAttestation, 3, []),
-    // The build before it, untagged when "latest" moved on.
-    version(9001, MOCK_GHCR_DIGEST.webOld, 30, []),
-  ],
-  "internal-tools": [
-    version(9101, MOCK_DIGEST.ghcrTools, 40, ["1.0"]),
-    // A private package's untagged version: only the packages token can read its manifest, and so tell what it is.
-    version(9100, MOCK_DIGEST.ghcrToolsOld, 60, []),
-  ],
-};
-
-/**
- * Switches for tests: `registry` adds this many private packages ("bulk-0"…), the first with this many versions, the
- * rest with one, each tagged; GitHub answers a hundred a page.
- */
-export const mockGithub = { registry: null as { packages: number; versions: number } | null };
-const bulkPackages = () =>
-  Array.from({ length: mockGithub.registry?.packages ?? 0 }, (_, n) => ({
-    id: 600 + n,
-    name: `bulk-${n}`,
-    package_type: "container",
-    visibility: "private",
-    updated_at: iso(10),
-  }));
-const bulkVersions = (name: string): unknown[] | null => {
-  const n = /^bulk-(\d+)$/.exec(name);
-  if (!n || !mockGithub.registry) return null;
-  const repo = Number(n[1]);
-  return Array.from({ length: repo === 0 ? mockGithub.registry.versions : 1 }, (_, i) =>
-    version(10_000 + i, `sha256:${repo.toString(16).padStart(8, "0")}${i.toString(16).padStart(56, "0")}`, 10 + (i % 300), [`b${i}`]),
-  );
-};
-
-/**
- * ghcr.io as Keelson reads it: an anonymous pull token for a public package (for the private one, only to the packages token), its manifests by digest, and the one layer
- * that holds its build attestation's provenance, which it serves by sending the reader on to GitHub's storage. GET only.
- */
-function ghcr(url: URL, init?: RequestInit): Response {
-  const json = (body: unknown, status = 200, type = "application/json") => new Response(JSON.stringify(body), { status, headers: { "content-type": type } });
-  const denied = () => json({ errors: [{ code: "DENIED", message: "requested access to the resource is denied" }] }, 401);
-  if ((init?.method || "GET") !== "GET") return json({ errors: [{ code: "UNSUPPORTED" }] }, 405);
-  // GitHub's storage takes the signed link as it is: a pull token sent along would be a credential on another host.
-  if (url.hostname === MOCK_GHCR_STORAGE) {
-    if (new Headers(init?.headers).get("authorization")) return json({ message: "Only one auth mechanism allowed" }, 400);
-    return url.pathname === `/blobs/${MOCK_GHCR_STATEMENT_LAYER}` && url.searchParams.get("sig") === STORAGE_SIGNATURE
-      ? new Response(GHCR_STATEMENT, { headers: { "content-type": "application/octet-stream" } })
-      : json({ message: "Not found" }, 404);
-  }
-  if (url.pathname === "/token" && url.searchParams.get("scope") === "repository:mock-org/internal-tools:pull") {
-    const basic = `Basic ${Buffer.from(`mock-reader:${MOCK_GITHUB_PACKAGES_TOKEN}`).toString("base64")}`;
-    return new Headers(init?.headers).get("authorization") === basic ? json({ token: MOCK_GHCR_PRIVATE_TOKEN }) : denied();
-  }
-  if (url.pathname === "/token") return url.searchParams.get("scope") === "repository:mock-org/web:pull" ? json({ token: MOCK_GHCR_TOKEN }) : denied();
-  const inner = /^\/v2\/mock-org\/internal-tools\/manifests\/(sha256:[a-f0-9]{64})$/.exec(url.pathname);
-  if (inner) {
-    if (new Headers(init?.headers).get("authorization") !== `Bearer ${MOCK_GHCR_PRIVATE_TOKEN}`) return denied();
-    return json(
-      { schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config: {}, layers: [] },
-      200,
-      "application/vnd.oci.image.manifest.v1+json",
-    );
-  }
-  const blob = /^\/v2\/mock-org\/web\/blobs\/(sha256:[a-f0-9]{64})$/.exec(url.pathname);
-  if (blob) {
-    if (new Headers(init?.headers).get("authorization") !== `Bearer ${MOCK_GHCR_TOKEN}`) return denied();
-    if (blob[1] !== MOCK_GHCR_STATEMENT_LAYER) return json({ errors: [{ code: "BLOB_UNKNOWN" }] }, 404);
-    return new Response(null, { status: 307, headers: { location: `https://${MOCK_GHCR_STORAGE}/blobs/${blob[1]}?sig=${STORAGE_SIGNATURE}` } });
-  }
-  const m = /^\/v2\/mock-org\/web\/manifests\/(sha256:[a-f0-9]{64})$/.exec(url.pathname);
-  if (!m || new Headers(init?.headers).get("authorization") !== `Bearer ${MOCK_GHCR_TOKEN}`) return denied();
-  if (m[1] === MOCK_GHCR_DIGEST.webAttestation)
-    return json(attestationManifest(GHCR_STATEMENT, "https://slsa.dev/provenance/v0.2"), 200, "application/vnd.oci.image.manifest.v1+json");
-  const single = { schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config: {}, layers: [] };
-  if (m[1] === MOCK_DIGEST.ghcrWeb)
-    return json(
-      {
-        schemaVersion: 2,
-        mediaType: "application/vnd.oci.image.index.v1+json",
-        manifests: [
-          { mediaType: "application/vnd.oci.image.manifest.v1+json", digest: MOCK_GHCR_DIGEST.webAmd64, platform: { architecture: "amd64", os: "linux" } },
-          {
-            mediaType: "application/vnd.oci.image.manifest.v1+json",
-            digest: MOCK_GHCR_DIGEST.webAttestation,
-            platform: { architecture: "unknown", os: "unknown" },
-            annotations: { "vnd.docker.reference.type": "attestation-manifest", "vnd.docker.reference.digest": MOCK_GHCR_DIGEST.webAmd64 },
-          },
-        ],
-      },
-      200,
-      "application/vnd.oci.image.index.v1+json",
-    );
-  if (Object.values(MOCK_GHCR_DIGEST).includes(m[1])) return json(single, 200, "application/vnd.oci.image.manifest.v1+json");
-  return json({ errors: [{ code: "MANIFEST_UNKNOWN" }] }, 404);
-}
 const blobSha = (text: string) =>
   createHash("sha1")
     .update(`blob ${Buffer.byteLength(text)}\0${text}`)
@@ -725,10 +569,6 @@ export function installMockGithub(o: MockOptions = {}): () => void {
   const granted = o.granted ?? GRANTED;
   globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
-    if (url.hostname === "ghcr.io" || url.hostname === MOCK_GHCR_STORAGE) {
-      o.onRequest?.(url, init);
-      return ghcr(url, init);
-    }
     if (url.hostname !== "api.github.com") return real(input as string, init);
     o.onRequest?.(url, init);
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -761,22 +601,6 @@ export function installMockGithub(o: MockOptions = {}): () => void {
       return fail(404, "Not Found");
     }
 
-    // The packages token: who it belongs to and what it can do, and the packages. Nothing else is asked with it.
-    const scopes = PACKAGES_SCOPES[auth.replace(/^Bearer /, "")];
-    if (scopes) {
-      if (method !== "GET") return fail(405, "The mock only reads");
-      if (path === "/user")
-        return new Response(JSON.stringify({ login: "mock-reader" }), {
-          status: 200,
-          headers: { "content-type": "application/json", "x-oauth-scopes": scopes },
-        });
-      if (path === "/orgs/mock-org/packages") return paged(url, url.searchParams.get("package_type") === "container" ? [...PACKAGES, ...bulkPackages()] : []);
-      const versions = /^\/orgs\/mock-org\/packages\/container\/([^/]+)\/versions$/.exec(path);
-      const name = versions ? decodeURIComponent(versions[1]) : "";
-      const all = PACKAGE_VERSIONS[name] ?? bulkVersions(name);
-      return all ? paged(url, all) : fail(404, "Not Found");
-    }
-
     if (auth !== `Bearer ${INSTALLATION_TOKEN}` && auth !== `Bearer ${INSTALLATION_TOKEN}-contents`) return fail(401, "Bad credentials");
     if (/^\/repos\/[^/]+\/[^/]+\/git\//.test(url.pathname) && !auth.endsWith("-contents")) return fail(403, "Resource not accessible by integration");
     if (method !== "GET") return fail(405, "The mock only reads");
@@ -800,8 +624,6 @@ export function installMockGithub(o: MockOptions = {}): () => void {
     if (path === "/orgs/mock-org/actions/runners") return paged(url, RUNNERS, "runners");
     if (path === "/orgs/mock-org/actions/hosted-runners") return paged(url, HOSTED_RUNNERS, "runners");
     if (path === "/orgs/mock-org/hooks") return paged(url, ORG_HOOKS);
-    // As on real organizations: an App isn't given the packages, whatever its permissions.
-    if (path.startsWith("/orgs/mock-org/packages")) return fail(400, "Invalid argument.");
     if (path === "/orgs/mock-org/installations") return paged(url, OTHER_APPS, "installations");
     if (path === "/orgs/mock-org/dependabot/alerts") return paged(url, DEPENDABOT);
     if (path === "/orgs/mock-org/code-scanning/alerts") return paged(url, CODE_SCANNING);

@@ -13,7 +13,7 @@ import { startScheduler } from "./scheduler.ts";
 import { createApp } from "./server/app.ts";
 import { Auth } from "./server/security.ts";
 import { TokenVault } from "./config.ts";
-import { importLegacy } from "./store/legacy.ts";
+import { dropUnaskedParts, importLegacy } from "./store/legacy.ts";
 import { log } from "./log.ts";
 import { REPOSITORY, VERSION } from "./meta.ts";
 import { UpdateChecker } from "./updates.ts";
@@ -151,6 +151,7 @@ export async function start(o: StartOptions): Promise<Running> {
   data?.start();
   repo.scans.recoverInterrupted();
   if (o.dataDir) importLegacy(o.dataDir, repo, vault, log.info);
+  dropUnaskedParts(repo, vault, log.info);
   // Each wait in DataPlane.close() races a timer, so stopping never hangs; a failure is logged by its class, since its message could hold a value.
   const closeData = async () => {
     try {

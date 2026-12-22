@@ -1,5 +1,5 @@
 // Container images across the registries in view (Amazon ECR, Alibaba Cloud
-// Container Registry, GitHub Container Registry) and the images workloads run from
+// Container Registry, Artifact Registry, GitLab's) and the images workloads run from
 // public registries, as Trivy scanned them. Four tabs over filters kept in the
 // URL: images (what's in each, where it runs, who builds it), running (each
 // workload with its images and how the internet reaches it), vulnerabilities, and
@@ -23,11 +23,13 @@ import {
   csvOf,
   dateOnly,
   EXPLOIT_SOURCES,
+  IMAGE_PLATFORMS,
   IMAGE_STATUSES,
   IMAGE_USE_LABEL,
   LIKELIHOOD_FILTERS,
   num,
   plural,
+  providerList,
   REGISTRY_LABEL,
   setParams,
   STATUS_LABEL,
@@ -279,7 +281,7 @@ export function ImagesPage() {
           data?.scan
             ? gaps.length
               ? `${gaps[0].label}: ${gaps[0].message ?? `needs ${coverageNeed(gaps[0], session.install)}`}`
-              : "No container registry or workload that runs images is in this view's latest scans. They are read from AWS, Alibaba Cloud and GitHub accounts on the next scan."
+              : `No container registry or workload that runs images is in this view's latest scans. They are read from ${providerList(IMAGE_PLATFORMS)} accounts on the next scan.`
             : undefined
         }
       />

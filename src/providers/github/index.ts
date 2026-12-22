@@ -4,7 +4,6 @@
 
 import { GithubClient } from "./client.ts";
 import { collectGithub } from "./inventory.ts";
-import { scanGithubImages } from "./images.ts";
 import { evaluateGithub } from "./engine.ts";
 import { GITHUB_CHECKS } from "./catalog.ts";
 import { listGithubAccounts, orgIdOf, probeGithub, verifyGithubApp } from "./permissions.ts";
@@ -14,6 +13,16 @@ import { githubAppTemplate } from "../../shared/github.ts";
 import { PROVIDER_INFO } from "../../shared/providers.ts";
 import type { Provider } from "../types.ts";
 import { saveDependencyViews } from "../../core/sbom/index.ts";
+import type { AccountCache } from "../../store/repo.ts";
+
+/**
+ * GitHub scans read container images until 0.27.3, and what they kept of each stays in the account's cache with nothing
+ * to prune it: an organization's can be many megabytes. A cache without any costs one lookup per prefix.
+ */
+const IMAGE_CACHE = ["img:", "imgsbom:", "imgprov:", "ghcrman:", "imgindex"];
+function forgetImages(cache: AccountCache): void {
+  for (const prefix of IMAGE_CACHE) for (const key of cache.keys(prefix)) cache.delete(key);
+}
 
 export const github: Provider = {
   info: PROVIDER_INFO.github,
@@ -22,13 +31,13 @@ export const github: Provider = {
   verify: (token) => verifyGithubApp(token),
   listAccounts: listGithubAccounts,
   probe: probeGithub,
-  async scan({ token, account, engine, previous, cache, toolDir, onProgress }) {
+  async scan({ token, account, engine, cache, toolDir, onProgress }) {
     const client = new GithubClient(token);
     try {
       onProgress({ phase: "Connecting to the organization" });
       await client.connect(orgIdOf(account.id));
       const inv = await collectGithub(client, account.id, onProgress, { cache, toolDir });
-      await scanGithubImages(client, inv, { cache, toolDir, related: engine.related ?? {}, onProgress, previous: previous?.images });
+      forgetImages(cache);
       onProgress({ phase: "Evaluating checks" });
       const evaluation = evaluateGithub(inv, engine);
       const failures = evaluation.findings.filter((f) => !f.pass);
@@ -39,7 +48,6 @@ export const github: Provider = {
         snapshot: {
           repos: repoRows(inv, failures),
           links: githubLinks(inv),
-          images: inv.images?.snapshot,
           addressHolders: addressHolders(inv),
           runners: runnerNames(inv),
         },
@@ -47,7 +55,6 @@ export const github: Provider = {
           c.ok ? c : { ...c, skippedChecks: GITHUB_CHECKS.filter((ch) => ch.requires?.includes(c.key)).map((ch) => ch.id) },
         ),
         calls: client.calls,
-        backlog: inv.images?.later ?? null,
       };
     } catch (e) {
       throw Object.assign(e as Error, { calls: client.calls });

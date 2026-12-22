@@ -12,9 +12,9 @@
 // only), the commit, and the names and digests of the images the build pulled.
 //
 // It is the build's own statement, signed by nobody, like an image's labels:
-// enough to say which repository builds an image, not proof of it. Each registry
-// reads the bytes its own way (src/providers/aws/images.ts, .../github/images.ts);
-// what they share is here. A statement is named by its digest and never changes,
+// enough to say which repository builds an image, not proof of it. A registry's
+// own code reads the bytes (src/providers/aws/images.ts, the one that does today)
+// and the rest is here. A statement is named by its digest and never changes,
 // so what was reduced from it is kept in the account's cache, by the index's
 // digest, and read once.
 

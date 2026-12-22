@@ -172,21 +172,20 @@ run. The mock (`dev/mock/zizmor.ts`) replaces it in tests and the mock dev serve
 
 ## Container images: from the repository to what runs
 
-AWS, Alibaba Cloud and GitHub scans also look at container images (`src/core/images.ts`, shared by the three),
+AWS, Alibaba Cloud, Google Cloud and GitLab scans also look at container images (`src/core/images.ts`, shared by all four),
 with Aqua's Trivy, which the Docker image includes and a clone needs installed (`src/core/trivy.ts`:
 `KEELSON_TRIVY`, or `trivy` on the PATH):
 
 1. **What exists.** Each platform lists its whole registry, every page of every list: every ECR repository and every
    image in it, tagged or not, with their tags, push and last pull dates (`ecr:DescribeImages`), every repository and
-   tag of Container Registry Enterprise Edition instances, every version of the GitHub organization's container
-   packages (with the packages token beside the App; without it GitHub gives an App none), every registry repository and tag of the GitLab group's
+   tag of Container Registry Enterprise Edition instances, every registry repository and tag of the GitLab group's
    projects, and every Artifact Registry repository and image. A list that fails is a coverage gap, never a smaller
-   registry. An image pushed as an index (several platforms, or with build attestations) appears in ECR and in
-   GitHub's registry as the index and each of its parts; the index's manifest is read (`ecr:BatchGetImage`, or from
-   ghcr.io with its anonymous pull token, or one asked for with the packages token for a private package, kept by digest) and its parts folded into it, with the platforms it has.
+   registry. An image pushed as an index (several platforms, or with build attestations) appears in ECR
+   as the index and each of its parts; the index's manifest is read (`ecr:BatchGetImage`) and its parts folded into
+   it, with the platforms it has.
    Where an index has a build attestation, its provenance statement is read too (`src/core/provenance.ts`): the
    attestation's manifest, then the one layer that holds SLSA provenance, through the link ECR signs for it
-   (`ecr:GetDownloadUrlForLayer`, fetched without the access key) or from ghcr.io. It is reduced as it is read to the
+   (`ecr:GetDownloadUrlForLayer`, fetched without the access key). It is reduced as it is read to the
    source repository (host and path), the commit and the images the build pulled, and kept by the index's digest
    (`imgprov:` in `provider_cache`), so each is read once. Nothing else of the statement is kept: no build argument,
    no environment, no Dockerfile. It also lists the workloads that run images and publishes them to
@@ -200,8 +199,10 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    repository, then every other build, old tags and untagged images included. Those other builds, and images pulled
    lately beyond each repository's newest three, are marked `background`: only the background reads them, never a
    scan. An image is scanned by the
-   account whose registry holds it; one a workload runs from a public registry (Docker Hub, ECR Public, a public
-   GitHub package of another organization) by the account that runs it, without a login.
+   account whose registry holds it; one a workload runs from a public registry (Docker Hub, ECR Public, GitHub
+   Container Registry) by the account that runs it, without a login. GitHub gives an App neither the list of an
+   organization's packages nor a private one, so its registry isn't listed, and a private image a workload runs from
+   it says that it needs a login.
 3. **The scan.** Trivy's database is updated first, on its own. Then each image is pulled by digest with
    `trivy image --image-src remote --scanners vuln,secret`, one at a time (two processes can't share Trivy's
    cache). The images workloads run and each repository's latest image are always read, however long that takes;
@@ -214,8 +215,8 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    at most half the cores (`GOMAXPROCS`, `--parallel`) and with a soft memory ceiling (`GOMEMLIMIT`). An image
    with no linux/amd64 build is asked for by a platform it has, and what turns out not to be an image (an
    attestation) is dropped and not asked for again. The registry login (ECR's 12-hour token,
-   Container Registry's one-hour temporary user, or for a private GitHub package or GitLab project the packages or
-   registry token, which can only pull) goes to Trivy in a Docker configuration file written for that run
+   Container Registry's one-hour temporary user, or for a private GitLab project the registry
+   token, which can only pull) goes to Trivy in a Docker configuration file written for that run
    and that registry host, never through `TRIVY_USERNAME` and `TRIVY_PASSWORD`, which Trivy would offer to the
    registries its database comes from too.
    An image is pulled once: one named by its digest never changes. After the pull Trivy writes its own bill of
@@ -242,12 +243,12 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    in which image, as flat arrays of numbers, stored packed. The server reads it once per scan of the account and
    answers every list across images, and what an attack path says of an image, from it.
 5. **Checks.** `src/core/image-checks.ts` defines four checks once, instantiated per platform (`AIM-`, `LIM-`,
-   `GIM-`): a known exploited vulnerability, critical or high vulnerabilities with a fix, an operating system or
+   `GCM-`, `GLM-`): a known exploited vulnerability, critical or high vulnerabilities with a fix, an operating system or
    runtime past its end of life, and a stored credential. A finding is one per image repository, whatever the tag. Vulnerability findings
    are only for images in use, rated by exposure: internet-facing, running inside the network, or pulled lately.
 6. **The page.** `src/server/images.ts` joins, inside one entity, each image with the workloads that run it, the
    hostnames that point at their load balancers, the repository that builds it and its findings. The builder is the
-   repository the image's build attestation names, then its source label, the GitHub package's repository or a
+   repository the image's build attestation names, then its source label, the GitLab project whose registry holds it or a
    workflow that pushes an image of its name, and only when none says, the one repository with the image
    repository's own name. The view is built
    once per set of scans and kept until one changes; every list (`/api/images/list`, `/workloads`,

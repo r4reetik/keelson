@@ -18,7 +18,7 @@ import { AlibabaError, type AlibabaClient, type Json } from "./client.ts";
 import { ruleText } from "./checks/define.ts";
 import { groupThrough } from "./paths.ts";
 import type { AlibabaInventory } from "./types.ts";
-import { pickImages, scanImages, type Foreign, type RegistryImage } from "../../core/images.ts";
+import { heldByGitlab, pickImages, scanImages, type Foreign, type RegistryImage } from "../../core/images.ts";
 import type { RegistryLogin } from "../../core/trivy.ts";
 import type { ProgressEvent, Related } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
@@ -270,18 +270,17 @@ const REACH: Record<AlibabaRegistry["internet"], string | null> = {
 };
 
 /** Whose registry an image is in, as this account sees it. */
-function foreignFor(registries: AlibabaRegistry[], related: Partial<Related>): (ref: ImageRef) => Foreign {
+export function foreignFor(registries: AlibabaRegistry[], related: Partial<Related>): (ref: ImageRef) => Foreign {
   const own = new Set(registries.flatMap((r) => r.hosts.map(canonicalRegistry)));
+  const inGitlab = heldByGitlab(related.gitlabGroups ?? null);
   return (ref) => {
     const kind = registryKind(ref.registry);
     // The account's own images come from its instances' lists. Any other Alibaba Cloud registry is private to its owner:
     // another account's instance, or a Personal Edition registry, which has no API to list or sign in to.
     if (kind === "acr") return own.has(canonicalRegistry(ref.registry)) || (related.alibabaAccounts?.length ?? 0) > 0 ? "entity" : "private";
     if (kind === "ecr") return related.awsAccounts?.includes(ecrHost(ref.registry)?.account ?? "") ? "entity" : "private";
-    if (kind === "ghcr") return related.githubOrgs?.includes(ref.repository.split("/")[0]) ? "entity" : "public";
-    // gitlab.com's registry: an image under one of the entity's groups is the entity's own.
-    if (kind === "gitlab") return related.gitlabGroups?.some((g) => ref.repository.startsWith(`${g.group}/`)) ? "entity" : "public";
-    return "public";
+    // An image one of the entity's GitLab groups lists is that account's to scan.
+    return inGitlab(ref) ? "entity" : "public";
   };
 }
 

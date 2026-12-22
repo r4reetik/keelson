@@ -46,6 +46,7 @@ import { secretInVariables, secretKindIn } from "./secret-patterns.ts";
 import { trivy, trivyLimits, TrivyError, type RegistryLogin } from "./trivy.ts";
 import { shortChain } from "./anchore.ts";
 import type { ProgressEvent } from "./types.ts";
+import type { ProviderLinks } from "../shared/api.ts";
 import type { AccountCache } from "../store/repo.ts";
 import {
   canonicalRegistry,
@@ -53,6 +54,7 @@ import {
   imageName,
   NO_VULNS,
   parseImageRef,
+  registryKind,
   runsImage,
   type ImageEntry,
   type ImagePackage,
@@ -105,6 +107,7 @@ export interface RegistryImage {
   pushedAt: string | null;
   pulledAt: string | null;
   public: boolean | null;
+  /** The project whose own registry holds it, where a registry belongs to one (GitLab). */
   linkedRepo?: string | null;
   /** Set when Keelson can list the image but not pull it: why. */
   unreadable?: string;
@@ -132,6 +135,15 @@ export interface ImageTarget extends Omit<ImageEntry, "summary" | "error" | "key
 
 /** Where an image a workload names is kept, from the scanning account's side. */
 export type Foreign = "entity" | "public" | "private";
+
+/**
+ * Whether an image is one the entity's GitLab accounts list themselves. A registry an instance's users host can't be told
+ * by its name, so it is known by the repositories each group's scan listed; on gitlab.com, the group's name is enough.
+ */
+export function heldByGitlab(groups: ProviderLinks["gitlabGroups"] | null): (ref: ImageRef) => boolean {
+  const listed = new Set(groups?.flatMap((g) => g.images ?? []));
+  return (ref) => listed.has(imageName(ref)) || (registryKind(ref.registry) === "gitlab" && !!groups?.some((g) => ref.repository.startsWith(`${g.group}/`)));
+}
 
 export const imageCacheKey = (e: Pick<ImageEntry, "registry" | "repository" | "digest" | "tags">): string =>
   `img:${e.registry}/${e.repository}${e.digest ? `@${e.digest}` : `:${e.tags[0] ?? "latest"}`}`;
@@ -322,6 +334,9 @@ export function pickImages(o: {
  */
 export const readInScan = (t: Pick<ImageTarget, "priority" | "latest">): boolean => t.priority >= 100 || t.latest;
 
+/** What a registry's refusal of a pull without a login means. */
+const NEEDS_LOGIN = "The registry gives this image only to a login, and Keelson has none for it: the image is private, or it is gone.";
+
 /** `network`: a registry's host couldn't be reached from where Keelson runs, which no permission fixes. */
 export type ImageSource = "trivy" | "kev" | "pull" | "network";
 
@@ -437,8 +452,11 @@ export async function scanImages(
   // retries, and a registry behind an allowlist would otherwise take a scan's whole time and leave nothing read.
   const unreachable = new Map<string, string>();
 
-  /** Pulls one image and reads it, and keeps Trivy's bill of materials for it. `skip`: what the reference names isn't an image. */
-  const read = async (t: ImageTarget, key: string, at: number): Promise<{ scan?: ImageScan; skip?: boolean; error?: string }> => {
+  /**
+   * Pulls one image and reads it, and keeps Trivy's bill of materials for it. `skip`: what the reference names isn't an
+   * image. `hidden`: the registry refused a pull without a login.
+   */
+  const read = async (t: ImageTarget, key: string, at: number): Promise<{ scan?: ImageScan; skip?: boolean; error?: string; hidden?: boolean }> => {
     const sbomKey = sbomCacheKey(key);
     const away = unreachable.get(t.registry);
     if (away) return { error: away };
@@ -484,6 +502,8 @@ export async function scanImages(
       // one Trivy can't read, is that image's own: only a failure of the tool itself is a gap.
       if (t.login && (te.denied || !(e instanceof TrivyError))) note("pull", false, e);
       else if (e instanceof TrivyError && !te.image) note("trivy", false, e);
+      // An image a workload runs from a registry nobody connected (a private package on ghcr.io): no permission fixes it.
+      if (!t.login && te.denied) return { error: NEEDS_LOGIN, hidden: true };
       // Its end: a Go error's cause is its last part.
       return { error: shortChain(String(te?.message || e), 480) };
     }
@@ -595,6 +615,8 @@ export async function scanImages(
           stale = ran = true;
           pulled++;
         } else error = r.error ?? null;
+        // It was taken for a public image until its registry refused it.
+        if (r.hidden) entry.public = null;
       }
     }
     done++;

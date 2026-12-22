@@ -6,6 +6,7 @@
 // "history" group, rebuilt apart from findings).
 
 import { DETECTORS } from "../../detectors.ts";
+import { IMAGE_PLATFORMS } from "../../images.ts";
 import { PLATFORMS } from "../../providers.ts";
 import { MAX_SIGHTINGS } from "../../sightings.ts";
 import { TRIAGE_STATUSES } from "../../triage.ts";
@@ -14,9 +15,6 @@ import { anyAccount, category, checkId, col, fingerprint, letsIn, listed, opt, r
 
 /** Every detector a finding's evidence can name, in DETECTORS' order. */
 const DETECTOR_KEYS: readonly string[] = Object.keys(DETECTORS);
-
-/** Platforms whose findings can name images. */
-const IMAGE_PLATFORMS = ["aws", "alibaba", "gcp", "github", "gitlab"] as const;
 
 export const FINDINGS_TABLES: readonly TableDef[] = [
   {

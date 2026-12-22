@@ -77,13 +77,9 @@ export const MOCK_DIGEST = {
   api: `sha256:${"b2".repeat(32)}`,
   tools: `sha256:${"c3".repeat(32)}`,
   ghcrWeb: `sha256:${"d4".repeat(32)}`,
-  /** The package's build before it, untagged when "latest" moved on. */
-  ghcrWebOld: `sha256:${"06".repeat(32)}`,
-  /** The private package, and an untagged build before it: read with the packages token. */
-  ghcrTools: `sha256:${"08".repeat(32)}`,
-  ghcrToolsOld: `sha256:${"0c".repeat(32)}`,
   /** GitLab's private project's image: read with the registry token. */
   gitlabApi: `sha256:${"cd34".repeat(16)}`,
+  gitlabWeb: `sha256:${"ab12".repeat(16)}`,
   shipper: `sha256:${"e5".repeat(32)}`,
   acrShop: `sha256:${"f6".repeat(32)}`,
   garCheckout: `sha256:${"97".repeat(32)}`,
@@ -215,17 +211,6 @@ const IMAGES: MockImage[] = [
       { id: "CVE-2026-91020", pkg: "mock-curl@7.58.0-2", severity: "CRITICAL", fix: "7.58.0-9", title: "A redirect leaks credentials to another host." },
     ],
   },
-  // The package's build before the current one: untagged, and on an older Node.js.
-  {
-    match: /^ghcr\.io\/mock-org\/web@sha256:06/,
-    digest: MOCK_DIGEST.ghcrWebOld,
-    os: { Family: "alpine", Name: "3.20.3" },
-    created: 30,
-    env: ["PATH=/usr/local/bin:/usr/bin", "NODE_VERSION=22.11.0"],
-    osPackages: ["mock-musl@1.2.5-r0"],
-    app: [{ target: "app/package-lock.json", type: "npm", packages: ["mock-router@1.4.0"] }],
-    vulns: [{ id: "CVE-2026-90003", pkg: "mock-router@1.4.0", severity: "HIGH", fix: "1.4.2", title: "Encoded slashes bypass route guards." }],
-  },
   {
     match: /^registry\.mock-group\.example\/mock-labs\/backend\/api[@:]/,
     digest: MOCK_DIGEST.gitlabApi,
@@ -234,15 +219,24 @@ const IMAGES: MockImage[] = [
     osPackages: ["mock-musl@1.2.5-r0"],
     vulns: [],
   },
-  // The organization's private package, and the build before it.
-  ...[MOCK_DIGEST.ghcrTools, MOCK_DIGEST.ghcrToolsOld].map((digest, i) => ({
-    match: new RegExp(`^ghcr\\.io/mock-org/internal-tools@${digest}`),
-    digest,
+  // A public GitLab project's image, which anyone can pull.
+  {
+    match: /^registry\.mock-group\.example\/mock-labs\/web[@:]/,
+    digest: MOCK_DIGEST.gitlabWeb,
     os: { Family: "alpine", Name: "3.20.3" },
-    created: 40 + i * 20,
+    created: 1,
     osPackages: ["mock-musl@1.2.5-r0"],
-    vulns: [],
-  })),
+    app: [{ target: "app/package-lock.json", type: "npm", packages: ["mock-xml-parser@0.9.1"] }],
+    vulns: [
+      {
+        id: "CVE-2026-90001",
+        pkg: "mock-xml-parser@0.9.1",
+        severity: "CRITICAL",
+        fix: "0.9.4",
+        title: "External entities let a request read files on the server.",
+      },
+    ],
+  },
   // The public package the web repository publishes to GitHub's registry.
   {
     match: /^ghcr\.io\/mock-org\/web[@:]/,
@@ -537,7 +531,7 @@ export function installMockTrivy(o: MockTrivyOptions = {}): () => void {
       if (current.armOnly?.some((re) => re.test(ref)) && platform !== "linux/arm64")
         throw trivyFailure("Trivy failed: * remote error: no child with platform linux/amd64 in index");
       // Like a registry: a private one refuses a pull without a login.
-      if (/\.dkr\.ecr\.|\.cr\.aliyuncs\.com/.test(ref) && !login?.password) throw denied();
+      if (/\.dkr\.ecr\.|\.cr\.aliyuncs\.com|^registry\.mock-group\.example\/mock-labs\/backend\//.test(ref) && !login?.password) throw denied();
       if (current.garbled) return "1 image scanned\n";
       const img = IMAGES.find((i) => i.match.test(ref));
       if (!img) throw Object.assign(new TrivyError("The registry answered MANIFEST_UNKNOWN: manifest unknown"), { missing: true, image: true });

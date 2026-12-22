@@ -51,6 +51,13 @@ export class TokenVault {
     return id;
   }
 
+  /** Replaces what an ID holds, for the accounts that already use it. */
+  replace(id: string, token: string): void {
+    if (!(id in this.#tokens) || this.#tokens[id].token === token) return;
+    this.#tokens[id].token = token;
+    this.#write();
+  }
+
   remove(id: string): void {
     if (!(id in this.#tokens)) return;
     delete this.#tokens[id];

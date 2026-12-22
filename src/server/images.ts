@@ -161,7 +161,7 @@ interface View {
 }
 
 /** The sources image scanning depends on, on any platform: their gaps are shown on the page. */
-const SOURCES = new Set(["ecr", "ecrImages", "ecs", "imagePull", "registryNetwork", "trivy", "kev", "packages", "registries", "containerGroups", "manifests"]);
+const SOURCES = new Set(["ecr", "ecrImages", "ecs", "imagePull", "registryNetwork", "trivy", "kev", "registries", "containerGroups", "manifests"]);
 
 /** What is kept for one store: its views, and its accounts' indexes. Never shared between stores. */
 interface Kept {
@@ -275,7 +275,10 @@ function joinEntity(scanned: Scanned[], now: number): { images: ImageRow[]; work
       });
     }
 
-  const listed = new ImageFinder(images);
+  // Two accounts can list one image: the one whose registry holds it, and a cloud that runs it and couldn't tell yet
+  // whose registry that is (a GitLab instance's own, before the group's first scan). The workload's image is the one that was read, the holder's first.
+  const known = (i: ImageRow) => (i.summary ? 2 : 0) + (i.own ? 1 : 0);
+  const listed = new ImageFinder([...images].sort((a, b) => known(b) - known(a)));
   const rows: WorkloadRow[] = workloads.map((w) => ({
     ...w,
     hosts: reach(w),

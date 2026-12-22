@@ -105,14 +105,14 @@ export const PLATFORM_PREFIX: Record<ProviderId, string> = {
 /** Bump a group's number when its projector's output changes for the same input: that group is rebuilt. */
 export const PROJECTOR_VERSIONS: Record<TableGroup, number> = {
   core: 1,
-  findings: 1,
+  findings: 2,
   history: 1,
-  reference: 1,
+  reference: 2,
   inventory: 1,
   code: 1,
-  images: 1,
+  images: 2,
   network: 1,
-  exposure: 1,
+  exposure: 2,
 };
 
 export interface HelperDef {

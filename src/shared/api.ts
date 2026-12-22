@@ -918,8 +918,8 @@ export interface ProviderLinks {
   githubOidcJobs?: GithubOidcJob[];
   /** Custom domains of a GitLab group's Pages sites, with the project that serves each. */
   gitlabPages?: { host: string; repo: string }[];
-  /** The GitLab group's full path, lowercase, with the host of the instance it is on, so cloud roles can tell a project inside the entity from one outside it. */
-  gitlabGroups?: { host: string; group: string }[];
+  /** The GitLab group's full path, lowercase, with the host of the instance it is on, so cloud roles can tell a project inside the entity from one outside it. `images`: the container repositories ("registry host/path") it lists, so an account that runs one leaves it to the group's; not there when none were read. */
+  gitlabGroups?: { host: string; group: string; images?: string[] }[];
   /** Every project of a GitLab group ("group/subgroup/name", lowercase), its instance, its default branch, and whether a change there needs a merge request. */
   gitlabProjects?: { host: string; repo: string; defaultBranch: string; reviewed: boolean }[];
   /** Cloudflare zones, so an outside view can tell a domain whose DNS Keelson reads from one it doesn't. */

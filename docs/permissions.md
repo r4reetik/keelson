@@ -402,10 +402,8 @@ never kept. The same workflow files, and composite actions, are also read by ziz
 prints only the audit, its severity and confidence, the file and the line are kept. Syft, Grype, Grant and zizmor run where Keelson
 runs, when installed, and aren't GitHub permissions: without one, its source below is listed as not readable.
 
-GitHub doesn't let an App list or pull an organization's container packages, whatever its permissions. For the images in GitHub
-Container Registry, add a **packages token** beside the App: a personal access token (classic) with only the **read:packages** scope,
-created by someone who can read the packages, and authorized for the organization's SAML single sign-on if it uses it. Keelson refuses
-one with any other scope. Without it, only images the entity's workloads run from public packages are scanned.
+Container packages aren't read: GitHub doesn't let an App list an organization's packages or pull a private one, whatever its
+permissions. An image a workload runs from a public package is scanned by the cloud account that runs it, without a login.
 
 | Source | App permission | Checks that read it |
 |---|---|---|
@@ -438,10 +436,6 @@ one with any other scope. Without it, only images the entity's workloads run fro
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | GDP-001, GDP-002, GDP-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | GLI-001 |
 | Risky patterns in workflows and composite actions (zizmor) | zizmor: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_ZIZMOR | GAC-008, GAC-009, GAC-010, GAC-011, GAC-012, GAC-013, GAC-014, GAC-015, GAC-016, GAC-017 |
-| Container packages in GitHub Container Registry, and their tags | a packages token beside the App: a personal access token (classic) with only the read:packages scope | GIM-001, GIM-002, GIM-003, GIM-004 |
-| Every container package in GitHub Container Registry, private ones included | a packages token beside the App: a personal access token (classic) with only the read:packages scope | Supporting data for other checks |
-| Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | GIM-001, GIM-002, GIM-003, GIM-004 |
-| CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | GIM-001 |
 | Secret scanning alerts | Repository permissions → Secret scanning alerts: Read-only | GSC-003 |
 
 ## GitLab

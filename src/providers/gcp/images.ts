@@ -12,7 +12,7 @@
 import type { GcpClient } from "./client.ts";
 import type { GcpInventory } from "./types.ts";
 import { workloadLinks } from "./views.ts";
-import { pickImages, scanImages, type Foreign, type RegistryImage } from "../../core/images.ts";
+import { heldByGitlab, pickImages, scanImages, type Foreign, type RegistryImage } from "../../core/images.ts";
 import type { Related } from "../../core/types.ts";
 import type { ProgressEvent } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
@@ -24,14 +24,14 @@ export const PULL_SCOPE = "https://www.googleapis.com/auth/cloud-platform.read-o
 /** Whose registry an image is in, as this project sees it. */
 export function foreignFor(projectId: string, related: Partial<Related>): (ref: ImageRef) => Foreign {
   const projects = new Set([projectId, ...(related.gcpProjects ?? []).map((p) => p.id)]);
+  const inGitlab = heldByGitlab(related.gitlabGroups ?? null);
   return (ref) => {
     const kind = registryKind(ref.registry);
     if (kind === "gar") return projects.has(ref.repository.split("/")[0]) ? "entity" : "private";
     if (kind === "ecr") return related.awsAccounts?.includes(ecrHost(ref.registry)?.account ?? "") ? "entity" : "private";
     if (kind === "acr") return related.alibabaAccounts?.length ? "entity" : "private";
-    if (kind === "ghcr") return related.githubOrgs?.includes(ref.repository.split("/")[0]) ? "entity" : "public";
-    if (kind === "gitlab") return related.gitlabGroups?.some((g) => ref.repository.startsWith(`${g.group}/`)) ? "entity" : "public";
-    return "public";
+    // An image one of the entity's GitLab groups lists is that account's to scan.
+    return inGitlab(ref) ? "entity" : "public";
   };
 }
 

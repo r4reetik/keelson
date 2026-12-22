@@ -5,32 +5,18 @@
 // joined inside the entity, as the Images page joins them. image_key and workload_key are
 // unique only within an account: join on account_id too.
 
-import { type ImageUse, VULN_SEVERITIES } from "../../images.ts";
+import { IMAGE_PLATFORMS, type ImageUse, VULN_SEVERITIES } from "../../images.ts";
 import type { TableDef } from "../types.ts";
 import { anyAccount, col, inAccount, opt, sameAccount } from "./core.ts";
 import { REGISTRY_KINDS } from "./code.ts";
 
-/** Platforms with registries Keelson lists. */
-const IMAGE_PLATFORMS = ["aws", "alibaba", "gcp", "github", "gitlab"] as const;
 /** Platforms whose scans publish workloads. */
 const WORKLOAD_PLATFORMS = ["aws", "alibaba", "gcp"] as const;
 
 const USES: readonly ImageUse[] = ["internet", "running", "pulled", "stored"];
 
 /** The coverage keys behind image lists and image scans, on every platform with a registry. */
-const IMAGE_COVERAGE = [
-  "ecr",
-  "ecrImages",
-  "registries",
-  "packages",
-  "packagesToken",
-  "registry",
-  "registryToken",
-  "imagePull",
-  "registryNetwork",
-  "trivy",
-  "kev",
-];
+const IMAGE_COVERAGE = ["ecr", "ecrImages", "registries", "registry", "registryToken", "imagePull", "registryNetwork", "trivy", "kev"];
 /** The coverage keys behind workloads. Lambda functions aren't workloads, so AWS's "functions" isn't one. */
 const WORKLOAD_COVERAGE = ["ecs", "eks", "kubernetes", "containerGroups", "run"];
 
@@ -80,9 +66,15 @@ export const IMAGE_TABLES: readonly TableDef[] = [
       opt("pulled_at", "timestamp", "When it was last pulled, only where the registry records it (ECR). NULL: not recorded.", "snap:images.images[].pulledAt"),
       opt("is_public", "boolean", "Anyone can pull it. NULL: unknown.", "snap:images.images[].public"),
       col("own_registry", "boolean", "The account's own registry holds it. False for an image a workload runs from elsewhere.", "snap:images.images[].own"),
-      opt("linked_repo", "text", 'The repository a GitHub package is linked to ("org/name"). NULL: none.', "snap:images.images[].linkedRepo", {
-        nullMeans: "none",
-      }),
+      opt(
+        "linked_repo",
+        "text",
+        'The GitLab project whose registry holds it ("group/project"). NULL: another registry, which belongs to no one project.',
+        "snap:images.images[].linkedRepo",
+        {
+          nullMeans: "none",
+        },
+      ),
       opt(
         "platforms",
         "json",
@@ -219,7 +211,7 @@ export const IMAGE_TABLES: readonly TableDef[] = [
       col(
         "how",
         "text",
-        "attestation, label, package, workflow or name. attestation: the source repository the image's build attestation names; label: its org.opencontainers.image.source label; package: the repository its GitHub package is linked to; workflow: a workflow that pushes an image of its name; name: the one repository of the entity named like the image repository.",
+        "attestation, label, package, workflow or name. attestation: the source repository the image's build attestation names; label: its org.opencontainers.image.source label; package: the GitLab project whose registry holds it; workflow: a workflow that pushes an image of its name; name: the one repository of the entity named like the image repository.",
         "computed: ImageRow.builtBy[].how",
         { values: ["attestation", "label", "package", "workflow", "name"] },
       ),
@@ -238,7 +230,7 @@ export const IMAGE_TABLES: readonly TableDef[] = [
     group: "images",
     scope: "account",
     description:
-      "The images each image's build pulled, as its build attestation says: every stage's image, the base of the final one among them unless it starts from nothing. The attestation is the build's own statement, signed by nobody. Read on ECR and on ghcr.io's public packages only. Join images on input_digest = images.digest to find an input the entity's registries hold.",
+      "The images each image's build pulled, as its build attestation says: every stage's image, the base of the final one among them unless it starts from nothing. The attestation is the build's own statement, signed by nobody. Read on ECR only. Join images on input_digest = images.digest to find an input the entity's registries hold.",
     columns: [
       imageKey(),
       col("input_image", "text", 'An image the build pulled, by name ("docker.io/library/node:22-alpine").', "snap:images.images[].provenance.images[].name"),
@@ -254,7 +246,7 @@ export const IMAGE_TABLES: readonly TableDef[] = [
     indexes: [["input_digest"]],
     narrow: true,
     platforms: IMAGE_PLATFORMS,
-    filledBy: ["aws", "github"],
+    filledBy: ["aws"],
     coverage: IMAGE_COVERAGE,
   },
   {

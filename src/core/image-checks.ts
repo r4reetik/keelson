@@ -2,7 +2,8 @@
 // known exploited vulnerabilities, critical and high ones with a fix, an operating
 // system past its end of life, and credentials stored in the image. One set of
 // definitions, instantiated per platform with its own ID prefix (AIM for AWS, LIM
-// for Alibaba Cloud, GIM for GitHub), since check IDs carry their platform.
+// for Alibaba Cloud, GCM for Google Cloud, GLM for GitLab), since check IDs carry
+// their platform.
 //
 // A finding is one per image repository, whatever the tag, so triage survives the
 // next build. Vulnerabilities are findings only for images in use: run by a
@@ -134,9 +135,9 @@ const STAGE_AFTER = new RegExp(`[-_.](${STAGE})$`);
 const STAGE_BEFORE = new RegExp(`^(${STAGE})[-_.]`);
 
 /**
- * Who builds an image: the build attestation pushed with it, its own label, the GitHub package's repository, or a
- * workflow that pushes an image of its name. The attestation comes first: it is about this build, while a label can be
- * one the base image carried. When none of those says, a repository of the entity with the image repository's own name is taken as the builder
+ * Who builds an image: the build attestation pushed with it, its own label, the GitLab project whose registry holds it,
+ * or a workflow that pushes an image of its name. The attestation comes first: it is about this build, while a label
+ * can be one the base image carried. When none of those says, a repository of the entity with the image repository's own name is taken as the builder
  * (pipelines outside GitHub Actions leave no other trace), and only when exactly one has that name. `repos` are the
  * entity's repositories ("org/name"). The builds and the repositories are sorted by name once, so asking about every
  * image of a registry doesn't go through all of them each time.

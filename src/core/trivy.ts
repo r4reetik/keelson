@@ -3,21 +3,20 @@
 // credentials left in its files. KEELSON_TRIVY names the binary ("off" never runs
 // it), else `trivy` on the PATH; the Docker image carries it.
 //
-// Trivy pulls the image's layers itself, reads them and keeps nothing of them:
-// its cache (the tool folder Keelson was given) holds what it found in each
-// layer, so an image it has seen is not downloaded again. Nothing of Keelson's
-// environment reaches it. It gets a registry login that expires within hours, or
-// for GitHub's and GitLab's registries a token that can only pull; never
-// the credential an account is scanned with. The login is in a Docker configuration file written
-// for that one run and that one registry host: Trivy offers a login given
-// through TRIVY_USERNAME and TRIVY_PASSWORD to every registry it contacts, the
-// ones it downloads its database from included. Besides the image's registry it
-// asks only for its vulnerability database (and its Java index, about 1 GB, the
-// first time an image holds JAR files), from the public registries Aqua
-// publishes them to. Two processes can't share its cache, so images are scanned
-// one at a time: every command that opens the cache waits its turn (`inTurn`),
-// which is what lets the background reader finish its image while a new scan
-// starts.
+// Trivy pulls the image's layers itself, reads them and keeps nothing of them: its
+// cache (the tool folder Keelson was given) holds what it found in each layer, so an
+// image it has seen is not downloaded again. Nothing of Keelson's environment
+// reaches it. It gets a registry login that expires within hours, or for GitLab's
+// registry a token that can only pull; never the credential an account is scanned
+// with. The login is in a Docker configuration file written for that one run and
+// that one registry host: Trivy offers a login given through TRIVY_USERNAME and
+// TRIVY_PASSWORD to every registry it contacts, the ones it downloads its database
+// from included. Besides the image's registry it asks only for its vulnerability
+// database (and its Java index, about 1 GB, the first time an image holds JAR
+// files), from the public registries Aqua publishes them to. Two processes can't
+// share its cache, so images are scanned one at a time: every command that opens the
+// cache waits its turn (`inTurn`), which is what lets the background reader finish
+// its image while a new scan starts.
 //
 // Every 15 minutes Keelson reads the manifest the database is published under
 // (not the database) from the same registries, to download a newer one as soon

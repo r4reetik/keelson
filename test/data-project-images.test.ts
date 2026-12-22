@@ -21,7 +21,6 @@ import type { ProviderId } from "../src/shared/providers.ts";
 import type { Account, Repo } from "../src/store/repo.ts";
 import type { DoneScan } from "../src/store/scans.ts";
 import { MOCK_AWS_PROVENANCE } from "../dev/mock/aws.ts";
-import { MOCK_GHCR_PROVENANCE } from "../dev/mock/github.ts";
 import { scannedMock } from "./helpers/mock-repo.ts";
 
 const NOW = Date.parse("2026-12-06T12:00:00.000Z");
@@ -164,7 +163,7 @@ describe("image vulnerabilities say how likely each is to be exploited", () => {
 });
 
 describe("images say what their build attestation says built them", () => {
-  const ATTESTED: Partial<Record<ProviderId, typeof MOCK_AWS_PROVENANCE>> = { aws: MOCK_AWS_PROVENANCE, github: MOCK_GHCR_PROVENANCE };
+  const ATTESTED: Partial<Record<ProviderId, typeof MOCK_AWS_PROVENANCE>> = { aws: MOCK_AWS_PROVENANCE };
 
   test("the source, the commit and the images the build pulled are the mock's attestations, and nothing for other images", () => {
     for (const [provider, build] of Object.entries(ATTESTED) as [ProviderId, typeof MOCK_AWS_PROVENANCE][]) {
@@ -201,8 +200,8 @@ describe("images say what their build attestation says built them", () => {
     }
   });
 
-  test("registries where Keelson reads no attestation give no build inputs, and the catalog says only ECR and ghcr.io fill them", () => {
-    assert.deepEqual(TABLE_BY_NAME.get("image_build_inputs")!.filledBy, ["aws", "github"]);
+  test("registries where Keelson reads no attestation give no build inputs, and the catalog says only ECR fills them", () => {
+    assert.deepEqual(TABLE_BY_NAME.get("image_build_inputs")!.filledBy, ["aws"]);
     for (const provider of ["alibaba", "gcp", "gitlab"] as const) {
       const out = project(accountOn(provider)).get("image_build_inputs");
       assert.ok(out, `${provider} has the table`);

@@ -33,7 +33,6 @@ export const MOCK_GITLAB_SECRETS = ["hook-path-secret-88", "ssh-ed25519 AAAAGITL
 /** A source file in the mock: a scan lists it and must never fetch it. */
 export const MOCK_GITLAB_SOURCE_FILE = "app/server.rb";
 export const MOCK_GITLAB_SOURCE_CONTENT = "KEY = 'mock-gitlab-source-SECRET'";
-export const MOCK_GITLAB_DIGEST = `sha256:${"ab12".repeat(16)}`;
 
 export interface MockGitlabOptions {
   onRequest?: (url: URL, init?: RequestInit) => void;
@@ -343,7 +342,7 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
       // Both of web's own tags name one image; every bulk tag is an image of its own.
       return json({
         name,
-        digest: /^b\d+$/.test(name) ? mockGitlabBulkDigest(Number(name.slice(1))) : Number(tag[1]) === 11 ? MOCK_GITLAB_DIGEST : MOCK_DIGEST.gitlabApi,
+        digest: /^b\d+$/.test(name) ? mockGitlabBulkDigest(Number(name.slice(1))) : Number(tag[1]) === 11 ? MOCK_DIGEST.gitlabWeb : MOCK_DIGEST.gitlabApi,
         created_at: new Date(mockNow() - 86_400_000).toISOString(),
         total_size: 1,
       });

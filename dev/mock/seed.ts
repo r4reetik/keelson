@@ -14,7 +14,7 @@ import { installMockAws, mockAws } from "./aws.ts";
 import { mockKube } from "./kubernetes.ts";
 import { mockIdentity } from "./aws-identity.ts";
 import { installMockAlibaba, mockAlibaba } from "./alibaba.ts";
-import { installMockGithub, mockGithub } from "./github.ts";
+import { installMockGithub } from "./github.ts";
 import { installMockGitea } from "./gitea.ts";
 import { installMockGcp } from "./gcp.ts";
 import { installMockWorkspace } from "./googleworkspace.ts";
@@ -96,7 +96,6 @@ function resetMocks(o: { privateCluster: boolean }): void {
   mockClock.at = MOCK_INSTANT;
   Object.assign(mockAws, { released: false, cloudflareOnly: false, natGone: false, oldBuildPulled: false, registry: null });
   Object.assign(mockAlibaba, { released: false, registry: null });
-  mockGithub.registry = null;
   Object.assign(mockKube, { privateCluster: o.privateCluster, workloads: true, letIn: () => true });
   mockKube.requests.length = 0;
   mockKube.forbid.clear();

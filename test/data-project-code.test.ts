@@ -28,7 +28,7 @@ import type { ScanSnapshot } from "../src/shared/api.ts";
 import { TABLE_BY_NAME, TABLES } from "../src/shared/data/catalog.ts";
 import type { ColumnDef, TableGroup } from "../src/shared/data/types.ts";
 import { type DepPackage, languageOf, type RepoDependencies } from "../src/shared/dependencies.ts";
-import type { ImageScan, ImageVuln } from "../src/shared/images.ts";
+import { IMAGE_PLATFORMS, type ImageScan, type ImageVuln } from "../src/shared/images.ts";
 import type { ProviderId } from "../src/shared/providers.ts";
 import {
   buildImagesView,
@@ -307,9 +307,7 @@ describe("the projectors of code, dependencies, images and workloads", () => {
       for (const t of tables) assert.deepEqual(statusOf(projected, t, id), status, `${provider} ${t}`);
     };
     expect("aws", IMAGE_TABLES, { state: "partial", reason: "2 images not read yet, 5 couldn't be read" });
-    expect("github", IMAGE_TABLES, { state: "partial", reason: "2 images not read yet, 0 couldn't be read" });
-    expect("gitlab", IMAGE_TABLES, { state: "partial", reason: "0 images not read yet, 1 couldn't be read" });
-    for (const p of ["alibaba", "gcp"] as const) expect(p, IMAGE_TABLES, null);
+    for (const p of ["alibaba", "gcp", "gitlab"] as const) expect(p, IMAGE_TABLES, null);
     for (const p of ["aws", "alibaba", "gcp"] as const) expect(p, WORKLOAD_TABLES, null);
     for (const p of CODE) expect(p, REPOSITORY_TABLES, null);
     for (const p of ["github", "gitlab"] as const) expect(p, ["pages_sites"], null);
@@ -630,7 +628,7 @@ describe("the projectors of code, dependencies, images and workloads", () => {
 
   test("images are units, and each one's packages, vulnerabilities and credentials are its stored result's, as the Images page lists them", async () => {
     const view = buildImagesView(repo, repo.resolveScope("e:1", null)!, NOW);
-    for (const provider of ["aws", "alibaba", "gcp", "github", "gitlab"] as const) {
+    for (const provider of IMAGE_PLATFORMS) {
       const account = accountOn(repo, provider);
       const entries = repo.scans.latest(account.id)!.snap.images?.images ?? [];
       assert.deepEqual(
@@ -719,7 +717,7 @@ describe("the projectors of code, dependencies, images and workloads", () => {
     let unread = 0;
     let baseKnown = 0;
     let baseUnknown = 0;
-    for (const provider of ["aws", "alibaba", "gcp", "github", "gitlab"] as const) {
+    for (const provider of IMAGE_PLATFORMS) {
       const account = accountOn(repo, provider);
       for (const e of repo.scans.latest(account.id)!.snap.images?.images ?? []) {
         const image_key = imageKeyOf(e.key);

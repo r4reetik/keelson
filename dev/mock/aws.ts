@@ -497,6 +497,8 @@ export const mockAws = {
    * images, half of them untagged and none pulled, the rest one each. ECR answers a thousand images a page.
    */
   registry: null as { repositories: number; images: number } | null,
+  /** The image the web service's container runs instead of the one in the account's own registry, such as one in GitLab's. */
+  webImage: null as string | null,
 };
 /**
  * The web image's build attestation: what BuildKit says built it, with everything `mode=max` records. Its build pulled
@@ -1759,7 +1761,7 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
           containerDefinitions: [
             {
               name: "web",
-              image: `${ECR}/web:1.4.2`,
+              image: mockAws.webImage ?? `${ECR}/web:1.4.2`,
               privileged: true,
               environment: [
                 { name: "GITHUB_TOKEN", value: MOCK_AWS_TASK_TOKEN },

@@ -243,13 +243,15 @@ test("what a group shares with the entity is left out when it couldn't all be re
     ],
   });
   assert.deepEqual(gitlabLinks(inv), {
-    gitlabGroups: [{ host: "gitlab.example.com", group: "example" }],
+    gitlabGroups: [{ host: "gitlab.example.com", group: "example", images: ["registry.gitlab.com/example/web"] }],
     gitlabPages: [{ host: "docs.example.com", repo: "example/web" }],
     gitlabProjects: [
       { host: "gitlab.example.com", repo: "example/web", defaultBranch: "main", reviewed: false },
       { host: "gitlab.example.com", repo: "example/old", defaultBranch: "main", reviewed: true },
     ],
   });
+  // Without a registry read, nothing says which images are the group's.
+  assert.deepEqual(gitlabLinks({ ...inv, images: undefined }).gitlabGroups, [{ host: "gitlab.example.com", group: "example" }]);
   assert.deepEqual(Object.keys(gitlabLinks({ ...inv, unreadable: ["pages", "protection"] })), ["gitlabGroups"]);
   assert.deepEqual(Object.keys(gitlabLinks({ ...inv, unreadable: ["projects"] })), ["gitlabGroups"]);
   assert.ok(

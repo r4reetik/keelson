@@ -21,7 +21,9 @@ import {
   mockGitlabBulkDigest,
 } from "../dev/mock/gitlab.ts";
 import { MOCK_OWN } from "../dev/mock/addresses.ts";
-import { seedGitlab } from "../dev/mock/accounts.ts";
+import { seedAws, seedGitlab } from "../dev/mock/accounts.ts";
+import { installMockAws, mockAws } from "../dev/mock/aws.ts";
+import { MOCK_KEV, type MockTrivyOptions } from "../dev/mock/trivy.ts";
 import { makeApp } from "./helpers/app.ts";
 import { maskToken } from "../src/config.ts";
 import { NO_REGISTRY_TOKEN } from "../src/providers/gitlab/sources.ts";
@@ -31,7 +33,10 @@ import { readRegistry } from "../src/providers/gitlab/images.ts";
 import type { GitlabProject } from "../src/providers/gitlab/types.ts";
 import { gitlab } from "../src/providers/gitlab/index.ts";
 import { ACCOUNT_ID_PATTERN, PROVIDER_INFO, providerForId, zoneWord } from "../src/shared/providers.ts";
-import { registryKind, REGISTRY_PROVIDER } from "../src/shared/images.ts";
+import { parseImageRef, registryKind, REGISTRY_PROVIDER } from "../src/shared/images.ts";
+import { foreignFor as awsForeign } from "../src/providers/aws/images.ts";
+import { foreignFor as gcpForeign } from "../src/providers/gcp/images.ts";
+import { foreignFor as alibabaForeign } from "../src/providers/alibaba/images.ts";
 import { Store } from "../src/store/db.ts";
 import { Repo } from "../src/store/repo.ts";
 import type { ScanInput } from "../src/providers/types.ts";
@@ -259,7 +264,14 @@ describe("a scan", () => {
     );
     // What the entity's other accounts compare with: the group, its Pages domains, and which projects take merge requests only.
     const links = out.snapshot.links!;
-    assert.deepEqual(links.gitlabGroups, [{ host: "gitlab.mock-group.example", group: "mock-labs" }]);
+    assert.deepEqual(links.gitlabGroups, [
+      {
+        host: "gitlab.mock-group.example",
+        group: "mock-labs",
+        // The instance's registry has a name of its own: these are what tell a cloud that an image it runs is this group's.
+        images: ["registry.mock-group.example/mock-labs/backend/api", "registry.mock-group.example/mock-labs/web"],
+      },
+    ]);
     assert.deepEqual(links.gitlabPages, [{ host: "handbook.mock-group.example", repo: "mock-labs/web" }]);
     assert.deepEqual(
       links.gitlabProjects!.map((p) => [p.repo, p.reviewed]),
@@ -463,4 +475,79 @@ describe("through the app", () => {
     );
     t.cleanup();
   });
+});
+
+describe("an image a cloud runs from a GitLab registry", () => {
+  const REGISTRY = "registry.mock-group.example";
+
+  test("is the group's when its scan listed it, on every cloud, whatever the registry is called", () => {
+    const related = {
+      gitlabGroups: [
+        { host: "gitlab.example.com", group: "shop", images: ["gitlab.example.com:5050/shop/web"] },
+        { host: "gitlab.com", group: "example" },
+      ],
+    };
+    const clouds = { aws: awsForeign("111122223333", related), gcp: gcpForeign("mock-shop-prod", related), alibaba: alibabaForeign([], related) };
+    for (const [cloud, foreign] of Object.entries(clouds)) {
+      const of = (image: string) => foreign(parseImageRef(image)!);
+      assert.equal(of("gitlab.example.com:5050/shop/web:1.2"), "entity", cloud);
+      // Nothing that only looks like the group's is left to it: nobody would scan it.
+      assert.equal(of("gitlab.example.com:5050/shop/archived:1"), "public", `${cloud}: a repository the group's scan didn't list`);
+      assert.equal(of("registry.other.example/shop/web:1.2"), "public", `${cloud}: the same path on another registry`);
+      // On gitlab.com the registry has one name, so the group is enough.
+      assert.equal(of("registry.gitlab.com/example/api:2"), "entity", cloud);
+      assert.equal(of("registry.gitlab.com/example-two/api:2"), "public", cloud);
+    }
+    assert.equal(awsForeign("111122223333", { gitlabGroups: null })(parseImageRef("gitlab.example.com:5050/shop/web:1.2")!), "public");
+  });
+
+  for (const [name, path] of [
+    ["private", "mock-labs/backend/api"],
+    ["public", "mock-labs/web"],
+  ])
+    test(`is listed, scanned and reported once, by the group's account: a ${name} project on an instance its users host`, async () => {
+      const pulls: string[] = [];
+      const trivy: MockTrivyOptions = {
+        published: [
+          {
+            image: /mock-labs\/backend\/api/,
+            vuln: { id: MOCK_KEV, pkg: "mock-musl@1.2.5-r0", severity: "CRITICAL", fix: "1.2.5-r9", title: "A crafted request runs code." },
+          },
+        ],
+        onImage: (ref) => pulls.push(ref),
+      };
+      const undo = [installMockCloudflare(), installMockAws({ trivy }), installMockGitlab({ trivy })];
+      const t = makeApp({ configured: true });
+      mockAws.webImage = `${REGISTRY}/${path}:latest`;
+      try {
+        seedAws(t.repo, t.vault, { entity: "Mock Group" });
+        seedGitlab(t.repo, t.vault, { entity: "Mock Group" });
+        const rows = async () => {
+          const { rows } = await t.json("/api/images/list?scope=all&limit=200");
+          return rows.filter((r: any) => r.repository === path).map((r: any) => `${r.provider} ${r.own}`);
+        };
+        await t.scanner.start("manual").done;
+        assert.deepEqual((await rows()).sort(), ["aws false", "gitlab true"], "before the group's first scan nobody can tell whose registry it is");
+        pulls.length = 0;
+        await t.scanner.start("manual").done;
+        assert.deepEqual(await rows(), ["gitlab true"]);
+        const { findings } = await t.json("/api/findings?scope=all");
+        const about = findings.filter((f: any) => /^[A-Z]+M-/.test(f.checkId) && f.resource.includes(path)).map((f: any) => f.checkId);
+        assert.ok(
+          about.every((id: string) => id.startsWith("GLM-")),
+          `reported by the group's account alone: ${about.join(", ")}`,
+        );
+        assert.ok(about.includes("GLM-002"), about.join(", "));
+        assert.ok(!pulls.some((ref) => ref === `${REGISTRY}/${path}:latest`), "the cloud doesn't pull it by its tag again");
+        // The service that runs it still says what is in it, from the group's scan.
+        const running = await t.json("/api/images/workloads?scope=all&limit=200");
+        const web = running.rows.find((w: any) => w.kind === "ECS service" && w.name === "web").containers.find((c: any) => c.name === "web");
+        assert.match(web.imageId, new RegExp(`^${MOCK_GITLAB_ACCOUNT}~`));
+        assert.equal(web.unscanned, null);
+      } finally {
+        mockAws.webImage = null;
+        t.cleanup();
+        for (const r of undo.reverse()) r();
+      }
+    });
 });

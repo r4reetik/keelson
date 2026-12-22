@@ -75,10 +75,10 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Google Workspace | [Monitoring](#google-workspace-monitoring) | 1 |
 | GitHub | [Identity & access](#github-identity--access) | 9 |
 | GitHub | [Deployments](#github-deployments) | 11 |
-| GitHub | [Secrets](#github-secrets) | 7 |
+| GitHub | [Secrets](#github-secrets) | 6 |
 | GitHub | [TLS & HTTPS](#github-tls--https) | 3 |
 | GitHub | [Platform](#github-platform) | 4 |
-| GitHub | [Supply chain](#github-supply-chain) | 13 |
+| GitHub | [Supply chain](#github-supply-chain) | 10 |
 | GitHub | [Change risk](#github-change-risk) | 5 |
 | GitLab | [Identity & access](#gitlab-identity--access) | 4 |
 | GitLab | [Secrets](#gitlab-secrets) | 3 |
@@ -6126,18 +6126,6 @@ GitHub Actions masks a secret's whole value in logs. fromJSON(secrets.X).field t
 
 Store each value as a secret of its own. Where the JSON secret must stay, mask the field before using it (::add-mask::).
 
-#### GIM-004: Credential stored inside an image
-
-**Severity:** High · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
-
-Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
-
-**How to fix**
-
-1. Rotate the credential: treat it as leaked.
-2. Remove it from the build: pass secrets at run time (the platform's secret store) or with a build secret mount, and add the file to .dockerignore.
-3. Rebuild, deploy, and delete the old image tags.
-
 ### GitHub: TLS & HTTPS
 
 #### GHK-001: Webhook doesn't verify the receiver's certificate
@@ -6321,40 +6309,6 @@ The package's license (such as GPL or AGPL) requires software that includes it t
 
 Check with whoever looks after licensing whether this use is allowed: it depends on how the software is distributed or offered. Otherwise replace the package with one under a permissive license. Mark the finding as accepted when the use is cleared.
 
-#### GIM-001: Image in use has a vulnerability attackers are exploiting
-
-**Severity:** Critical · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
-
-A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
-
-**How to fix**
-
-1. Rebuild the image with the fixed versions: update the base image for operating system packages, and the lock file for the application's own dependencies (the Images page says which is which).
-2. Push it and deploy the workloads that run it.
-3. Where there is no fix yet, limit who can reach the workload until there is.
-
-#### GIM-002: Image in use has critical or high vulnerabilities with a fix
-
-**Severity:** High · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
-
-The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
-
-**How to fix**
-
-1. Rebuild the image with the fixed versions: update the base image for operating system packages, and the lock file for the application's own dependencies (the Images page says which is which).
-2. Push it and deploy the workloads that run it.
-3. Where there is no fix yet, limit who can reach the workload until there is.
-
-#### GIM-003: Image in use is built on an operating system or runtime past its end of life
-
-**Severity:** Medium · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
-
-The operating system release in the image, or the release line of the runtime it is built around (Node.js, Python, nginx…), no longer gets security fixes. Vulnerabilities found in it from now on stay open, and scanners stop reporting them for it.
-
-**How to fix**
-
-Change the Dockerfile's FROM line to a release that is still supported (or to the newest tag of the same base image), rebuild, test and deploy.
-
 ### GitHub: Change risk
 
 #### GBR-001: Default branch accepts changes without a pull request
@@ -6488,7 +6442,7 @@ A deploy token is a username and password for the project's repository, registry
 
 #### GLM-004: Credential stored inside an image
 
-**Severity:** High · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
+**Severity:** High · **Way in on attack paths** · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
 
 Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
 
@@ -6582,7 +6536,7 @@ Check with whoever looks after licensing whether this use is allowed: it depends
 
 #### GLM-001: Image in use has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
 
 A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
 
@@ -6594,7 +6548,7 @@ A package in the image has a vulnerability on CISA's list of known exploited vul
 
 #### GLM-002: Image in use has critical or high vulnerabilities with a fix
 
-**Severity:** High · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
+**Severity:** High · **Way in on attack paths** · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
 
 The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
 

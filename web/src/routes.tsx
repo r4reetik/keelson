@@ -1,6 +1,7 @@
 // Every page in one table: the sidebar, breadcrumbs and router all read it.
 
 import { lazy, type ComponentType } from "react";
+import { IMAGE_PLATFORMS } from "../../src/shared/images.ts";
 import type { ProviderId } from "../../src/shared/providers.ts";
 import type { Permission } from "../../src/shared/roles.ts";
 import {
@@ -56,7 +57,7 @@ export interface RouteDef {
   /** The sidebar item to highlight, when it isn't this route. */
   parent?: string;
   /** Only for these providers: hidden from the sidebar when no account in view is on one of them, and marked with their icon. */
-  providers?: ProviderId[];
+  providers?: readonly ProviderId[];
   /** Only for roles with this permission: hidden from the sidebar for everyone else. */
   permission?: Permission;
   /** Works before any account is connected, though it isn't `global`. */
@@ -196,7 +197,7 @@ export const ROUTES: RouteDef[] = [
     label: "Images",
     group: "Supply chain",
     icon: CubeFocusIcon,
-    providers: ["aws", "alibaba", "gcp", "github", "gitlab"],
+    providers: IMAGE_PLATFORMS,
     page: page(() => import("./pages/Images.tsx"), "ImagesPage"),
   },
   {
@@ -206,7 +207,7 @@ export const ROUTES: RouteDef[] = [
     icon: CubeFocusIcon,
     hidden: true,
     parent: "/images",
-    providers: ["aws", "alibaba", "gcp", "github", "gitlab"],
+    providers: IMAGE_PLATFORMS,
     page: page(() => import("./pages/Image.tsx"), "ImagePage"),
   },
   {

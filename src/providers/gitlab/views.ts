@@ -1,12 +1,14 @@
 // What a GitLab scan stores for the dashboard: one row per project for the
 // Repositories page, in the shape GitHub's rows have, and what the group shares
-// with the entity's other accounts: its path, its projects with whether their
-// default branch needs a merge request, and its Pages sites' custom domains.
+// with the entity's other accounts: its path, the container repositories it lists,
+// its projects with whether their default branch needs a merge request, and its
+// Pages sites' custom domains.
 
 import { countBySeverity } from "../../shared/severity.ts";
 import { dependencySummary } from "../github/views.ts";
 import { DEVELOPER, type GitlabInventory, type GitlabProject } from "./types.ts";
 import type { ProviderLinks, RepoRow } from "../../shared/api.ts";
+import { imageName } from "../../shared/images.ts";
 import type { Result } from "../../core/types.ts";
 
 /** Whether changes to the default branch arrive as merge requests: protected, and developers can't push to it. */
@@ -47,7 +49,8 @@ export function repoRows(inv: GitlabInventory, failures: Result[]): RepoRow[] {
  */
 export function gitlabLinks(inv: GitlabInventory): ProviderLinks {
   const host = new URL(inv.base).host.toLowerCase();
-  const out: ProviderLinks = { gitlabGroups: [{ host, group: inv.login.toLowerCase() }] };
+  const images = [...new Set(inv.images?.snapshot.images.map(imageName))].sort();
+  const out: ProviderLinks = { gitlabGroups: [{ host, group: inv.login.toLowerCase(), ...(images.length ? { images } : {}) }] };
   const every = !inv.unreadable.includes("projects");
   if (every && !inv.unreadable.includes("pages"))
     out.gitlabPages = inv.projects.flatMap((p) => (p.pagesDomains ?? []).map((d) => ({ host: d, repo: p.fullPath })));

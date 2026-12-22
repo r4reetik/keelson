@@ -36,8 +36,3 @@ export function githubAppTemplate(org: string | null): string {
   for (const k of GITHUB_PERMISSION_KEYS) params.set(k, "read");
   return `https://github.com/${owner ? `organizations/${encodeURIComponent(owner)}/` : ""}settings/apps/new?${params}`;
 }
-
-/** The one scope of the packages token: it lists and pulls packages, and can change nothing. */
-export const GITHUB_PACKAGES_SCOPE = "read:packages";
-/** GitHub's form for a personal access token (classic), with that scope ticked. */
-export const GITHUB_PACKAGES_TOKEN_URL = `https://github.com/settings/tokens/new?scopes=${GITHUB_PACKAGES_SCOPE}&description=${encodeURIComponent("Keelson packages (read-only)")}`;

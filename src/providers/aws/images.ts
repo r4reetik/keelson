@@ -18,7 +18,7 @@
 import { type AwsClient, AwsError } from "./client.ts";
 import type { AwsInventory, AwsRepoImage, Related } from "./types.ts";
 import { registryImages, workloadLinks } from "./views.ts";
-import { pickImages, scanImages, type Foreign } from "../../core/images.ts";
+import { heldByGitlab, pickImages, scanImages, type Foreign } from "../../core/images.ts";
 import { request } from "../../core/net.ts";
 import {
   attestationOf,
@@ -38,6 +38,7 @@ import { ecrHost, registryKind, type ImageRef, type ImagesSnapshot } from "../..
 
 /** Whose registry an image is in, as this account sees it. */
 export function foreignFor(accountId: string, related: Partial<Related>): (ref: ImageRef) => Foreign {
+  const inGitlab = heldByGitlab(related.gitlabGroups ?? null);
   return (ref) => {
     const kind = registryKind(ref.registry);
     if (kind === "ecr") {
@@ -45,11 +46,9 @@ export function foreignFor(accountId: string, related: Partial<Related>): (ref: 
       // The account's own images come from its repositories' lists; a sibling's are that account's to scan.
       return owner === accountId || related.awsAccounts?.includes(owner ?? "") ? "entity" : "private";
     }
-    if (kind === "ghcr") return related.githubOrgs?.includes(ref.repository.split("/")[0]) ? "entity" : "public";
-    // gitlab.com's registry: an image under one of the entity's groups is the entity's own.
-    if (kind === "gitlab") return related.gitlabGroups?.some((g) => ref.repository.startsWith(`${g.group}/`)) ? "entity" : "public";
     if (kind === "acr") return related.alibabaAccounts?.length ? "entity" : "private";
-    return "public";
+    // An image one of the entity's GitLab groups lists is that account's to scan.
+    return inGitlab(ref) ? "entity" : "public";
   };
 }
 

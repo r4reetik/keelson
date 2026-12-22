@@ -140,12 +140,6 @@ const AWS_KEY_FIELDS: CredentialField[] = [
   { key: "secretAccessKey", label: "Secret access key", secret: true },
 ];
 
-/** A GitHub App, whose own fields are the whole credential unless a packages token comes with it. */
-const GITHUB_APP_FIELDS: CredentialField[] = [
-  { key: "appId", label: "App ID", secret: false, placeholder: "1234567", hint: true },
-  { key: "privateKey", label: "Private key", secret: true, placeholder: "-----BEGIN RSA PRIVATE KEY-----…" },
-];
-
 /** A GitLab instance's address and the token it is read with, the whole credential unless a registry token comes with it. */
 const GITLAB_FIELDS: CredentialField[] = [
   { key: "address", label: "Instance address", secret: false, placeholder: "https://gitlab.com" },
@@ -448,31 +442,14 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
     blurb: "Organization settings, branch protection, code security alerts, Actions and webhooks",
     covers: "organization settings, branch protection, code security alerts, Actions and webhooks",
     credential: "GitHub App",
-    fields: GITHUB_APP_FIELDS,
-    // One way to sign in. With the packages token the credential is stored as named parts, without it as it always was.
-    methods: [
-      {
-        id: "app",
-        label: "GitHub App",
-        description: "A GitHub App you register, with read permissions only.",
-        credential: "GitHub App",
-        fields: [
-          ...GITHUB_APP_FIELDS,
-          {
-            key: "packagesToken",
-            label: "Packages token",
-            secret: true,
-            optional: true,
-            placeholder: "ghp_…",
-            description: "A personal access token (classic) with only read:packages, to list and scan the images in GitHub Container Registry.",
-          },
-        ],
-      },
+    fields: [
+      { key: "appId", label: "App ID", secret: false, placeholder: "1234567" },
+      { key: "privateKey", label: "Private key", secret: true, placeholder: "-----BEGIN RSA PRIVATE KEY-----…" },
     ],
     dashboard: "settings",
     // The App is given read permissions only, and Keelson asks GitHub for a token limited to reading on every scan.
     readOnlyCredential: true,
-    apiHost: "api.github.com and ghcr.io",
+    apiHost: "api.github.com",
     checkHost: "api.github.com",
     sites: ["github.com"],
     noAccounts: "Install the GitHub App on the organizations you want to scan, from the App's settings under Install App.",
@@ -492,7 +469,7 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
     covers: "group settings, protected branches, webhooks, deploy keys and tokens, dependencies, CI includes and container images",
     credential: "access token",
     fields: GITLAB_FIELDS,
-    // As GitHub's: with the registry token the credential is stored as named parts, without it as it always was.
+    // One way to sign in. With the registry token the credential is stored as named parts, without it as it always was.
     methods: [
       {
         id: "token",
@@ -660,6 +637,15 @@ export function namedParts(token: string): { method: string; parts: Record<strin
   } catch {
     return null;
   }
+}
+
+/**
+ * A stored credential without the parts its provider no longer asks for: one whose only way to sign in is its plain
+ * fields has no use for a part stored beside them (GitHub's packages token, until 0.27.3). Any other is returned as it is.
+ */
+export function withoutUnaskedParts(info: ProviderInfo, token: string): string {
+  const named = namedParts(token);
+  return named && !info.methods ? credentialOf(info, "", named.parts) || token : token;
 }
 
 /**

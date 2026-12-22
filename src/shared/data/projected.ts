@@ -61,7 +61,7 @@ export const LINKS_PROJECTED: Readonly<Record<LinkKey, Projected>> = {
   awsWorkloads: { tables: [...WORKLOAD_TABLES, "workload_target_groups"] },
   awsHostVulns: { tables: ["servers", "server_addresses", "server_vulnerabilities"] },
   alibabaWorkloads: { tables: WORKLOAD_TABLES },
-  githubImageBuilds: { tables: ["image_builds", "image_builders"] },
+  githubImageBuilds: { tables: ["image_builds"] },
   gcpProjects: { tables: ["account_identifiers"] },
   gcpEndpoints: { tables: ["endpoints"] },
   gcpAddresses: { tables: ["public_addresses"] },

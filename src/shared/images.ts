@@ -57,6 +57,9 @@ export const imageName = (r: Pick<ImageRef, "registry" | "repository">): string 
 /** The reference to pull: by digest when one is known, else by tag. */
 export const pullRef = (r: ImageRef): string => `${imageName(r)}${r.digest ? `@${r.digest}` : `:${r.tag ?? "latest"}`}`;
 
+/** The platforms whose registries Keelson lists. GitHub isn't one: it gives an App neither the packages list nor a private image. */
+export const IMAGE_PLATFORMS = ["aws", "alibaba", "gcp", "gitlab"] as const satisfies readonly ProviderId[];
+
 /** The kinds of registry Keelson tells apart by their host. */
 export type RegistryKind = "ecr" | "ecr-public" | "acr" | "gar" | "ghcr" | "gitlab" | "dockerhub" | "other";
 
@@ -71,13 +74,13 @@ export const REGISTRY_LABEL: Record<RegistryKind, string> = {
   other: "Other registry",
 };
 
-/** The platform whose accounts hold a kind of registry; null for registries no connected account can own. */
+/** The platform whose accounts hold a kind of registry; null for registries no connected account can own, or read (GitHub's). */
 export const REGISTRY_PROVIDER: Record<RegistryKind, ProviderId | null> = {
   ecr: "aws",
   "ecr-public": null,
   acr: "alibaba",
   gar: "gcp",
-  ghcr: "github",
+  ghcr: null,
   gitlab: "gitlab",
   dockerhub: null,
   other: null,
@@ -274,7 +277,7 @@ export interface ImageEntry {
   public: boolean | null;
   /** The account's own registry holds it; false for an image a workload runs from somewhere else (Docker Hub…). */
   own: boolean;
-  /** The GitHub repository a GitHub package is linked to ("org/name"). */
+  /** The GitLab project whose registry holds it ("group/project"). */
   linkedRepo?: string | null;
   /** The platforms a multi-platform image was built for ("linux/amd64", "linux/arm64"), where the registry says. */
   platforms?: string[];
@@ -421,7 +424,7 @@ export interface ImageBuildRef {
   accountId: string | null;
   /**
    * "attestation": the build attestation pushed with the image says so. "label": the image says so itself. "package":
-   * GitHub links the package to it. "workflow": a workflow pushes an image of this name. "name": nothing says, and one
+   * the image is in that GitLab project's own registry. "workflow": a workflow pushes an image of this name. "name": nothing says, and one
    * repository of the entity has the image repository's own name.
    */
   how: "attestation" | "label" | "package" | "workflow" | "name";

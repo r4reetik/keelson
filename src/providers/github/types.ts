@@ -206,13 +206,9 @@ export interface GithubInventory {
   secretScanning: SecretAlert[] | null;
   /** Each repository's dependencies, from its manifest and lock files (Syft, Grype, Grant); null when none could be read. */
   dependencies: DependencyInventory | null;
-  /** The images this scan looked at and what Trivy found in each, with the workloads known in the entity (set by the provider). */
-  images?: { snapshot: ImagesSnapshot; scans: Map<string, ImageHighlights>; workloads: WorkloadLink[]; later?: ImageBacklog | null };
 }
 
 export type { ActionUse, DepPackage, DepUsage, DepVuln, RepoDependencies } from "../../shared/dependencies.ts";
-import type { ImageBacklog, ImageHighlights } from "../../core/images.ts";
-import type { ImagesSnapshot, WorkloadLink } from "../../shared/images.ts";
 
 export type { DependencyInventory } from "../../core/sbom/index.ts";
 import type { DependencyInventory } from "../../core/sbom/index.ts";
