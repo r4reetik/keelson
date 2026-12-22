@@ -59,6 +59,8 @@ interface MockOptions {
   zizmor?: MockZizmorOptions;
   /** Permissions the installation was granted, instead of the usual ones. */
   granted?: Record<string, string>;
+  /** Lists (regex on the path) that hold an entry with nothing in it (null), as a real organization's installed Apps did. */
+  empty?: RegExp[];
 }
 
 /** What the organization granted the App: more than Keelson asks for, and write where it shouldn't be, so the token request is tested. */
@@ -700,7 +702,7 @@ function validJwt(auth: string): boolean {
 }
 
 /** A page of a list, with a Link header like GitHub's when there is more. Small pages, so pagination is exercised. */
-function paged(url: URL, items: unknown[], wrap?: string): Response {
+function pageOf(url: URL, items: unknown[], wrap?: string): Response {
   const per = Math.min(Number(url.searchParams.get("per_page") || 30), 4);
   const page = Number(url.searchParams.get("page") || 1);
   const slice = items.slice((page - 1) * per, page * per);
@@ -714,6 +716,8 @@ function paged(url: URL, items: unknown[], wrap?: string): Response {
 }
 
 export function installMockGithub(o: MockOptions = {}): () => void {
+  const paged = (url: URL, items: unknown[], wrap?: string) =>
+    pageOf(url, o.empty?.some((re) => re.test(url.pathname)) ? [items[0], null, ...items.slice(1)] : items, wrap);
   const real = globalThis.fetch;
   const restoreAnchore = installMockAnchore(o.anchore);
   const restoreTrivy = installMockTrivy(o.trivy);

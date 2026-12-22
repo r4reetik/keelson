@@ -413,6 +413,7 @@ one with any other scope. Without it, only images the entity's workloads run fro
 | Organization owners | Organization permissions → Members: Read-only | GID-004 |
 | Actions permissions | Organization permissions → Administration: Read-only | GAC-001, GAC-002, GAC-003 |
 | Organization webhooks | Organization permissions → Webhooks: Read-only | GHK-001, GHK-002 |
+| Installed GitHub Apps that GitHub gives no details for | a look at the organization's Settings → GitHub Apps page: no permission makes GitHub tell Keelson more about them | Supporting data for other checks |
 | Installed GitHub Apps | Organization permissions → Administration: Read-only | GHK-004 |
 | Workflow policy for fork pull requests | Organization permissions → Administration: Read-only | GAC-004 |
 | Self-hosted runners and runner groups | Organization permissions → Self-hosted runners: Read-only | GAC-005 |

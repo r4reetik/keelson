@@ -123,7 +123,8 @@ export class GithubClient {
     let path: string | null = "/app/installations?per_page=100";
     while (path && out.length < 1000) {
       const { body, next } = await this.#send(path, `Bearer ${appJwt(this.#app)}`);
-      for (const i of Array.isArray(body) ? body : [])
+      // GitHub can leave an entry of a list empty (see list()); one that names no organization can't be scanned.
+      for (const i of Array.isArray(body) ? body.filter(Boolean) : [])
         out.push({
           id: Number(i.id),
           appId: Number(i.app_id),
@@ -248,11 +249,20 @@ export class GithubClient {
   /**
    * Every page of a list, following GitHub's Link header. `key` picks the list out of a wrapped body ({ repositories: [...] }).
    * `absent`: whether an error means the organization doesn't have the feature, which is an empty list and not a gap.
+   *
+   * GitHub can leave an entry empty (null), as it did among a real organization's installed Apps (2026-12-22). Nothing says
+   * what that entry is, so the list isn't whole: it is unreadable, and its checks are skipped rather than passed. A caller
+   * that can judge the other entries on their own takes how many were empty (`empty`), says so, and gets the rest.
    */
   async list<T = Json>(
     source: GithubSourceKey,
     path: string,
-    { key, max = 10_000, absent }: { key?: string; max?: number; absent?: (e: GithubError) => boolean } = {},
+    {
+      key,
+      max = 10_000,
+      absent,
+      empty,
+    }: { key?: string; max?: number; absent?: (e: GithubError) => boolean; empty?: (count: number, total: number) => void } = {},
   ): Promise<T[] | null> {
     const out: T[] = [];
     try {
@@ -263,8 +273,13 @@ export class GithubClient {
         out.push(...items);
         next = page.next;
       }
+      const whole = out.filter((i) => i != null);
+      if (whole.length < out.length) {
+        if (!empty) throw new GithubError(0, "GitHub returned an entry with no details in this list, so Keelson can't tell what it left out.");
+        empty(out.length - whole.length, out.length);
+      }
       this.note(source, true);
-      return out;
+      return whole;
     } catch (e) {
       if (absent?.(e as GithubError)) {
         this.note(source, true);

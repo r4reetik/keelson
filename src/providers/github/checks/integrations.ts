@@ -85,6 +85,7 @@ export default defineChecks(
         link: d.settings("installations"),
       });
     }
-    if (inv.apps) report.passIfNone("GHK-004", inv.login);
+    // An App GitHub gave no details for might be one that can: with no other to judge, nothing passes.
+    if (inv.apps && !inv.unreadable.includes("emptyApps")) report.passIfNone("GHK-004", inv.login);
   },
 );

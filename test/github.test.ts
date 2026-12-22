@@ -23,7 +23,9 @@ import {
 import { seedAccount, seedAws, seedGithub, testRepo } from "../dev/mock/accounts.ts";
 import { installMockAws, MOCK_AWS_ACCOUNT } from "../dev/mock/aws.ts";
 import { appJwt, nextPage, normalizePem, parseCredentials } from "../src/providers/github/client.ts";
+import { github } from "../src/providers/github/index.ts";
 import { GITHUB_PERMISSION_KEYS, githubAppTemplate } from "../src/shared/github.ts";
+import { coverageFix } from "../src/shared/tools.ts";
 import { makeApp } from "./helpers/app.ts";
 import { maskToken } from "../src/config.ts";
 
@@ -391,4 +393,52 @@ test("the App registration link asks for read access only, under the organizatio
   assert.ok(![...u.searchParams.values()].includes("write"));
   assert.ok((u.searchParams.get("name") ?? "").length <= 34);
   assert.equal(new URL(githubAppTemplate(null)).pathname, "/settings/apps/new");
+});
+
+describe("an entry GitHub leaves empty (null) in a list", () => {
+  const scanWith = async (empty: RegExp[]) => {
+    const restore = installMockGithub({ empty });
+    try {
+      const { repo, scanner } = setup();
+      const [result] = await scanner.start("test").done;
+      assert.ok(result, "the scan finished");
+      const scan = repo.scans.latest(MOCK_GITHUB_ACCOUNT)!;
+      const gaps = scan.snap.coverage!.filter((c) => !c.ok && c.key !== "packagesToken");
+      return { gaps, findings: repo.findings.forScan(result.scanId, repo.settings.get().slaDays), repos: scan.snap.repos! };
+    } finally {
+      restore();
+    }
+  };
+
+  test("among the installed Apps: the scan finishes, the others are judged, and the gap says one wasn't", async () => {
+    // Failed a real organization's scan after six minutes: "Cannot read properties of null (reading 'permissions')".
+    const { gaps, findings } = await scanWith([/^\/orgs\/mock-org\/installations$/]);
+    assert.ok(findings.some((f) => f.checkId === "GHK-004" && f.resource === "mock-ci"));
+    assert.deepEqual(
+      gaps.map((g) => [g.key, g.message, g.skippedChecks]),
+      [["emptyApps", "GitHub returned 1 of 4 installed Apps with no details, so Keelson can't check it.", []]],
+    );
+    // No permission fixes it, so nobody is sent to replace the App.
+    assert.equal(coverageFix(gaps[0]).kind, "none");
+  });
+
+  test("in any other list: that list is unreadable, and its checks are skipped rather than passed", async () => {
+    const { gaps, findings, repos } = await scanWith([/^\/orgs\/mock-org\/(hooks|members|dependabot\/alerts)$/, /^\/repos\/mock-org\/web\/keys$/]);
+    assert.deepEqual(gaps.map((g) => g.key).sort(), ["dependabot", "deployKeys", "members", "orgHooks"]);
+    for (const g of gaps) assert.match(g.message!, /^GitHub returned an entry with no details in this list/);
+    assert.ok(!findings.some((f) => ["GHK-001", "GHK-002", "GHK-003"].includes(f.checkId)));
+    assert.equal(repos.length, 6, "everything else is read");
+  });
+
+  test("among the App's own installations: the organizations are still listed", async () => {
+    const restore = installMockGithub({ empty: [/^\/app\/installations$/] });
+    try {
+      assert.deepEqual(
+        (await github.listAccounts(MOCK_GITHUB_TOKEN)).map((a) => a.id),
+        [MOCK_GITHUB_ACCOUNT],
+      );
+    } finally {
+      restore();
+    }
+  });
 });

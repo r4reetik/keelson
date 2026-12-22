@@ -37,6 +37,11 @@ const DEFS = {
     permission: "Organization permissions → Webhooks: Read-only",
     probe: (c) => c.raw(`/orgs/${c.org}/hooks?per_page=1`),
   },
+  // Its own source, which no check requires: the Apps GitHub does describe are still judged.
+  emptyApps: {
+    label: "Installed GitHub Apps that GitHub gives no details for",
+    permission: "a look at the organization's Settings → GitHub Apps page: no permission makes GitHub tell Keelson more about them",
+  },
   installations: { label: "Installed GitHub Apps", permission: ORG_ADMIN, probe: (c) => c.raw(`/orgs/${c.org}/installations?per_page=1`) },
   forkPrs: { label: "Workflow policy for fork pull requests", permission: ORG_ADMIN },
   runners: {

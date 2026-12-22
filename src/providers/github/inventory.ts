@@ -64,7 +64,16 @@ export async function collectGithub(
     client.get("actions", `/orgs/${org}/actions/permissions`),
     client.get("actions", `/orgs/${org}/actions/permissions/workflow`),
     client.list<Json>("orgHooks", `/orgs/${org}/hooks`),
-    client.list<Json>("installations", `/orgs/${org}/installations`, { key: "installations" }),
+    client.list<Json>("installations", `/orgs/${org}/installations`, {
+      key: "installations",
+      // Each App is judged on its own, so one GitHub says nothing about doesn't keep the others from being judged.
+      empty: (n, total) =>
+        client.note(
+          "emptyApps",
+          false,
+          new Error(`GitHub returned ${n} of ${total} installed Apps with no details, so Keelson can't check ${n === 1 ? "it" : "them"}.`),
+        ),
+    }),
     readForkPrs(client),
     readRunnerGroups(client),
     client.list<Json>("runners", `/orgs/${org}/actions/runners`, { key: "runners" }),

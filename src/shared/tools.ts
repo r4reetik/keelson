@@ -140,8 +140,9 @@ export function coverageFix(c: Pick<Coverage, "key" | "permission" | "message">)
   if (c.key && CLUSTER_SOURCES.has(c.key)) return { kind: "cluster" };
   // Public DNS lookups and probes need no permission, only outbound network access.
   if (!c.permission) return { kind: "network" };
-  // Read without a credential (public files, other accounts' scans) or a connection to a registry: the needs line says what it takes.
-  if (c.permission.startsWith("None:") || c.key === "registryNetwork") return { kind: "none" };
+  // Read without a credential (public files, other accounts' scans), a connection to a registry, or entries GitHub left
+  // empty: the needs line says what it takes.
+  if (c.permission.startsWith("None:") || c.key === "registryNetwork" || c.key === "emptyApps") return { kind: "none" };
   return { kind: "credential" };
 }
 

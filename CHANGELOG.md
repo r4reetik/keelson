@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **A GitHub scan no longer fails with "Cannot read properties of null (reading 'permissions')".** GitHub can return one of an organization's installed Apps with no details, and that one entry ended the whole scan. Keelson now checks the other Apps, and data coverage says how many it couldn't check. An empty entry in any other GitHub list makes only that list unreadable: its checks are skipped, and the scan goes on.
+
 ## 0.27.2
 
 0.27.1 was tagged but never published, so this release brings its changes:
