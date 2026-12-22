@@ -13,6 +13,10 @@ export interface GithubSource {
   probe?: (client: GithubClient) => Promise<unknown>;
 }
 
+/** GitHub refuses an App the packages list, whatever its permissions (seen on real organizations, 2026). */
+const PACKAGES_TOKEN = "a packages token beside the App: a personal access token (classic) with only the read:packages scope";
+/** An App that can't read packages is refused, or given an empty list. */
+export const NO_PACKAGES = "GitHub gave the App no packages, which is also what it answers when an App can't read them.";
 const ORG_ADMIN = "Organization permissions → Administration: Read-only";
 const REPO_ADMIN = "Repository permissions → Administration: Read-only";
 
@@ -95,11 +99,19 @@ const DEFS = {
   },
   packages: {
     label: "Container packages in GitHub Container Registry, and their tags",
-    permission: "None: GitHub lists an organization's packages for any installation of the App",
-    probe: (c) => c.raw(`/orgs/${c.org}/packages?package_type=container&per_page=1`),
+    permission: PACKAGES_TOKEN,
+    probe: async (c) => {
+      const { body } = await c.packagesPage(`/orgs/${c.org}/packages?package_type=container&per_page=1`);
+      if (!c.hasPackagesToken && !(Array.isArray(body) && body.length)) throw new Error(NO_PACKAGES);
+    },
+  },
+  // Its own source, which no check requires: without the token, the images the entity's workloads run are still judged.
+  packagesToken: {
+    label: "Every container package in GitHub Container Registry, private ones included",
+    permission: PACKAGES_TOKEN,
   },
   trivy: {
-    label: "Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy)",
+    label: "Packages, vulnerabilities and stored credentials in container images (Aqua Trivy)",
     permission: toolNeed("trivy"),
   },
   kev: {

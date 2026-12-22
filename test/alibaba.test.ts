@@ -7,6 +7,7 @@
 
 import { test, describe, after, before } from "node:test";
 import assert from "node:assert/strict";
+import { alibaba } from "../src/providers/alibaba/index.ts";
 import { Scanner } from "../src/scanner.ts";
 import { installMockVercel } from "../dev/mock/vercel.ts";
 import { installMockAws, MOCK_AWS_ACCOUNT } from "../dev/mock/aws.ts";
@@ -339,6 +340,10 @@ describe("Alibaba Cloud scan against the mocked API", () => {
       const { repo, scanner } = setup();
       await scanner.start("test").done;
       const coverage = snapshotOf(repo).coverage;
+      // Add accounts asks both of Security Center's and Cloud Firewall's sites, as a scan does: the China one knows nothing of this account.
+      const probes = await alibaba.probe(MOCK_ALIBABA_TOKEN, MOCK_ALIBABA_ACCOUNT);
+      const probe = (re: RegExp) => probes.filter((p) => re.test(p.permission)).map((p) => p.ok);
+      assert.ok(probe(/yundun-sas:/).length >= 1 && probe(/yundun-sas:/).every(Boolean));
       for (const [key, permission] of [
         ["networkAcls", /vpc:DescribeNetworkAcls/],
         ["cloudFirewall", /yundun-cloudfirewall:DescribeControlPolicy/],

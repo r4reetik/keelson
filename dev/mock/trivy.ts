@@ -79,6 +79,11 @@ export const MOCK_DIGEST = {
   ghcrWeb: `sha256:${"d4".repeat(32)}`,
   /** The package's build before it, untagged when "latest" moved on. */
   ghcrWebOld: `sha256:${"06".repeat(32)}`,
+  /** The private package, and an untagged build before it: read with the packages token. */
+  ghcrTools: `sha256:${"08".repeat(32)}`,
+  ghcrToolsOld: `sha256:${"0c".repeat(32)}`,
+  /** GitLab's private project's image: read with the registry token. */
+  gitlabApi: `sha256:${"cd34".repeat(16)}`,
   shipper: `sha256:${"e5".repeat(32)}`,
   acrShop: `sha256:${"f6".repeat(32)}`,
   garCheckout: `sha256:${"97".repeat(32)}`,
@@ -221,6 +226,23 @@ const IMAGES: MockImage[] = [
     app: [{ target: "app/package-lock.json", type: "npm", packages: ["mock-router@1.4.0"] }],
     vulns: [{ id: "CVE-2026-90003", pkg: "mock-router@1.4.0", severity: "HIGH", fix: "1.4.2", title: "Encoded slashes bypass route guards." }],
   },
+  {
+    match: /^registry\.mock-group\.example\/mock-labs\/backend\/api[@:]/,
+    digest: MOCK_DIGEST.gitlabApi,
+    os: { Family: "alpine", Name: "3.20.3" },
+    created: 1,
+    osPackages: ["mock-musl@1.2.5-r0"],
+    vulns: [],
+  },
+  // The organization's private package, and the build before it.
+  ...[MOCK_DIGEST.ghcrTools, MOCK_DIGEST.ghcrToolsOld].map((digest, i) => ({
+    match: new RegExp(`^ghcr\\.io/mock-org/internal-tools@${digest}`),
+    digest,
+    os: { Family: "alpine", Name: "3.20.3" },
+    created: 40 + i * 20,
+    osPackages: ["mock-musl@1.2.5-r0"],
+    vulns: [],
+  })),
   // The public package the web repository publishes to GitHub's registry.
   {
     match: /^ghcr\.io\/mock-org\/web[@:]/,

@@ -10,7 +10,7 @@
 // stored in a bucket or a secret, which Keelson never asks for.
 
 import { readSecurityAlerts } from "./detectors.ts";
-import { AlibabaError, type AlibabaClient, type Json } from "./client.ts";
+import { AlibabaError, siteFailure, SITES, type AlibabaClient, type Json } from "./client.ts";
 import { ALIBABA_SOURCE_KEYS, ALIBABA_SOURCES, HOME_REGION, type AlibabaSourceKey } from "./sources.ts";
 import { bucketPolicy, escalationPaths, grantsEverything, listOf, statements, trustOf, type Statement, issuerHost } from "./policy.ts";
 import { find, items, text, type XmlNode } from "../../core/xml.ts";
@@ -1376,10 +1376,10 @@ async function readProtected(client: AlibabaClient): Promise<Set<string> | null>
       (p) => listOf<Json>(p?.Instances),
       100,
     );
-  const answers = await Promise.allSettled([ask("tds.cn-shanghai.aliyuncs.com"), ask("tds.ap-southeast-1.aliyuncs.com")]);
+  const answers = await Promise.allSettled(SITES.sas.map(ask));
   const ok = answers.flatMap((a) => (a.status === "fulfilled" ? [a.value] : []));
   if (!ok.length) {
-    const reason = (answers[0] as PromiseRejectedResult).reason;
+    const reason = siteFailure(answers);
     if (reason instanceof AlibabaError && reason.noEndpoint) {
       client.note("securityCenter", true);
       return new Set();
@@ -1479,7 +1479,7 @@ async function readCloudFirewall(client: AlibabaClient): Promise<AlibabaCloudFir
       rules: policies.flatMap((p) => toFirewallRule(p) ?? []).sort((a, b) => a.order - b.order),
     };
   };
-  const answers = await Promise.allSettled([ask("cloudfw.aliyuncs.com"), ask("cloudfw.ap-southeast-1.aliyuncs.com")]);
+  const answers = await Promise.allSettled(SITES.cloudfw.map(ask));
   const found = answers.find((a): a is PromiseFulfilledResult<AlibabaCloudFirewall> => a.status === "fulfilled" && a.value !== null);
   if (found) {
     client.note("cloudFirewall", true);

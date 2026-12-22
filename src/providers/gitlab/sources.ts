@@ -16,6 +16,10 @@ export interface GitlabSource {
 
 const OWNER = "Token scope read_api, on a token with the Owner role in the group";
 const MAINTAINER = "Token scope read_api, on a token with at least the Maintainer role in the project (an Owner of the group has it)";
+/** Said by the scan and Add accounts when images couldn't be pulled for want of the token. */
+export const NO_REGISTRY_TOKEN = "Images in private and internal projects are listed but not scanned: GitLab's registry gives them only to a token.";
+/** How many projects with a registry Add accounts looks at to find one that isn't public. */
+const LOOK_AT = 10;
 const g = (c: GitlabClient) => `/groups/${c.groupId}`;
 
 const DEFS = {
@@ -52,8 +56,23 @@ const DEFS = {
     permission: toolNeed("grant"),
   },
   registry: { label: "Container registry repositories and their tags", permission: "Token scope read_api, on a token with at least the Reporter role" },
+  // No check requires it: public projects' images are scanned without it.
+  registryToken: {
+    label: "Container images in private and internal projects",
+    permission: "a registry token beside the access token: a group or personal access token with only the read_registry scope and at least the Reporter role",
+    probe: async (c) => {
+      if (c.hasRegistryToken) return c.registryAccess();
+      // Only missed where there is something to pull with it.
+      const repos = await c.raw(`${g(c)}/registry/repositories?per_page=100`).catch((e) => {
+        if (e?.status === 404) return [];
+        throw e;
+      });
+      const projects = [...new Set((Array.isArray(repos) ? repos : []).map((r) => Number(r?.project_id)).filter(Boolean))];
+      for (const id of projects.slice(0, LOOK_AT)) if ((await c.raw(`/projects/${id}`))?.visibility !== "public") throw new Error(NO_REGISTRY_TOKEN);
+    },
+  },
   trivy: {
-    label: "Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy)",
+    label: "Packages, vulnerabilities and stored credentials in container images (Aqua Trivy)",
     permission: toolNeed("trivy"),
   },
   kev: {

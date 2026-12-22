@@ -136,6 +136,27 @@ export class AlibabaError extends Error {
 }
 
 /**
+ * Security Center and Cloud Firewall answer in one place for the China site and another for the international one. An
+ * account is on one of them, and which one isn't said anywhere, so both are asked.
+ */
+export const SITES = {
+  sas: ["tds.cn-shanghai.aliyuncs.com", "tds.ap-southeast-1.aliyuncs.com"],
+  cloudfw: ["cloudfw.aliyuncs.com", "cloudfw.ap-southeast-1.aliyuncs.com"],
+} as const;
+
+/** Why neither site answered: a refusal before "never opened there", which the site an account isn't on says too. */
+export function siteFailure(answers: PromiseSettledResult<unknown>[]): unknown {
+  const reasons = answers.flatMap((a) => (a.status === "rejected" ? [a.reason as unknown] : []));
+  return reasons.find((e) => !(e instanceof AlibabaError && e.noEndpoint)) ?? reasons[0];
+}
+
+/** Asks both sites, for a probe: good when either answers. */
+export async function eitherSite(sites: readonly string[], ask: (host: string) => Promise<unknown>): Promise<void> {
+  const answers = await Promise.allSettled(sites.map(ask));
+  if (!answers.some((a) => a.status === "fulfilled")) throw siteFailure(answers);
+}
+
+/**
  * The AccessKey as the vault stores it: "<AccessKey ID>:<AccessKey secret>". Null when it isn't a long-lived
  * pair; STS tokens (STS.…) need a security token and expire within hours.
  */

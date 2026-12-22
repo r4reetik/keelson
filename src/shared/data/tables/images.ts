@@ -18,7 +18,19 @@ const WORKLOAD_PLATFORMS = ["aws", "alibaba", "gcp"] as const;
 const USES: readonly ImageUse[] = ["internet", "running", "pulled", "stored"];
 
 /** The coverage keys behind image lists and image scans, on every platform with a registry. */
-const IMAGE_COVERAGE = ["ecr", "ecrImages", "registries", "packages", "registry", "imagePull", "registryNetwork", "trivy", "kev"];
+const IMAGE_COVERAGE = [
+  "ecr",
+  "ecrImages",
+  "registries",
+  "packages",
+  "packagesToken",
+  "registry",
+  "registryToken",
+  "imagePull",
+  "registryNetwork",
+  "trivy",
+  "kev",
+];
 /** The coverage keys behind workloads. Lambda functions aren't workloads, so AWS's "functions" isn't one. */
 const WORKLOAD_COVERAGE = ["ecs", "eks", "kubernetes", "containerGroups", "run"];
 

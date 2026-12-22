@@ -5,7 +5,7 @@
 
 import { ALIBABA_ACTIONS } from "../../shared/alibaba.ts";
 import { toolNeed } from "../../shared/tools.ts";
-import type { AlibabaClient } from "./client.ts";
+import { eitherSite, SITES, type AlibabaClient } from "./client.ts";
 
 export interface AlibabaSource {
   label: string;
@@ -138,16 +138,16 @@ const LABELS: Record<Key, { label: string; probe?: AlibabaSource["probe"]; regio
   },
   securityCenter: {
     label: "Security Center agents",
-    probe: (c) => c.rpc("sas", null, "DescribeCloudCenterInstances", { PageSize: "1", CurrentPage: "1" }),
+    probe: (c) => eitherSite(SITES.sas, (host) => c.rpc("sas", null, "DescribeCloudCenterInstances", { PageSize: "1", CurrentPage: "1" }, host)),
   },
   securityAlerts: {
     label: "Security Center's alerts nobody has handled",
-    probe: (c) => c.rpc("sas", null, "DescribeSuspEvents", { PageSize: "1", CurrentPage: "1", Lang: "en", Dealed: "N" }),
+    probe: (c) => eitherSite(SITES.sas, (host) => c.rpc("sas", null, "DescribeSuspEvents", { PageSize: "1", CurrentPage: "1", Lang: "en", Dealed: "N" }, host)),
   },
   // A paid product: an account without it has nothing to read, which isn't a gap (the client's NOT_OPENED).
   cloudFirewall: {
     label: "Cloud Firewall's internet border: which public addresses it protects and its inbound policies",
-    probe: (c) => c.rpc("cloudfw", null, "DescribeUserBuyVersion"),
+    probe: (c) => eitherSite(SITES.cloudfw, (host) => c.rpc("cloudfw", null, "DescribeUserBuyVersion", {}, host)),
   },
   cdn: { label: "CDN domains", probe: (c) => c.rpc("cdn", null, "DescribeUserDomains", { PageSize: "1" }) },
   dns: { label: "Alibaba Cloud DNS domains and records", probe: (c) => c.rpc("alidns", null, "DescribeDomains", { PageSize: "1" }) },

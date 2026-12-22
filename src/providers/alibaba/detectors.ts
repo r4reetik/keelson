@@ -7,13 +7,12 @@
 // was seen are kept. Security Center answers in Shanghai for the China site and in
 // Singapore for the international one, so both are asked, as for its agents.
 
-import { AlibabaError, type AlibabaClient, type Json } from "./client.ts";
+import { AlibabaError, siteFailure, SITES, type AlibabaClient, type Json } from "./client.ts";
 import type { AlibabaAlert } from "./types.ts";
 
 /** Alerts kept for an account, the urgent first. */
 export const MAX_ALERTS = 300;
 const PAGE = 100;
-const HOSTS = ["tds.cn-shanghai.aliyuncs.com", "tds.ap-southeast-1.aliyuncs.com"];
 /** A key, token or secret in Security Center's text: cut to nothing, as it can name one it found. */
 const SECRETISH = /\b(LTAI[0-9A-Za-z]{12,}|AKIA[0-9A-Z]{16}|ghp_[0-9A-Za-z]{30,})\b/g;
 
@@ -41,10 +40,10 @@ export async function readSecurityAlerts(client: AlibabaClient): Promise<Alibaba
     }
     return out;
   };
-  const answers = await Promise.allSettled(HOSTS.map(ask));
+  const answers = await Promise.allSettled(SITES.sas.map(ask));
   const ok = answers.flatMap((a) => (a.status === "fulfilled" ? [a.value] : []));
   if (!ok.length) {
-    const reason = (answers[0] as PromiseRejectedResult).reason;
+    const reason = siteFailure(answers);
     // An account that never opened Security Center has no alerts: nothing to read, not a gap.
     if (reason instanceof AlibabaError && reason.noEndpoint) {
       client.note("securityAlerts", true);

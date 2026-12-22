@@ -11,11 +11,17 @@
 // certificate from the company's own authority, is reached through the network
 // chosen for GitLab on the Networks page.
 //
+// GitLab's container registry takes a pull only with a token as the password, and a
+// scanner is never given the token an account is read with. So the credential may
+// carry a second one for that alone, with only the read_registry scope: it can pull
+// images and nothing else. One with any other scope is refused.
+//
 // Shapes are from GitLab's REST API reference (https://docs.gitlab.com/api/),
 // and the public ones were read from gitlab.com on 2026-11-20.
 
 import { createHash } from "node:crypto";
 import { request } from "../../core/net.ts";
+import { CREDENTIAL_SEPARATOR, namedParts } from "../../shared/providers.ts";
 import { GITLAB_SOURCES, type GitlabSourceKey } from "./sources.ts";
 import type { Coverage } from "../../shared/api.ts";
 
@@ -40,16 +46,26 @@ export interface GitlabCredential {
   /** The address the instance is opened at, without a trailing slash: "https://gitlab.com", or with a path when it runs under one. */
   base: string;
   token: string;
+  /** The token that pulls images from the instance's registry (read_registry only), when one was given. */
+  registryToken: string | null;
 }
 
-/** The stored credential is "<address>:<token>": an address has colons of its own and a token never does, so the token follows the last one. */
+/** The one scope of the registry token. */
+export const REGISTRY_SCOPE = "read_registry";
+/** GitLab asks for a username with a token and doesn't look at it. */
+const REGISTRY_USER = "keelson";
+const TOKEN = /^[A-Za-z0-9_.-]{16,300}$/;
+
+/** The stored credential is "<address>:<token>": an address has colons of its own and a token never does, so the token follows the last one. With a registry token it is JSON of named parts. */
 export function parseCredential(credential: string): GitlabCredential | null {
-  const at = credential.lastIndexOf(":");
-  if (at < 0) return null;
-  const token = credential.slice(at + 1).trim();
-  if (!/^[A-Za-z0-9_.-]{16,300}$/.test(token)) return null;
-  const base = instanceAddress(credential.slice(0, at));
-  return base ? { base, token } : null;
+  const named = namedParts(credential);
+  const at = credential.lastIndexOf(CREDENTIAL_SEPARATOR);
+  if (!named && at < 0) return null;
+  const token = (named ? (named.parts.token ?? "") : credential.slice(at + 1)).trim();
+  const registryToken = named?.parts.registryToken?.trim() || null;
+  if (!TOKEN.test(token) || (registryToken && !TOKEN.test(registryToken))) return null;
+  const base = instanceAddress(named ? (named.parts.address ?? "") : credential.slice(0, at));
+  return base ? { base, token, registryToken } : null;
 }
 
 /** An instance's address as it is stored: scheme, host, port and any path it runs under; nothing else. Null when it isn't one. */
@@ -79,6 +95,8 @@ export class GitlabClient {
   groupId = 0;
   org = "";
   readonly #token: string;
+  readonly #registryToken: string | null;
+  #registry: Promise<{ login: { username: string; password: string }; expiresOn: string | null }> | null = null;
   #inFlight = 0;
   #queue: (() => void)[] = [];
 
@@ -87,6 +105,49 @@ export class GitlabClient {
     if (!parsed) throw new GitlabError(0, BAD_FORMAT);
     this.base = parsed.base;
     this.#token = parsed.token;
+    this.#registryToken = parsed.registryToken;
+  }
+
+  /** Whether the credential carries a token for the container registry. */
+  get hasRegistryToken(): boolean {
+    return !!this.#registryToken;
+  }
+
+  /**
+   * The registry token as a login, after asking GitLab what it can do: it reaches Trivy, so one that can do more than
+   * pull images is refused. A token of any scope may describe itself (GitLab's API lets every scope ask /self), and a
+   * deploy token can't, so its scopes can't be known. Asked once per client.
+   */
+  registryAccess(): Promise<{ login: { username: string; password: string }; expiresOn: string | null }> {
+    this.#registry ??= (async () => {
+      const password = this.#registryToken;
+      if (!password) throw new GitlabError(0, "No registry token was given.");
+      let self: Json;
+      try {
+        self = (await this.send("/personal_access_tokens/self", password)).body;
+      } catch (e) {
+        const status = (e as GitlabError).status;
+        if (status === 401)
+          throw new GitlabError(
+            401,
+            "GitLab didn't accept the registry token. It must be a group or personal access token that hasn't expired or been revoked.",
+          );
+        if ([400, 403, 404].includes(status))
+          throw new GitlabError(status, "GitLab didn't say what the registry token can do. Use a group or personal access token, not a deploy token.");
+        throw e;
+      }
+      if (self?.revoked === true || self?.active === false) throw new GitlabError(401, "The registry token was revoked or has expired. Create a new one.");
+      const scopes: string[] = Array.isArray(self?.scopes) ? self.scopes.map(String) : [];
+      if (!scopes.includes(REGISTRY_SCOPE)) throw new GitlabError(403, `The registry token needs the ${REGISTRY_SCOPE} scope.`);
+      const extra = scopes.filter((s) => s !== REGISTRY_SCOPE);
+      if (extra.length)
+        throw new GitlabError(
+          403,
+          `The registry token can do more than pull images (${extra.join(", ").slice(0, 80)}). Create one with only ${REGISTRY_SCOPE}.`,
+        );
+      return { login: { username: REGISTRY_USER, password }, expiresOn: typeof self?.expires_at === "string" ? self.expires_at : null };
+    })();
+    return this.#registry;
   }
 
   /** Reads the group an account ID names, and remembers its number and path. */
@@ -191,7 +252,7 @@ export class GitlabClient {
   }
 
   /** One request, with what its headers say comes next: the next page's number, and the next page's address for lists paged by key. */
-  async send(path: string): Promise<{ body: Json; next: string; link: string | null }> {
+  async send(path: string, token = this.#token): Promise<{ body: Json; next: string; link: string | null }> {
     while (this.#inFlight >= MAX_IN_FLIGHT) await new Promise<void>((r) => this.#queue.push(r));
     this.#inFlight++;
     try {
@@ -204,7 +265,7 @@ export class GitlabClient {
             // A redirect could hand the token to another host: it is reported, never followed.
             redirect: "manual",
             signal: AbortSignal.timeout(TIMEOUT_MS),
-            headers: { Accept: "application/json", "User-Agent": "Keelson", "PRIVATE-TOKEN": this.#token },
+            headers: { Accept: "application/json", "User-Agent": "Keelson", "PRIVATE-TOKEN": token },
           });
         } catch (e) {
           if (attempt < 2) {

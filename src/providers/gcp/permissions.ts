@@ -57,6 +57,8 @@ export async function probeGcp(token: string, accountId: string): Promise<Permis
         const err = e as GcpError;
         // An API the project hasn't enabled has nothing to read there: not a missing permission.
         if (err.disabled && (err.disabled.project === client.number || err.disabled.project === client.project)) return { ...base, ok: true };
+        // Nor is a product that isn't activated: a scan reads it as having nothing.
+        if (s.absent?.(err)) return { ...base, ok: true };
         return { ...base, ok: false, status: err.status, message: err.message };
       }
     }),

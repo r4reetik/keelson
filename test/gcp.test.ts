@@ -225,6 +225,12 @@ test("Security Command Center's threats are listed, its misconfigurations confir
   const off = await scan();
   assert.ok(off.coverage.find((c) => c.key === "securityCommandCenter")?.ok, "not activated is nothing to read, not a gap");
   assert.equal(off.evaluation.findings.filter((f) => f.checkId === "GCT-001").length, 0);
+  const offProbes = await gcp.probe(MOCK_GCP_TOKEN, MOCK_GCP_ACCOUNT);
+  assert.deepEqual(
+    offProbes.filter((p) => !p.ok).map((p) => p.source),
+    [],
+    "Add accounts says the same as the scan",
+  );
   mock({ deny: [/securitycenter|\/sources\//] });
   const denied = await scan();
   assert.equal(denied.coverage.find((c) => c.key === "securityCommandCenter")?.ok, false, "a missing permission is a gap");

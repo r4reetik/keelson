@@ -140,6 +140,18 @@ const AWS_KEY_FIELDS: CredentialField[] = [
   { key: "secretAccessKey", label: "Secret access key", secret: true },
 ];
 
+/** A GitHub App, whose own fields are the whole credential unless a packages token comes with it. */
+const GITHUB_APP_FIELDS: CredentialField[] = [
+  { key: "appId", label: "App ID", secret: false, placeholder: "1234567", hint: true },
+  { key: "privateKey", label: "Private key", secret: true, placeholder: "-----BEGIN RSA PRIVATE KEY-----…" },
+];
+
+/** A GitLab instance's address and the token it is read with, the whole credential unless a registry token comes with it. */
+const GITLAB_FIELDS: CredentialField[] = [
+  { key: "address", label: "Instance address", secret: false, placeholder: "https://gitlab.com" },
+  { key: "token", label: "Access token", secret: true, placeholder: "glpat-…" },
+];
+
 /** The role Keelson assumes in each AWS account it scans, whichever way it signed in. */
 const AWS_ROLE_FIELDS: CredentialField[] = [
   {
@@ -436,18 +448,35 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
     blurb: "Organization settings, branch protection, code security alerts, Actions and webhooks",
     covers: "organization settings, branch protection, code security alerts, Actions and webhooks",
     credential: "GitHub App",
-    fields: [
-      { label: "App ID", secret: false, placeholder: "1234567" },
-      { label: "Private key", secret: true, placeholder: "-----BEGIN RSA PRIVATE KEY-----…" },
+    fields: GITHUB_APP_FIELDS,
+    // One way to sign in. With the packages token the credential is stored as named parts, without it as it always was.
+    methods: [
+      {
+        id: "app",
+        label: "GitHub App",
+        description: "A GitHub App you register, with read permissions only.",
+        credential: "GitHub App",
+        fields: [
+          ...GITHUB_APP_FIELDS,
+          {
+            key: "packagesToken",
+            label: "Packages token",
+            secret: true,
+            optional: true,
+            placeholder: "ghp_…",
+            description: "A personal access token (classic) with only read:packages, to list and scan the images in GitHub Container Registry.",
+          },
+        ],
+      },
     ],
     dashboard: "settings",
     // The App is given read permissions only, and Keelson asks GitHub for a token limited to reading on every scan.
     readOnlyCredential: true,
-    apiHost: "api.github.com",
+    apiHost: "api.github.com and ghcr.io",
     checkHost: "api.github.com",
     sites: ["github.com"],
     noAccounts: "Install the GitHub App on the organizations you want to scan, from the App's settings under Install App.",
-    needsToRead: "gets the read permission",
+    needsToRead: "is given what each one needs",
     idHint: "A GitHub organization ID in Keelson is gh_ followed by its number.",
     lowercaseIds: false,
   },
@@ -462,21 +491,38 @@ export const PROVIDER_INFO: Record<ProviderId, ProviderInfo> = {
     blurb: "Group settings, protected branches, webhooks, deploy keys and tokens, dependencies, CI includes and container images",
     covers: "group settings, protected branches, webhooks, deploy keys and tokens, dependencies, CI includes and container images",
     credential: "access token",
-    fields: [
-      { label: "Instance address", secret: false, placeholder: "https://gitlab.com" },
-      { label: "Access token", secret: true, placeholder: "glpat-…" },
+    fields: GITLAB_FIELDS,
+    // As GitHub's: with the registry token the credential is stored as named parts, without it as it always was.
+    methods: [
+      {
+        id: "token",
+        label: "Access token",
+        description: "An access token with the read_api scope only.",
+        credential: "access token",
+        fields: [
+          ...GITLAB_FIELDS,
+          {
+            key: "registryToken",
+            label: "Registry token",
+            secret: true,
+            optional: true,
+            placeholder: "glpat-…",
+            description: "A second access token with only read_registry, to scan the images in private and internal projects.",
+          },
+        ],
+      },
     ],
     dashboard: "settings",
     // The read_api scope reads everything Keelson asks for and can change nothing.
     readOnlyCredential: true,
-    apiHost: "gitlab.com or your own GitLab instance",
+    apiHost: "gitlab.com or your own GitLab instance, and its container registry",
     // gitlab.com for most, but a group on a self-managed instance is asked at its own address, which comes with the credential.
     checkHost: null,
     selfHosted: true,
     sites: ["gitlab.com"],
     noAccounts:
       "The token reaches no top-level group as at least a Reporter. Use a group access token of the group you want to scan, or a personal access token of one of its Owners.",
-    needsToRead: "gets the read_api scope, and belongs to someone with the role it needs",
+    needsToRead: "is given what each one needs",
     idHint: "A GitLab group ID in Keelson is gl_, eight characters for the instance, and the group's number.",
     lowercaseIds: true,
   },

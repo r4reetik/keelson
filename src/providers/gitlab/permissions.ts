@@ -11,19 +11,29 @@ import type { PermissionProbe, TokenInfo } from "../../shared/api.ts";
 export async function verifyGitlab(token: string): Promise<TokenInfo> {
   if (!parseCredential(token)) return { valid: false, kind: null, message: BAD_FORMAT };
   const client = new GitlabClient(token);
+  let registryUntil: string | null = null;
+  if (client.hasRegistryToken) {
+    try {
+      registryUntil = (await client.registryAccess()).expiresOn;
+    } catch (e) {
+      return { valid: false, kind: null, message: (e as GitlabError).message };
+    }
+  }
+  /** The date to replace something by: whichever token expires first. */
+  const soonest = (own: unknown) => [own, registryUntil].filter((d): d is string => typeof d === "string").sort()[0] ?? null;
   try {
     // The token describes itself: whether it is still active, and when it expires.
     const self = await client.raw("/personal_access_tokens/self");
     if (self?.revoked === true || self?.active === false)
       return { valid: false, kind: null, message: "This token was revoked or has expired. Create a new one." };
-    return { valid: true, kind: "user", status: "active", expiresOn: typeof self?.expires_at === "string" ? self.expires_at : null };
+    return { valid: true, kind: "user", status: "active", expiresOn: soonest(self?.expires_at) };
   } catch (e) {
     const err = e as GitlabError;
     if (err.status === 401 || !err.status) return { valid: false, kind: null, message: err.message };
     // An older instance has no such address; the token is good if it can list anything.
     try {
       await client.raw("/groups?per_page=1");
-      return { valid: true, kind: "user", status: "active", expiresOn: null };
+      return { valid: true, kind: "user", status: "active", expiresOn: soonest(null) };
     } catch (e2) {
       return { valid: false, kind: null, message: (e2 as GitlabError).message };
     }

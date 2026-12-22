@@ -314,6 +314,8 @@ export interface PermissionProbe {
   permission: string;
   powers: string;
   ok: boolean;
+  /** There was nothing to test it on (an account that shows no zones): not known, so neither readable nor a gap. */
+  untested?: boolean;
   status?: number;
   message?: string;
 }
@@ -378,6 +380,8 @@ export interface TemplateResponse {
   readAllUrl: string;
   /** Whether `url` is a pre-filled template. */
   template: boolean;
+  /** Permissions the pre-filled form can't carry, as the platform's form names them, to add by hand. */
+  addByHand?: string[];
 }
 
 // ---- settings and checks

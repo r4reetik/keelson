@@ -94,9 +94,12 @@ const PROBES: Probe[] = (() => {
 export async function probePermissions(token: string, accountId: string): Promise<ProbeResult[]> {
   const cf = new CloudflareClient(token, accountId);
   let zone: string | null = null;
+  // The token shows no zone in the account: a zone permission can't be tested, which isn't the same as missing.
+  let none = false;
   try {
     const z = await cf.raw(`/zones?account.id=${accountId}&per_page=1`);
     zone = z.result?.[0]?.id ?? null;
+    none = !zone;
   } catch {
     /* reported by the Zones probe */
   }
@@ -105,10 +108,18 @@ export async function probePermissions(token: string, accountId: string): Promis
     PROBES.map(async (p): Promise<ProbeResult> => {
       const base = { source: p.source, permission: p.permission, powers: p.powers };
       const path = p.path(accountId, zone);
-      if (!path) return { ...base, ok: false, message: "No zones to test against" };
+      const noZone: ProbeResult = {
+        ...base,
+        ok: false,
+        message: none
+          ? "The token shows no zones in this account. If it has some, include them under the token's Zone Resources."
+          : "Couldn't list the account's zones to test it on.",
+        ...(none ? { untested: true } : {}),
+      };
+      if (!path) return noZone;
       try {
         if (p.graphql) {
-          if (!zone) return { ...base, ok: false, message: "No zones to test against" };
+          if (!zone) return noZone;
           await cf.graphql(`query($z:String!){viewer{zones(filter:{zoneTag:$z}){zoneTag}}}`, { z: zone });
         } else {
           await cf.raw(path);
@@ -127,27 +138,41 @@ export async function probePermissions(token: string, accountId: string): Promis
 }
 
 /**
- * Link that opens Cloudflare's "create user API token" form pre-filled with the
- * read permissions that have documented template keys. The rest are listed on
- * the Add accounts flow for the user to add, or they can pick the "Read all
- * resources" template, which covers everything.
+ * The keys Cloudflare documents for a pre-filled token link, by the permission each one grants
+ * (developers.cloudflare.com/fundamentals/api/how-to/account-owned-token-template). A permission without a key can't be
+ * put in the link: the Add accounts steps list those to add by hand (`addByHand`).
  */
+const TEMPLATE_KEYS: Record<string, string> = {
+  "Account · Account Settings · Read": "account_settings",
+  "Account · Account API Tokens · Read": "account_api_tokens",
+  "Account · Account Analytics · Read": "account_analytics",
+  "Account · Billing · Read": "billing",
+  "Account · Workers Scripts · Read": "workers_scripts",
+  "Account · Workers R2 Storage · Read": "workers_r2",
+  "Account · Cloudflare Pages · Read": "page",
+  "Account · Access: Apps and Policies · Read": "access",
+  "Account · Access: Organizations, Identity Providers, and Groups · Read": "access_acct",
+  "Account · Access: Audit Logs · Read": "access_audit_log",
+  "Account · Zero Trust · Read": "teams",
+  "Zone · Zone · Read": "zone",
+  "Zone · Zone Settings · Read": "zone_settings",
+  "Zone · DNS · Read": "dns",
+  "Zone · Analytics · Read": "analytics",
+  "Zone · Firewall Services · Read": "firewall_services",
+  "Zone · SSL and Certificates · Read": "ssl_and_certificates",
+  "Zone · Page Rules · Read": "page_rules",
+  "Zone · Workers Routes · Read": "workers_routes",
+};
+
+/** Every permission a scan uses, as the source registry names them. */
+const PERMISSIONS = [...new Set(SOURCE_KEYS.filter((k) => !SOURCES[k].external && SOURCES[k].permission).map((k) => SOURCES[k].permission))];
+
+/** The permissions a pre-filled link can't carry, to add to the token by hand. */
+export const addByHand = (): string[] => PERMISSIONS.filter((p) => !TEMPLATE_KEYS[p]);
+
+/** Link that opens Cloudflare's "create user API token" form pre-filled with every read permission it has a key for. */
 export function tokenTemplateUrl(accountId?: string | null): string {
-  const keys = [
-    "account_settings",
-    "account_analytics",
-    "billing",
-    "workers_scripts",
-    "workers_r2",
-    "access",
-    "teams",
-    "zone",
-    "zone_settings",
-    "dns",
-    "analytics",
-    "firewall_services",
-    "ssl_and_certificates",
-  ];
+  const keys = PERMISSIONS.flatMap((p) => TEMPLATE_KEYS[p] ?? []);
   const perms = encodeURIComponent(JSON.stringify(keys.map((key) => ({ key, type: "read" }))));
   return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${perms}&accountId=${encodeURIComponent(accountId || "*")}&zoneId=all&name=${encodeURIComponent("Keelson (read-only)")}`;
 }

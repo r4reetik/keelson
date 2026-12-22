@@ -227,12 +227,12 @@ GitLab (see [docs/networks.md](docs/networks.md)).
 | Change risk | Default branches developers can push to without a merge request (rated lower when the project has been idle for a year), force pushes allowed, approvals that survive new commits or that the author can give, maintainers pushing past merge requests |
 | Secrets | Webhooks that deliver over plain HTTP, deploy tokens that can write and never expire |
 | TLS & HTTPS | Webhooks that don't verify the receiver's certificate |
-| Supply chain | The same dependency findings as GitHub's, from each project's SBOM, and pipelines that include configuration from outside the group by a ref that can be moved; vulnerabilities, end-of-life systems and stored credentials in public container images that are in use |
+| Supply chain | The same dependency findings as GitHub's, from each project's SBOM, and pipelines that include configuration from outside the group by a ref that can be moved; vulnerabilities, end-of-life systems and stored credentials in container images that are in use |
 
 Across platforms: a DNS record on Cloudflare, Route 53 or Alibaba Cloud DNS that points at GitLab Pages when no
 Pages site in the entity uses it, and AWS and Alibaba Cloud roles that GitLab CI can assume from any project, from
-groups outside the entity, or from a branch anyone with access can push to. CI/CD variables are never read (GitLab's API returns their values), and images in private
-projects are listed but not scanned.
+groups outside the entity, or from a branch anyone with access can push to. CI/CD variables are never read (GitLab's API returns their values). Images in private
+and internal projects need [a registry token](#gitlab-1) beside the access token; without one they are listed but not scanned.
 
 ### Gitea
 
@@ -284,8 +284,8 @@ repository's code (it still depends on a vulnerable version), by a rebuild (the 
 image is behind it), or in the image's own build. Keelson keeps the packages, the vulnerabilities and the kind and
 place of each credential, never an image's files or a credential's value. Scanners run at the lowest priority on
 at most half the machine's cores, so a scan doesn't take over a laptop. The workloads of EKS clusters that let Keelson in are read
-with how the internet reaches them. ACK and GKE workloads and Lambda functions built from an image aren't read yet, and GitHub
-doesn't let a GitHub App pull private packages, so those are listed with where they run but not scanned.
+with how the internet reaches them. ACK and GKE workloads and Lambda functions built from an image aren't read yet. Images in
+GitHub Container Registry need [a packages token](#github-1) beside the GitHub App.
 
 ### Sonar: external attack surface
 
@@ -421,18 +421,18 @@ posture score is the average of the accounts' scores, so a small account counts 
 ### Cloudflare
 
 In the Cloudflare dashboard, go to **My Profile → API Tokens → Create Token** and use the
-**Read all resources** template. It covers every check and grants read access only. Include
-the accounts you want to scan: one token can cover several accounts. Accounts that belong to
+**Read all resources** template, which grants read access only. Before you create the token, choose
+**Add more** under Permissions and add **Account · Account API Tokens · Read**: the template leaves it
+out, and the checks on the account's own API tokens need it. Include the accounts you want to scan: one token can cover several accounts. Accounts that belong to
 another company usually need their own token, created by someone with access to them.
 
 If you'd rather grant the minimum, Add accounts has a pre-filled link with the read
-permissions Cloudflare lets a link include, and lists the rest to add yourself. It checks the
+permissions Cloudflare lets a link include (Account API Tokens among them), and lists the rest to add yourself. It checks the
 token against every permission before you connect. Anything it can't read is listed with the
 permission it needs, and the checks that depend on it are **skipped, never passed**
-([full list](docs/permissions.md)). Two sources
-need more than "Read all resources": account API tokens (Account API Tokens Read) and Logpush job
-listings, which Cloudflare only exposes with a write permission; Keelson reads Logpush health
-from analytics instead.
+([full list](docs/permissions.md)). Logpush job listings are the one thing no read permission
+covers: Cloudflare only exposes them with a write permission, so Keelson reads Logpush health from
+analytics instead.
 
 ### Vercel
 
@@ -518,8 +518,13 @@ vulnerability database, about 3 GB, in the data folder and downloads it from Anc
 Keelson asks every 15 minutes whether Anchore has published a newer one, and downloads it as soon as it is out, as it
 does for Trivy's database and CISA's list of known exploited vulnerabilities.
 
-Container packages in GitHub Container Registry need no extra permission to list. Public ones are scanned with
-Trivy; GitHub's registry refuses a GitHub App for private ones, so those are listed and not scanned.
+GitHub doesn't let an App list or pull an organization's container packages, whatever its permissions. To have the
+images in GitHub Container Registry scanned, create a
+[personal access token (classic) with only `read:packages`](https://github.com/settings/tokens/new?scopes=read:packages)
+as someone who can read them, and paste it as the **packages token** beside the App's key. If the organization uses SAML single
+sign-on, authorize the token for it under **Configure SSO**. Keelson refuses a packages token that can do anything else, and
+uses it only to list packages and pull private images. To add one to an organization you already connected, replace its
+credential on the Accounts page.
 
 ### GitLab
 
@@ -530,6 +535,11 @@ Owners works the same. With a lower role, the group's security settings, webhook
 aren't shown, and their checks are skipped. In Keelson, enter the address you open GitLab at (`https://gitlab.com`,
 or your own instance's) and the token. Keelson only sends GET requests to that address's `/api/v4`, never follows a
 redirect, and never asks for CI/CD variables. The Accounts page shows when the token expires.
+
+To have the images in private and internal projects scanned, add a second access token with the role **Reporter** and
+only the **read_registry** scope, and paste it as the **registry token**. Keelson refuses one with any other scope, and
+uses it only to pull those images from your instance's container registry. A deploy token doesn't work here: GitLab
+won't say what it can do. To add a registry token to a group you already connected, replace its credential on the Accounts page.
 
 ### Gitea
 

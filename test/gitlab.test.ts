@@ -8,6 +8,10 @@ import { installMockCloudflare } from "../dev/mock/cloudflare.ts";
 import {
   installMockGitlab,
   MOCK_GITLAB_ACCOUNT,
+  MOCK_GITLAB_BROAD_TOKEN,
+  MOCK_GITLAB_CREDENTIAL,
+  MOCK_GITLAB_REGISTRY_TOKEN,
+  mockGitlabCredential,
   MOCK_GITLAB_BASE,
   MOCK_GITLAB_SECRETS,
   MOCK_GITLAB_SOURCE_CONTENT,
@@ -19,6 +23,8 @@ import {
 import { MOCK_OWN } from "../dev/mock/addresses.ts";
 import { seedGitlab } from "../dev/mock/accounts.ts";
 import { makeApp } from "./helpers/app.ts";
+import { maskToken } from "../src/config.ts";
+import { NO_REGISTRY_TOKEN } from "../src/providers/gitlab/sources.ts";
 import { net } from "../src/core/net.ts";
 import { accountIdOf, GitlabClient, instanceAddress, parseCredential } from "../src/providers/gitlab/client.ts";
 import { readRegistry } from "../src/providers/gitlab/images.ts";
@@ -46,10 +52,10 @@ function freshRepo() {
 }
 
 /** One scan. Given the repo of an earlier one, it finds what that scan kept (each project's SBOM). */
-async function scan(repo = freshRepo()) {
+async function scan(repo = freshRepo(), token = MOCK_GITLAB_CREDENTIAL) {
   const account = repo.accounts.get(MOCK_GITLAB_ACCOUNT)!;
   const input: ScanInput = {
-    token: MOCK_GITLAB_TOKEN,
+    token,
     account,
     engine: { orgDomains: [], disabledChecks: new Set(), severityOverrides: {} },
     probeTakeovers: false,
@@ -68,8 +74,8 @@ const failed = (out: Awaited<ReturnType<typeof scan>>) =>
 
 describe("the credential", () => {
   test("is an instance's address and a token, and a group's ID says which instance it is on", () => {
-    assert.deepEqual(parseCredential(MOCK_GITLAB_TOKEN), { base: MOCK_GITLAB_BASE, token: KEY });
-    assert.deepEqual(parseCredential(`https://gitlab.com:${KEY}`), { base: "https://gitlab.com", token: KEY });
+    assert.deepEqual(parseCredential(MOCK_GITLAB_TOKEN), { base: MOCK_GITLAB_BASE, token: KEY, registryToken: null });
+    assert.deepEqual(parseCredential(`https://gitlab.com:${KEY}`), { base: "https://gitlab.com", token: KEY, registryToken: null });
     assert.equal(instanceAddress("https://GitLab.com/groups/acme/-/settings/access_tokens"), "https://gitlab.com");
     assert.equal(instanceAddress("https://git.example.com/gitlab/api/v4/user"), "https://git.example.com/gitlab");
     for (const bad of [KEY, `gitlab.com:${KEY}`, `https://u:p@gitlab.com:${KEY}`, "https://gitlab.com:short"]) assert.equal(parseCredential(bad), null, bad);
@@ -90,13 +96,84 @@ describe("the credential", () => {
     const probes = await gitlab.probe(MOCK_GITLAB_TOKEN, MOCK_GITLAB_ACCOUNT);
     assert.deepEqual(
       probes.filter((p) => !p.ok).map((p) => [p.source, p.message]),
-      [["Group settings", "GitLab shows a group's security settings only to its Owners."]],
+      [
+        ["Group settings", "GitLab shows a group's security settings only to its Owners."],
+        ["Container images in private and internal projects", NO_REGISTRY_TOKEN],
+      ],
     );
     const wrong = await gitlab.verify(`${MOCK_GITLAB_BASE}:${"x".repeat(30)}`, []);
     assert.equal(wrong.valid, false);
     assert.match(wrong.message!, /didn't accept the token/);
     await assert.rejects(() => gitlab.probe(MOCK_GITLAB_TOKEN, accountIdOf(MOCK_GITLAB_BASE, 999)), /can no longer read this group/);
     await assert.rejects(() => gitlab.probe(MOCK_GITLAB_TOKEN, accountIdOf("https://gitlab.com", 42)), /another GitLab instance/);
+  });
+});
+
+describe("the registry token", () => {
+  const verify = (token: string) => gitlab.verify(mockGitlabCredential(token), []);
+
+  test("is taken only when it can pull images and nothing else, and the earlier expiry date is shown", async () => {
+    mock();
+    const ok = await verify(MOCK_GITLAB_REGISTRY_TOKEN);
+    assert.deepEqual([ok.valid, ok.expiresOn], [true, "2027-05-31"]);
+    assert.ok((await gitlab.probe(MOCK_GITLAB_CREDENTIAL, MOCK_GITLAB_ACCOUNT)).every((p) => p.ok));
+    const broad = await verify(MOCK_GITLAB_BROAD_TOKEN);
+    assert.equal(broad.valid, false);
+    assert.match(broad.message!, /can do more than pull images \(write_registry\)/);
+    // The account's own token, pasted twice, reads far more than images.
+    assert.match((await verify(KEY)).message!, /needs the read_registry scope/);
+    assert.match((await verify("glpat-mock0unknown0token")).message!, /didn't accept the registry token/);
+    assert.equal(gitlab.instanceOf!(MOCK_GITLAB_CREDENTIAL), MOCK_GITLAB_BASE);
+    for (const secret of [KEY, MOCK_GITLAB_REGISTRY_TOKEN]) assert.ok(!maskToken(MOCK_GITLAB_CREDENTIAL, "gitlab").includes(secret.slice(-4)));
+  });
+
+  test("pulls private projects' images only, asks GitLab only about itself, and is never stored", async () => {
+    const pulls: { ref: string; login: string | null }[] = [];
+    const asked: { path: string; method: string }[] = [];
+    mock({
+      trivy: { onImage: (ref, login) => pulls.push({ ref, login: login ? `${login.username}:${login.password}` : null }) },
+      onRequest: (u, init) => {
+        if (new Headers(init?.headers).get("private-token") === MOCK_GITLAB_REGISTRY_TOKEN) asked.push({ path: u.pathname, method: init?.method ?? "GET" });
+      },
+    });
+    const repo = freshRepo();
+    const out = await scan(repo);
+    const login = (name: string) => pulls.find((p) => p.ref.includes(name))?.login;
+    assert.equal(login("backend/api"), `keelson:${MOCK_GITLAB_REGISTRY_TOKEN}`);
+    assert.equal(login("mock-labs/web"), null, "a public project's image is pulled without a login");
+    assert.deepEqual(asked, [{ path: "/api/v4/personal_access_tokens/self", method: "GET" }]);
+    assert.ok(out.snapshot.images!.images.find((i) => i.repository === "mock-labs/backend/api")!.summary, "the private image was scanned");
+    const cache = repo.cache.for(MOCK_GITLAB_ACCOUNT);
+    assert.ok(!JSON.stringify([out, cache.keys("").map((k) => cache.get(k))]).includes(MOCK_GITLAB_REGISTRY_TOKEN));
+  });
+
+  test("refused by the registry is its gap, not a silent miss", async () => {
+    mock({ trivy: { deny: [/backend\/api/] } });
+    const out = await scan();
+    assert.deepEqual(
+      out.coverage.filter((c) => !c.ok).map((c) => [c.key, c.skippedChecks]),
+      [["registryToken", []]],
+    );
+  });
+
+  test("missing, or one that can do more, is a gap that skips no check and pulls nothing private", async () => {
+    for (const [token, message] of [
+      [MOCK_GITLAB_TOKEN, NO_REGISTRY_TOKEN],
+      [mockGitlabCredential(MOCK_GITLAB_BROAD_TOKEN), /can do more than pull images/],
+    ] as const) {
+      const logins: unknown[] = [];
+      mock({ trivy: { onImage: (_ref, login) => logins.push(login) } });
+      const out = await scan(freshRepo(), token);
+      const gaps = out.coverage.filter((c) => !c.ok);
+      assert.deepEqual(
+        gaps.map((c) => [c.key, c.skippedChecks]),
+        [["registryToken", []]],
+      );
+      if (typeof message === "string") assert.equal(gaps[0].message, message);
+      else assert.match(gaps[0].message!, message);
+      assert.ok(logins.every((l) => !l));
+      restore();
+    }
   });
 });
 
@@ -117,7 +194,14 @@ describe("a scan", () => {
     assert.ok(seen.length > 40 && seen.length < 110, `${seen.length} requests`);
     assert.equal(out.calls, seen.length);
     assert.deepEqual([...new Set(seen.map((s) => s.method))], ["GET"]);
-    assert.ok(seen.every((s) => s.path.startsWith("/api/v4/") && s.token === KEY && s.redirect === "manual"));
+    assert.ok(
+      seen.every(
+        (s) =>
+          s.path.startsWith("/api/v4/") &&
+          (s.token === KEY || (s.token === MOCK_GITLAB_REGISTRY_TOKEN && s.path === "/api/v4/personal_access_tokens/self")) &&
+          s.redirect === "manual",
+      ),
+    );
     assert.ok(
       seen.every((s) => !s.path.includes(KEY)),
       "the token is never in an address",
@@ -188,7 +272,7 @@ describe("a scan", () => {
         ["mock-labs/web", false],
       ],
     );
-    // Images are listed with the project that builds them; one in a private project is never pulled.
+    // Images are listed with the project that builds them; one in a private project is private.
     const images = [...out.snapshot.images!.images].sort((a, b) => a.repository.localeCompare(b.repository));
     assert.deepEqual(
       images.map((i) => [i.repository, [...i.tags].sort(), i.public, i.linkedRepo]),
@@ -197,7 +281,6 @@ describe("a scan", () => {
         ["mock-labs/web", ["1.4.0", "latest"], true, "mock-labs/web"],
       ],
     );
-    assert.match(JSON.stringify(images[0]), /never hands to a scanner/);
   });
 
   test("every tag of every registry repository is listed, a page at a time, however many projects have one", async () => {
@@ -333,7 +416,7 @@ describe("through the app", () => {
     assert.deepEqual([verified.token.valid, verified.token.expiresOn], [true, "2027-06-30"]);
     const added = await t.json("/api/accounts", "POST", {
       provider: "gitlab",
-      token: MOCK_GITLAB_TOKEN,
+      token: MOCK_GITLAB_CREDENTIAL,
       accountIds: [MOCK_GITLAB_ACCOUNT],
       entityName: "Mock Group",
     });
@@ -351,7 +434,8 @@ describe("through the app", () => {
     const findings = await t.json(`/api/findings?${scope}`);
     assert.ok(findings.findings.length >= 16 && findings.findings.every((f: any) => f.provider === "gitlab"));
     const everything = JSON.stringify([repos, packages, one, findings, await t.json("/api/accounts"), await t.json(`/api/images?${scope}`)]);
-    for (const secret of [KEY, ...MOCK_GITLAB_SECRETS, MOCK_GITLAB_SOURCE_CONTENT]) assert.ok(!everything.includes(secret), `${secret} is in an API response`);
+    for (const secret of [KEY, MOCK_GITLAB_REGISTRY_TOKEN, ...MOCK_GITLAB_SECRETS, MOCK_GITLAB_SOURCE_CONTENT])
+      assert.ok(!everything.includes(secret), `${secret} is in an API response`);
     t.cleanup();
   });
 

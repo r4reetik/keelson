@@ -5,7 +5,7 @@ import { CloudflareClient } from "../core/cloudflare.ts";
 import { collectInventory } from "../core/inventory.ts";
 import { evaluate } from "../core/engine.ts";
 import { CHECKS } from "../core/catalog.ts";
-import { listAccounts, probePermissions, tokenTemplateUrl, verifyToken } from "../core/permissions.ts";
+import { addByHand, listAccounts, probePermissions, tokenTemplateUrl, verifyToken } from "../core/permissions.ts";
 import { activityView, valueView, zoneGrid } from "../core/views.ts";
 import { cloudflareLinks } from "../core/links.ts";
 import { addressHolders } from "../core/holders.ts";
@@ -16,7 +16,7 @@ import type { Provider } from "./types.ts";
 export const cloudflare: Provider = {
   info: PROVIDER_INFO.cloudflare,
   checks: CHECKS.map((c) => ({ ...c, provider: "cloudflare" as const })),
-  tokenHelp: (accountId) => ({ url: "https://dash.cloudflare.com/profile/api-tokens", templateUrl: tokenTemplateUrl(accountId) }),
+  tokenHelp: (accountId) => ({ url: "https://dash.cloudflare.com/profile/api-tokens", templateUrl: tokenTemplateUrl(accountId), addByHand: addByHand() }),
   verify: (token, accountIds) => verifyToken(token, accountIds[0] || null),
   listAccounts,
   probe: probePermissions,

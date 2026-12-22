@@ -35,8 +35,11 @@ import {
   MOCK_GHCR_PROVENANCE,
   MOCK_GHCR_STATEMENT_LAYER,
   MOCK_GHCR_STORAGE,
+  MOCK_GHCR_PRIVATE_TOKEN,
   MOCK_GHCR_TOKEN,
   MOCK_GITHUB_ACCOUNT,
+  MOCK_GITHUB_PACKAGES_TOKEN,
+  MOCK_GITHUB_TOKEN,
   mockGithub,
 } from "../dev/mock/github.ts";
 import { attestationManifest, digestOf, maxStatement, minStatement, MOCK_PROVENANCE_SECRETS, MOCK_SBOM_LAYER } from "../dev/mock/provenance.ts";
@@ -101,6 +104,9 @@ import {
 } from "../src/shared/images.ts";
 import type { Finding } from "../src/shared/api.ts";
 import { makeApp } from "./helpers/app.ts";
+
+/** How the packages token asks ghcr.io for a pull token. */
+const PACKAGES_BASIC = `Basic ${Buffer.from(`mock-reader:${MOCK_GITHUB_PACKAGES_TOKEN}`).toString("base64")}`;
 
 const ECR = `${MOCK_AWS_ACCOUNT}.dkr.ecr.eu-west-1.amazonaws.com`;
 /** A GitHub Actions expression, as a workflow file writes it. */
@@ -1931,6 +1937,24 @@ describe("image scans against the mocked platforms", () => {
     }
   });
 
+  test("a GitHub App without a packages token is a gap of its own: no image check is skipped, and no login leaves Keelson", async () => {
+    const t = makeApp();
+    pulls.length = 0;
+    try {
+      seedAccount(t.repo, t.vault, { id: MOCK_GITHUB_ACCOUNT, token: MOCK_GITHUB_TOKEN, name: "mock-org", entity: "Mock Group", provider: "github" });
+      await t.scanner.start("test").done;
+      const { coverage } = t.repo.scans.latest(MOCK_GITHUB_ACCOUNT)!.snap;
+      const gap = coverage!.find((c) => c.key === "packagesToken")!;
+      assert.equal(gap.ok, false);
+      assert.match(gap.permission ?? "", /personal access token \(classic\) with only the read:packages scope/);
+      assert.deepEqual(gap.skippedChecks ?? [], [], "images known from workloads are still judged");
+      assert.ok(coverage!.find((c) => c.key === "packages")?.ok !== false);
+      assert.ok(pulls.every((p) => p.login === null));
+    } finally {
+      t.cleanup();
+    }
+  });
+
   test("a public package's untagged versions are read on ghcr.io: an index's parts fold into it, an old build is scanned, and the App's token never goes there", async () => {
     const asked: { path: string; method: string; auth: string }[] = [];
     const real = globalThis.fetch;
@@ -1951,9 +1975,10 @@ describe("image scans against the mocked platforms", () => {
         "the build and an older one: the build's amd64 image and its attestation are parts of it",
       );
       assert.deepEqual(web.find((i) => i.digest === MOCK_DIGEST.ghcrWeb)!.platforms, ["linux/amd64"]);
-      assert.ok(
-        !images.some((i) => i.repository === "mock-org/internal-tools" && !i.tags.length),
-        "a private package's untagged versions aren't listed: GitHub won't let them be read or pulled",
+      assert.equal(
+        images.filter((i) => i.repository === "mock-org/internal-tools").length,
+        2,
+        "with the packages token a private package's untagged version is listed too",
       );
       assert.ok(
         pulls.some((p) => p.ref.endsWith(MOCK_GHCR_DIGEST.webOld)),
@@ -1961,10 +1986,12 @@ describe("image scans against the mocked platforms", () => {
       );
       assert.ok(!pulls.some((p) => p.ref.endsWith(MOCK_GHCR_DIGEST.webAmd64) || p.ref.endsWith(MOCK_GHCR_DIGEST.webAttestation)));
       assert.ok(asked.length && asked.every((a) => a.method === "GET"), "ghcr.io is only read");
+      const hidden = asked.filter((a) => a.path.includes("internal-tools"));
       assert.ok(
-        asked.every((a) => a.auth === "" || a.auth === `Bearer ${MOCK_GHCR_TOKEN}`),
-        "only ghcr.io's own anonymous pull token, never the App's",
+        asked.every((a) => hidden.includes(a) || a.auth === "" || a.auth === `Bearer ${MOCK_GHCR_TOKEN}`),
+        "a public package takes only ghcr.io's own anonymous pull token, never a credential of Keelson's",
       );
+      assert.ok(hidden.length && hidden.every((a) => a.auth === (a.path.startsWith("/token") ? PACKAGES_BASIC : `Bearer ${MOCK_GHCR_PRIVATE_TOKEN}`)));
       const manifests = () => asked.filter((a) => a.path.includes("/manifests/")).length;
       const read = manifests();
       await t.scanner.start("again", [MOCK_GITHUB_ACCOUNT]).done;
@@ -2108,7 +2135,7 @@ describe("image scans against the mocked platforms", () => {
         "one layer, the provenance statement: asked of ghcr.io with its anonymous token, fetched from GitHub's storage without it",
       );
       assert.ok(
-        asked.every((a) => a.auth === "" || a.auth === `Bearer ${MOCK_GHCR_TOKEN}`),
+        asked.every((a) => a.auth === "" || [`Bearer ${MOCK_GHCR_TOKEN}`, `Bearer ${MOCK_GHCR_PRIVATE_TOKEN}`, PACKAGES_BASIC].includes(a.auth)),
         "never the App's token",
       );
       const cache = t.repo.cache.keys(MOCK_GITHUB_ACCOUNT, "").map((k) => [k, t.repo.cache.get(MOCK_GITHUB_ACCOUNT, k)]);
@@ -2162,9 +2189,14 @@ describe("image scans against the mocked platforms", () => {
           "no scanner gets an account's own credential",
         );
         if (p.ref.includes(".cr.aliyuncs.com")) assert.equal(p.login, `cr_temp_user:${MOCK_ALIBABA_REGISTRY_PASSWORD}`, "Container Registry's temporary login");
-        if (p.ref.startsWith("ghcr.io")) assert.equal(p.login, null, "GitHub's public packages are pulled without a login");
+        if (p.ref.startsWith("ghcr.io"))
+          assert.equal(
+            p.login,
+            p.ref.includes("internal-tools") ? `mock-reader:${MOCK_GITHUB_PACKAGES_TOKEN}` : null,
+            "a private GitHub package is pulled with the packages token, a public one without a login",
+          );
       }
-      assert.ok(!pulls.some((p) => p.ref.includes("internal-tools")), "a private GitHub package isn't tried: GitHub refuses an App there");
+      assert.ok(pulls.some((p) => p.ref.includes("internal-tools")));
       const stored = JSON.stringify(t.repo.scans.latest(MOCK_ALIBABA_ACCOUNT)!.snap);
       assert.ok(
         !stored.includes(MOCK_ALIBABA_POD_SECRET) && !stored.includes(MOCK_ALIBABA_REGISTRY_PASSWORD),
@@ -2209,8 +2241,7 @@ describe("image scans against the mocked platforms", () => {
         ["alibaba report-job"],
       );
       const hidden = by("github", "mock-org/internal-tools");
-      assert.equal(hidden.summary, null);
-      assert.match(hidden.error ?? "", /doesn't let a GitHub App pull private packages/);
+      assert.ok(hidden.summary, "the private package is scanned");
       assert.deepEqual(
         (await findings(t)).filter((f) => f.checkId.startsWith("GIM")).map((f) => `${f.checkId} ${f.severity} ${f.zone}`),
         ["GIM-002 medium web"],
@@ -2222,9 +2253,9 @@ describe("image scans against the mocked platforms", () => {
 
       // ECR's old tag and untagged leftover, and the old build GitHub keeps untagged, are stored, scanned and counted
       // like any other image.
-      assert.equal(page.summary!.images, 10);
-      assert.equal(page.summary!.scanned, 9);
-      assert.deepEqual(page.summary!.uses, { internet: 3, running: 2, pulled: 0, stored: 5 });
+      assert.equal(page.summary!.images, 11);
+      assert.equal(page.summary!.scanned, 11);
+      assert.deepEqual(page.summary!.uses, { internet: 3, running: 2, pulled: 0, stored: 6 });
       assert.equal(page.summary!.exploited, 5);
       assert.equal(page.summary!.exploitedInternet, 2);
       assert.equal(running.length, 4);
@@ -2364,7 +2395,7 @@ describe("image scans against the mocked platforms", () => {
 
       // Lists are served a page at a time, and a row names only the first few images: a selection asks for them in full.
       assert.equal((await t.json("/api/images/list?scope=all&limit=3")).rows.length, 3);
-      assert.equal((await t.json("/api/images/list?scope=all&limit=3")).total, 10);
+      assert.equal((await t.json("/api/images/list?scope=all&limit=3")).total, 11);
       assert.deepEqual((await imagesOf(t, "all", "&has=exploited&use=internet")).map((i) => i.repository).sort(), ["shop/storefront", "web"]);
       assert.deepEqual(
         (await imagesOf(t, "all", "&q=node.js")).map((i) => `${i.provider} ${i.repository}`).sort(),
@@ -2429,11 +2460,15 @@ describe("image scans against the mocked platforms", () => {
       for (const secret of [MOCK_IMAGE_ENV_SECRET, MOCK_IMAGE_FILE_SECRET, MOCK_IMAGE_BUILD_SECRET, MOCK_IMAGE_LABEL])
         assert.ok(!JSON.stringify([cdx, spdxDoc]).includes(secret), "a bill of materials lists components, never what the image holds");
       assert.equal((await t.call(`/api/images/sbom?scope=all&format=pdf&id=${encodeURIComponent(web.id)}`)).status, 400);
+      const hiddenKey = t.repo.cache.keys(MOCK_GITHUB_ACCOUNT, "img:").find((k) => k.endsWith(MOCK_DIGEST.ghcrTools))!;
+      const hiddenScan = t.repo.cache.get(MOCK_GITHUB_ACCOUNT, hiddenKey);
+      t.repo.cache.delete(MOCK_GITHUB_ACCOUNT, hiddenKey);
       assert.equal(
         (await t.call(`/api/images/sbom?scope=all&id=${encodeURIComponent(hidden.id)}`)).status,
         404,
         "nothing to list for an image that wasn't scanned",
       );
+      t.repo.cache.put(MOCK_GITHUB_ACCOUNT, hiddenKey, hiddenScan);
 
       // An account scanned before the index was kept gets one made when a list is first asked for.
       const kept = readIndex(t.repo.cache.get<StoredIndex>(MOCK_AWS_ACCOUNT, INDEX_KEY))!;
@@ -2472,7 +2507,7 @@ describe("image scans against the mocked platforms", () => {
 
       // A view of the GitHub organization alone lists its own images, still joined with the entity's workloads.
       const narrow = await imagesOf(t, `a:${MOCK_GITHUB_ACCOUNT}`);
-      assert.deepEqual(narrow.map((i) => i.repository).sort(), ["mock-org/internal-tools", "mock-org/web", "mock-org/web"]);
+      assert.deepEqual(narrow.map((i) => i.repository).sort(), ["mock-org/internal-tools", "mock-org/internal-tools", "mock-org/web", "mock-org/web"]);
       assert.equal(narrow.find((i) => i.repository === "mock-org/web")!.use, "running");
       assert.equal((await workloadsOf(t, `a:${MOCK_GITHUB_ACCOUNT}`)).length, 0, "the workloads belong to the other accounts");
     } finally {

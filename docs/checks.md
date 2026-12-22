@@ -6128,7 +6128,7 @@ Store each value as a secret of its own. Where the JSON secret must stay, mask t
 
 #### GIM-004: Credential stored inside an image
 
-**Severity:** High · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+**Severity:** High · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
 
@@ -6323,7 +6323,7 @@ Check with whoever looks after licensing whether this use is allowed: it depends
 
 #### GIM-001: Image in use has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+**Severity:** Critical · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
 
@@ -6335,7 +6335,7 @@ A package in the image has a vulnerability on CISA's list of known exploited vul
 
 #### GIM-002: Image in use has critical or high vulnerabilities with a fix
 
-**Severity:** High · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+**Severity:** High · **Way in on attack paths** · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
 
@@ -6347,7 +6347,7 @@ The image runs with packages that have known critical or high vulnerabilities, a
 
 #### GIM-003: Image in use is built on an operating system or runtime past its end of life
 
-**Severity:** Medium · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
+**Severity:** Medium · **Reads:** Container packages in GitHub Container Registry, and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitHub docs](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 The operating system release in the image, or the release line of the runtime it is built around (Node.js, Python, nginx…), no longer gets security fixes. Vulnerabilities found in it from now on stay open, and scanners stop reporting them for it.
 
@@ -6488,7 +6488,7 @@ A deploy token is a username and password for the project's repository, registry
 
 #### GLM-004: Credential stored inside an image
 
-**Severity:** High · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
+**Severity:** High · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
 
 Anyone who can pull the image can read the credential, from every copy of the image in every registry and cache, for as long as those exist. Deleting the file in a later layer doesn't remove it from the earlier one.
 
@@ -6582,7 +6582,7 @@ Check with whoever looks after licensing whether this use is allowed: it depends
 
 #### GLM-001: Image in use has a vulnerability attackers are exploiting
 
-**Severity:** Critical · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
+**Severity:** Critical · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy), CISA's catalog of known exploited vulnerabilities · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
 
 A package in the image has a vulnerability on CISA's list of known exploited vulnerabilities (cisa.gov/known-exploited-vulnerabilities-catalog), and something runs the image. Attackers already have working exploits for it, and a service the internet reaches is where they try them first.
 
@@ -6594,7 +6594,7 @@ A package in the image has a vulnerability on CISA's list of known exploited vul
 
 #### GLM-002: Image in use has critical or high vulnerabilities with a fix
 
-**Severity:** High · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
+**Severity:** High · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
 
 The image runs with packages that have known critical or high vulnerabilities, and fixed versions exist. Each rebuild that doesn't pick them up leaves a known way in for longer.
 
@@ -6606,7 +6606,7 @@ The image runs with packages that have known critical or high vulnerabilities, a
 
 #### GLM-003: Image in use is built on an operating system or runtime past its end of life
 
-**Severity:** Medium · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
+**Severity:** Medium · **Reads:** Container registry repositories and their tags, Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) · [GitLab docs](https://docs.gitlab.com/user/packages/container_registry/)
 
 The operating system release in the image, or the release line of the runtime it is built around (Node.js, Python, nginx…), no longer gets security fixes. Vulnerabilities found in it from now on stay open, and scanners stop reporting them for it.
 

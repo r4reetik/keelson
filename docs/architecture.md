@@ -179,11 +179,11 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
 1. **What exists.** Each platform lists its whole registry, every page of every list: every ECR repository and every
    image in it, tagged or not, with their tags, push and last pull dates (`ecr:DescribeImages`), every repository and
    tag of Container Registry Enterprise Edition instances, every version of the GitHub organization's container
-   packages (untagged ones only for public packages), every registry repository and tag of the GitLab group's
+   packages (with the packages token beside the App; without it GitHub gives an App none), every registry repository and tag of the GitLab group's
    projects, and every Artifact Registry repository and image. A list that fails is a coverage gap, never a smaller
    registry. An image pushed as an index (several platforms, or with build attestations) appears in ECR and in
    GitHub's registry as the index and each of its parts; the index's manifest is read (`ecr:BatchGetImage`, or from
-   ghcr.io with its anonymous pull token, kept by digest) and its parts folded into it, with the platforms it has.
+   ghcr.io with its anonymous pull token, or one asked for with the packages token for a private package, kept by digest) and its parts folded into it, with the platforms it has.
    Where an index has a build attestation, its provenance statement is read too (`src/core/provenance.ts`): the
    attestation's manifest, then the one layer that holds SLSA provenance, through the link ECR signs for it
    (`ecr:GetDownloadUrlForLayer`, fetched without the access key) or from ghcr.io. It is reduced as it is read to the
@@ -214,7 +214,8 @@ with Aqua's Trivy, which the Docker image includes and a clone needs installed (
    at most half the cores (`GOMAXPROCS`, `--parallel`) and with a soft memory ceiling (`GOMEMLIMIT`). An image
    with no linux/amd64 build is asked for by a platform it has, and what turns out not to be an image (an
    attestation) is dropped and not asked for again. The registry login (ECR's 12-hour token,
-   Container Registry's one-hour temporary user) goes to Trivy in a Docker configuration file written for that run
+   Container Registry's one-hour temporary user, or for a private GitHub package or GitLab project the packages or
+   registry token, which can only pull) goes to Trivy in a Docker configuration file written for that run
    and that registry host, never through `TRIVY_USERNAME` and `TRIVY_PASSWORD`, which Trivy would offer to the
    registries its database comes from too.
    An image is pulled once: one named by its digest never changes. After the pull Trivy writes its own bill of

@@ -36,6 +36,7 @@ import {
   fieldShown,
   fieldStart,
   gcpRoleCommands,
+  GITHUB_PACKAGES_TOKEN_URL,
   githubAppTemplate,
   KUBE_GROUP,
   KUBE_ROLE,
@@ -240,20 +241,26 @@ function FileButton({ accept, label, onFile }: { accept: string; label?: string;
 }
 
 function CloudflareTokenHelp() {
-  const [url, setUrl] = useState<string | null>(null);
+  const [template, setTemplate] = useState<TemplateResponse | null>(null);
   useEffect(() => {
     api<TemplateResponse>("/api/accounts/template?provider=cloudflare")
-      .then((r) => setUrl(r.url))
+      .then(setTemplate)
       .catch(() => {});
   }, []);
+  const url = template?.url;
   return (
     <ol className="ml-5 list-decimal space-y-2 text-base text-kumo-default marker:text-kumo-subtle">
       <li>
         In the Cloudflare dashboard, go to <span className="font-medium">My Profile → API Tokens → Create Token</span> and pick the{" "}
-        <span className="font-medium">Read all resources</span> template. It covers every check and can only read.{" "}
+        <span className="font-medium">Read all resources</span> template. It can only read.{" "}
         <Link href="https://dash.cloudflare.com/profile/api-tokens" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
           Open API Tokens <ArrowSquareOutIcon />
         </Link>
+      </li>
+      <li>
+        Before you create it, choose <span className="font-medium">Add more</span> under Permissions and add{" "}
+        <span className="font-medium">Account · Account API Tokens · Read</span>. The template leaves it out, and without it the checks on the account's own API
+        tokens are skipped.
       </li>
       <li>
         Prefer the smallest grant?{" "}
@@ -264,7 +271,17 @@ function CloudflareTokenHelp() {
         ) : (
           "Start from a pre-filled read-only token"
         )}{" "}
-        and add the Security Center, Tunnel, Notifications and Access read permissions that the template link can't pre-fill.
+        instead. It includes Account API Tokens. Then add the read permissions a link can't fill in.
+        {!!template?.addByHand?.length && (
+          <details className="mt-1">
+            <summary className="cursor-pointer text-kumo-subtle">Show the {template.addByHand.length} permissions to add</summary>
+            <ul className="mt-1 ml-5 list-disc text-sm text-kumo-subtle">
+              {template.addByHand.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
+            </ul>
+          </details>
+        )}
       </li>
       <li>
         Include the accounts you want to scan. One token can cover several accounts; accounts that belong to another company usually need their own token,
@@ -688,6 +705,15 @@ function GithubTokenHelp() {
         organizations with one App, make it public under <span className="font-medium">Advanced</span> and install it on each. Keelson only reads, and asks
         GitHub for a read-only token on every scan.
       </li>
+      <li>
+        For the images in GitHub Container Registry, also create a <span className="font-medium">personal access token (classic)</span> with only the{" "}
+        <span className="font-medium">read:packages</span> scope, and paste it as the packages token. GitHub doesn't let an App list or pull packages, whatever
+        its permissions. Create it as someone who can read the organization's packages, and if the organization uses SAML single sign-on, choose{" "}
+        <span className="font-medium">Configure SSO</span> beside the token and authorize it.{" "}
+        <Link href={GITHUB_PACKAGES_TOKEN_URL} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1">
+          Create the packages token <ArrowSquareOutIcon />
+        </Link>
+      </li>
     </ol>
   );
 }
@@ -708,6 +734,11 @@ function GitlabTokenHelp() {
       <li>
         Choose {strong("Create group access token")}, copy it (it is shown once), and paste it here with the address you open GitLab at:{" "}
         <span className="font-mono text-sm">https://gitlab.com</span>, or your own instance's.
+      </li>
+      <li>
+        To scan the images in private and internal projects, add a second token there with the role {strong("Reporter")} and only the scope{" "}
+        {strong("read_registry")}, and paste it as the registry token. It can pull images and nothing else. A deploy token doesn't work, because GitLab won't
+        say what it can do.
       </li>
       <li>
         GitLab tokens expire. Keelson shows the date on the Accounts page; replace the token there before it passes. If your instance only answers inside your
@@ -909,7 +940,9 @@ export function useConnect({ provider, entities, defaultEntityId, newEntity }: C
     existing: entity === NEW ? entities.find((e) => sameName(e.name, entityName || suggestedName)) : undefined,
     targetName: entity === NEW ? entityName.trim() || suggestedName : (entities.find((e) => String(e.id) === entity)?.name ?? ""),
     probes,
-    gaps: probes.filter((p) => !p.ok),
+    gaps: probes.filter((p) => !p.ok && !p.untested),
+    /** Nothing in the chosen accounts to test these on. */
+    untested: probes.filter((p) => p.untested),
     probeLimit,
     /** The selection changed since the permissions were checked. */
     stale: valid && ids.length > 0 && key !== probedKey,
@@ -1105,7 +1138,7 @@ export function EntityStep({ c }: { c: Connect }) {
 
 /** What the credential can read on the selected accounts, and which checks are skipped where it can't. */
 export function PermissionsStep({ c }: { c: Connect }) {
-  const { info, ids, probes, gaps, stale, probeLimit, busy, cred } = c;
+  const { info, ids, probes, gaps, untested, stale, probeLimit, busy, cred } = c;
   if (stale || !probes.length)
     return (
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1129,8 +1162,8 @@ export function PermissionsStep({ c }: { c: Connect }) {
       ) : (
         <Banner
           icon={<CheckCircleIcon weight="fill" />}
-          title={`The ${cred} can read everything Keelson checks`}
-          description={`${plural(probes.length, "data source")} checked${ids.length > probeLimit ? ` on the first ${probeLimit} ${info.accounts}` : ""}.`}
+          title={untested.length ? `The ${cred} can read everything Keelson could test` : `The ${cred} can read everything Keelson checks`}
+          description={`${plural(probes.length - untested.length, "data source")} checked${ids.length > probeLimit ? ` on the first ${probeLimit} ${info.accounts}` : ""}.`}
         />
       )}
       <LayerCard className="max-h-80 overflow-auto bg-kumo-base p-0">
@@ -1150,6 +1183,7 @@ export function PermissionsStep({ c }: { c: Connect }) {
                   <Table.Cell>
                     <div className="text-kumo-default">{p.source}</div>
                     {!p.ok && <div className="text-xs text-kumo-subtle">Needs {p.permission}</div>}
+                    {p.untested && p.message && <div className="text-xs text-kumo-subtle">{p.message}</div>}
                   </Table.Cell>
                   <Table.Cell className="text-xs text-kumo-subtle">{p.powers}</Table.Cell>
                   <Table.Cell>
@@ -1158,6 +1192,8 @@ export function PermissionsStep({ c }: { c: Connect }) {
                         <CheckCircleIcon weight="fill" className="text-kumo-success" />
                         Readable
                       </span>
+                    ) : p.untested ? (
+                      <span className="whitespace-nowrap text-kumo-subtle">Not tested</span>
                     ) : (
                       <span className="inline-flex items-start gap-1.5">
                         <XCircleIcon weight="fill" className="mt-0.5 shrink-0 text-kumo-danger" />
@@ -1181,11 +1217,10 @@ function mergeProbes(byAccount: Record<string, Probe[]>, accounts: VisibleAccoun
   for (const [id, list] of Object.entries(byAccount)) {
     for (const p of list) {
       const cur = out.get(p.source) || out.set(p.source, { ...p, ok: true, missing: [] }).get(p.source)!;
-      if (!p.ok) {
-        cur.ok = false;
-        cur.missing.push(name(id));
-      }
+      // Tested in any account, it is known: only what no account could test stays untested.
+      if (!p.untested) cur.untested = undefined;
+      if (!p.ok && !p.untested) cur.missing.push(name(id));
     }
   }
-  return [...out.values()];
+  return [...out.values()].map((p) => ({ ...p, ok: !p.missing.length && !p.untested }));
 }

@@ -14,7 +14,9 @@ export const orgIdOf = (accountId: string) => Number(accountId.replace(/^gh_/, "
 export async function verifyGithubApp(token: string): Promise<TokenInfo> {
   if (!parseCredentials(token)) return { valid: false, kind: null, message: BAD_FORMAT };
   try {
-    await new GithubClient(token).installations();
+    const client = new GithubClient(token);
+    await client.installations();
+    if (client.hasPackagesToken) await client.packagesLogin();
     // "account": the App belongs to the organization, not to a person.
     return { valid: true, kind: "account", status: "active", expiresOn: null };
   } catch (e) {

@@ -49,7 +49,12 @@ export function accountRoutes(r: Routes, { repo, scanner, vault }: AppContext) {
     const p = PROVIDER[providerId(c.req.query("provider"))];
     const acc = c.req.query("accountId");
     const help = p.tokenHelp(acc && ACCOUNT_ID_PATTERN[p.info.id].test(acc) ? acc : null);
-    return c.json({ url: help.templateUrl ?? help.url, readAllUrl: help.url, template: !!help.templateUrl } satisfies TemplateResponse);
+    return c.json({
+      url: help.templateUrl ?? help.url,
+      readAllUrl: help.url,
+      template: !!help.templateUrl,
+      addByHand: help.addByHand,
+    } satisfies TemplateResponse);
   });
 
   /**

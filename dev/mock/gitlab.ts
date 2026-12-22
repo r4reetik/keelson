@@ -9,13 +9,23 @@ import { createHash } from "node:crypto";
 import { accountIdOf } from "../../src/providers/gitlab/client.ts";
 import { MOCK_OWN } from "./addresses.ts";
 import { installMockAnchore } from "./anchore.ts";
-import { installMockTrivy, type MockTrivyOptions } from "./trivy.ts";
+import { installMockTrivy, MOCK_DIGEST, type MockTrivyOptions } from "./trivy.ts";
 import { mockNow } from "./clock.ts";
 
 export const MOCK_GITLAB_BASE = "https://gitlab.mock-group.example";
 const KEY = "glpat-mock0gitlab0token.01.0123456789";
 /** The credential as the vault stores it: the instance's address and the token. */
 export const MOCK_GITLAB_TOKEN = `${MOCK_GITLAB_BASE}:${KEY}`;
+/** Tokens for the registry: one that can only pull, and one that can do more. */
+export const MOCK_GITLAB_REGISTRY_TOKEN = "glpat-mock0gitlab0registry.01.0123456789";
+export const MOCK_GITLAB_BROAD_TOKEN = "glpat-mock0gitlab0broad.01.0123456789";
+/** The credential with a registry token beside the access token, as Add accounts sends it. */
+export const mockGitlabCredential = (registryToken: string) => JSON.stringify({ method: "token", address: MOCK_GITLAB_BASE, token: KEY, registryToken });
+export const MOCK_GITLAB_CREDENTIAL = mockGitlabCredential(MOCK_GITLAB_REGISTRY_TOKEN);
+const REGISTRY_SCOPES: Record<string, string[]> = {
+  [MOCK_GITLAB_REGISTRY_TOKEN]: ["read_registry"],
+  [MOCK_GITLAB_BROAD_TOKEN]: ["read_registry", "write_registry"],
+};
 const GROUP_ID = 42;
 export const MOCK_GITLAB_ACCOUNT = accountIdOf(MOCK_GITLAB_BASE, GROUP_ID);
 /** Values the mock returns that a scan must drop. */
@@ -237,6 +247,12 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
     if (!url.pathname.startsWith("/api/v4/"))
       return new Response("<!doctype html><title>Mock GitLab</title>", { status: 200, headers: { "content-type": "text/html" } });
     const path = url.pathname.slice("/api/v4".length);
+    // A registry token can say what it is, and is refused everything else.
+    const registryScopes = REGISTRY_SCOPES[new Headers(init?.headers).get("private-token") ?? ""];
+    if (registryScopes)
+      return path === "/personal_access_tokens/self"
+        ? json({ id: 2, name: "Keelson registry", revoked: false, active: true, scopes: registryScopes, expires_at: "2027-05-31" })
+        : json({ error: "insufficient_scope", error_description: "The request requires higher privileges than provided by the access token." }, 403);
     if (new Headers(init?.headers).get("private-token") !== KEY) return fail(401, "401 Unauthorized");
     const group = {
       id: GROUP_ID,
@@ -257,6 +273,8 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
     if (path === `/groups/${GROUP_ID}/members/all`) return paged(MEMBERS);
     if (path === `/groups/${GROUP_ID}/hooks`) return !premium ? fail(404, "404 Not Found") : owner ? paged([]) : fail(403, "403 Forbidden");
     if (path === `/groups/${GROUP_ID}/projects`) return paged(PROJECTS.map((p) => p.body));
+    if (path === `/groups/${GROUP_ID}/registry/repositories`)
+      return paged(PROJECTS.flatMap((x) => x.registry.map((r) => ({ id: r.id, path: r.path, project_id: x.body.id }))));
     if (path === `/groups/${GROUP_ID}/runners`)
       return owner ? paged(RUNNERS.filter((r) => r.runner_type === url.searchParams.get("type"))) : fail(403, "403 Forbidden");
     const machines = /^\/runners\/(\d+)\/managers$/.exec(path);
@@ -325,7 +343,7 @@ export function installMockGitlab(o: MockGitlabOptions = {}): () => void {
       // Both of web's own tags name one image; every bulk tag is an image of its own.
       return json({
         name,
-        digest: /^b\d+$/.test(name) ? mockGitlabBulkDigest(Number(name.slice(1))) : Number(tag[1]) === 11 ? MOCK_GITLAB_DIGEST : `sha256:${"cd34".repeat(16)}`,
+        digest: /^b\d+$/.test(name) ? mockGitlabBulkDigest(Number(name.slice(1))) : Number(tag[1]) === 11 ? MOCK_GITLAB_DIGEST : MOCK_DIGEST.gitlabApi,
         created_at: new Date(mockNow() - 86_400_000).toISOString(),
         total_size: 1,
       });

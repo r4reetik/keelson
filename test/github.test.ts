@@ -10,6 +10,10 @@ import { Scanner } from "../src/scanner.ts";
 import { installMockCloudflare, MOCK_ACCOUNT } from "../dev/mock/cloudflare.ts";
 import {
   installMockGithub,
+  mockGithubCredential,
+  MOCK_GITHUB_BROAD_TOKEN,
+  MOCK_GITHUB_CREDENTIAL,
+  MOCK_GITHUB_PACKAGES_TOKEN,
   MOCK_GITHUB_ACCOUNT,
   MOCK_GITHUB_APP_ID,
   MOCK_GITHUB_TOKEN,
@@ -290,7 +294,23 @@ describe("GitHub scan against the mocked API", () => {
         [[MOCK_GITHUB_ACCOUNT, "mock-org"]],
         "an installation on a personal account isn't offered",
       );
-      assert.ok(v.probes[MOCK_GITHUB_ACCOUNT].every((p: { ok: boolean }) => p.ok));
+      type P = { ok: boolean; source: string; permission: string };
+      const gaps = (v.probes[MOCK_GITHUB_ACCOUNT] as P[]).filter((p) => !p.ok);
+      assert.deepEqual(gaps.length, 1, "GitHub refuses an App the packages, whatever its permissions");
+      assert.match(gaps[0].source, /Container packages/);
+      assert.match(gaps[0].permission, /classic.*read:packages/, "it says what to add");
+      const full = await json("/api/accounts/verify", "POST", { provider: "github", token: MOCK_GITHUB_CREDENTIAL, accountIds: [MOCK_GITHUB_ACCOUNT] });
+      assert.equal(full.token.valid, true);
+      assert.ok(
+        (full.probes[MOCK_GITHUB_ACCOUNT] as P[]).every((p) => p.ok),
+        "with the packages token everything can be read",
+      );
+      const broad = await json("/api/accounts/verify", "POST", { provider: "github", token: mockGithubCredential(MOCK_GITHUB_BROAD_TOKEN) });
+      assert.equal(broad.token.valid, false, "a token that can do more than read packages is refused");
+      assert.match(broad.token.message, /can do more than read packages \(repo\)/);
+      const dead = await json("/api/accounts/verify", "POST", { provider: "github", token: mockGithubCredential("mock-deleted-token") });
+      assert.equal(dead.token.valid, false);
+      assert.match(dead.token.message, /packages token/, "the App's key isn't blamed for the packages token");
       assert.match(v.templateUrl, /^https:\/\/github\.com\/settings\/apps\/new\?/);
 
       const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -304,7 +324,7 @@ describe("GitHub scan against the mocked API", () => {
 
       const saved = await json("/api/accounts", "POST", {
         provider: "github",
-        token: MOCK_GITHUB_TOKEN,
+        token: MOCK_GITHUB_CREDENTIAL,
         accountIds: [MOCK_GITHUB_ACCOUNT],
         entityName: "Code",
       });
@@ -315,7 +335,7 @@ describe("GitHub scan against the mocked API", () => {
       assert.ok(repos.repos.some((x: { name: string }) => x.name === "web"));
       for (const p of ["/api/accounts", "/api/overview", "/api/findings", "/api/repos", "/api/scans", "/api/report", "/api/export/findings.csv"]) {
         const text = await (await call(p)).text();
-        for (const secret of ["PRIVATE KEY", MOCK_LEAKED_SECRET, "mock-hook-secret", "mock-installation-token"])
+        for (const secret of ["PRIVATE KEY", MOCK_LEAKED_SECRET, "mock-hook-secret", "mock-installation-token", MOCK_GITHUB_PACKAGES_TOKEN])
           assert.ok(!text.includes(secret), `${secret} leaked in ${p}`);
       }
     } finally {
@@ -333,6 +353,10 @@ test("the private key is accepted however it was pasted, and nothing else is", (
   assert.equal(parseCredentials(MOCK_GITHUB_TOKEN.replace(MOCK_GITHUB_APP_ID, "not-an-id")), null);
   assert.equal(parseCredentials(`${MOCK_GITHUB_APP_ID}:-----BEGIN RSA PRIVATE KEY-----bm90IGEga2V5-----END RSA PRIVATE KEY-----`), null);
   assert.equal(normalizePem("no key here"), null);
+  assert.equal(app.packagesToken, null, "a credential stored before there was a packages token still works");
+  const named = parseCredentials(MOCK_GITHUB_CREDENTIAL)!;
+  assert.deepEqual([named.appId, named.packagesToken], [MOCK_GITHUB_APP_ID, MOCK_GITHUB_PACKAGES_TOKEN]);
+  assert.ok(named.key.equals(app.key));
 
   const [h, p] = appJwt(app, Date.parse("2026-06-01T00:00:00Z")).split(".");
   assert.deepEqual(JSON.parse(Buffer.from(h, "base64url").toString()), { alg: "RS256", typ: "JWT" });
@@ -344,6 +368,8 @@ test("the private key is accepted however it was pasted, and nothing else is", (
 test("a GitHub App is named by its App ID wherever a credential hint is shown", () => {
   assert.equal(maskToken(MOCK_GITHUB_TOKEN), `App ${MOCK_GITHUB_APP_ID}`);
   assert.equal(maskToken(MOCK_GITHUB_TOKEN_ONE_LINE), `App ${MOCK_GITHUB_APP_ID}`);
+  assert.ok(maskToken(MOCK_GITHUB_CREDENTIAL, "github").includes(MOCK_GITHUB_APP_ID.slice(-4)));
+  assert.ok(!maskToken(MOCK_GITHUB_CREDENTIAL, "github").includes(MOCK_GITHUB_PACKAGES_TOKEN.slice(-4)), "never the end of the packages token");
   assert.equal(maskToken("abcdefghijkl"), "…ijkl", "other credentials keep their last four characters");
 });
 

@@ -28,6 +28,18 @@ const PUBLIC = createPublicKey(privateKey);
 export const MOCK_GITHUB_TOKEN = `${MOCK_GITHUB_APP_ID}:${PEM}`;
 /** The same key pasted into a one-line input, which drops the line breaks. */
 export const MOCK_GITHUB_TOKEN_ONE_LINE = `${MOCK_GITHUB_APP_ID}:${PEM.replace(/\n/g, "")}`;
+/** A personal access token (classic) with only read:packages, and one that can do more. Not in GitHub's format: they are made up. */
+export const MOCK_GITHUB_PACKAGES_TOKEN = "mock-packages-token-0123456789";
+export const MOCK_GITHUB_BROAD_TOKEN = "mock-broad-token-0123456789";
+/** What each one's scopes are, as GitHub's x-oauth-scopes header says. */
+const PACKAGES_SCOPES: Record<string, string> = {
+  [MOCK_GITHUB_PACKAGES_TOKEN]: "read:packages",
+  [MOCK_GITHUB_BROAD_TOKEN]: "read:packages, repo",
+};
+/** The App with a packages token beside it, as Add accounts sends it. */
+export const mockGithubCredential = (packagesToken: string) =>
+  JSON.stringify({ method: "app", appId: MOCK_GITHUB_APP_ID, privateKey: PEM.trim(), packagesToken });
+export const MOCK_GITHUB_CREDENTIAL = mockGithubCredential(MOCK_GITHUB_PACKAGES_TOKEN);
 export const MOCK_GITHUB_ORG_ID = 1000001;
 export const MOCK_GITHUB_ACCOUNT = `gh_${MOCK_GITHUB_ORG_ID}`;
 const INSTALLATION = 9001;
@@ -541,6 +553,8 @@ export const MOCK_GHCR_DIGEST = {
 };
 /** ghcr.io's anonymous pull token for the public package: anyone gets one, and it is not the App's. */
 export const MOCK_GHCR_TOKEN = "mock-ghcr-anonymous-pull-token";
+/** Its pull token for the private package, given only for the packages token. */
+export const MOCK_GHCR_PRIVATE_TOKEN = "mock-ghcr-private-pull-token";
 /**
  * The web package's build attestation, as `mode=min` writes it: the checkout it was built in (its remote in the SSH
  * form, with changes not committed) and the image the build pulled.
@@ -572,9 +586,9 @@ const PACKAGE_VERSIONS: Record<string, unknown[]> = {
     version(9001, MOCK_GHCR_DIGEST.webOld, 30, []),
   ],
   "internal-tools": [
-    version(9101, `sha256:${"08".repeat(32)}`, 40, ["1.0"]),
-    // A private package's untagged version: GitHub won't let an App read its manifest, so Keelson can't tell what it is.
-    version(9100, `sha256:${"0c".repeat(32)}`, 60, []),
+    version(9101, MOCK_DIGEST.ghcrTools, 40, ["1.0"]),
+    // A private package's untagged version: only the packages token can read its manifest, and so tell what it is.
+    version(9100, MOCK_DIGEST.ghcrToolsOld, 60, []),
   ],
 };
 
@@ -601,7 +615,7 @@ const bulkVersions = (name: string): unknown[] | null => {
 };
 
 /**
- * ghcr.io as Keelson reads it: an anonymous pull token for a public package, its manifests by digest, and the one layer
+ * ghcr.io as Keelson reads it: an anonymous pull token for a public package (for the private one, only to the packages token), its manifests by digest, and the one layer
  * that holds its build attestation's provenance, which it serves by sending the reader on to GitHub's storage. GET only.
  */
 function ghcr(url: URL, init?: RequestInit): Response {
@@ -615,7 +629,20 @@ function ghcr(url: URL, init?: RequestInit): Response {
       ? new Response(GHCR_STATEMENT, { headers: { "content-type": "application/octet-stream" } })
       : json({ message: "Not found" }, 404);
   }
+  if (url.pathname === "/token" && url.searchParams.get("scope") === "repository:mock-org/internal-tools:pull") {
+    const basic = `Basic ${Buffer.from(`mock-reader:${MOCK_GITHUB_PACKAGES_TOKEN}`).toString("base64")}`;
+    return new Headers(init?.headers).get("authorization") === basic ? json({ token: MOCK_GHCR_PRIVATE_TOKEN }) : denied();
+  }
   if (url.pathname === "/token") return url.searchParams.get("scope") === "repository:mock-org/web:pull" ? json({ token: MOCK_GHCR_TOKEN }) : denied();
+  const inner = /^\/v2\/mock-org\/internal-tools\/manifests\/(sha256:[a-f0-9]{64})$/.exec(url.pathname);
+  if (inner) {
+    if (new Headers(init?.headers).get("authorization") !== `Bearer ${MOCK_GHCR_PRIVATE_TOKEN}`) return denied();
+    return json(
+      { schemaVersion: 2, mediaType: "application/vnd.oci.image.manifest.v1+json", config: {}, layers: [] },
+      200,
+      "application/vnd.oci.image.manifest.v1+json",
+    );
+  }
   const blob = /^\/v2\/mock-org\/web\/blobs\/(sha256:[a-f0-9]{64})$/.exec(url.pathname);
   if (blob) {
     if (new Headers(init?.headers).get("authorization") !== `Bearer ${MOCK_GHCR_TOKEN}`) return denied();
@@ -730,6 +757,22 @@ export function installMockGithub(o: MockOptions = {}): () => void {
       return fail(404, "Not Found");
     }
 
+    // The packages token: who it belongs to and what it can do, and the packages. Nothing else is asked with it.
+    const scopes = PACKAGES_SCOPES[auth.replace(/^Bearer /, "")];
+    if (scopes) {
+      if (method !== "GET") return fail(405, "The mock only reads");
+      if (path === "/user")
+        return new Response(JSON.stringify({ login: "mock-reader" }), {
+          status: 200,
+          headers: { "content-type": "application/json", "x-oauth-scopes": scopes },
+        });
+      if (path === "/orgs/mock-org/packages") return paged(url, url.searchParams.get("package_type") === "container" ? [...PACKAGES, ...bulkPackages()] : []);
+      const versions = /^\/orgs\/mock-org\/packages\/container\/([^/]+)\/versions$/.exec(path);
+      const name = versions ? decodeURIComponent(versions[1]) : "";
+      const all = PACKAGE_VERSIONS[name] ?? bulkVersions(name);
+      return all ? paged(url, all) : fail(404, "Not Found");
+    }
+
     if (auth !== `Bearer ${INSTALLATION_TOKEN}` && auth !== `Bearer ${INSTALLATION_TOKEN}-contents`) return fail(401, "Bad credentials");
     if (/^\/repos\/[^/]+\/[^/]+\/git\//.test(url.pathname) && !auth.endsWith("-contents")) return fail(403, "Resource not accessible by integration");
     if (method !== "GET") return fail(405, "The mock only reads");
@@ -753,13 +796,8 @@ export function installMockGithub(o: MockOptions = {}): () => void {
     if (path === "/orgs/mock-org/actions/runners") return paged(url, RUNNERS, "runners");
     if (path === "/orgs/mock-org/actions/hosted-runners") return paged(url, HOSTED_RUNNERS, "runners");
     if (path === "/orgs/mock-org/hooks") return paged(url, ORG_HOOKS);
-    if (path === "/orgs/mock-org/packages") return paged(url, url.searchParams.get("package_type") === "container" ? [...PACKAGES, ...bulkPackages()] : []);
-    const versions = /^\/orgs\/mock-org\/packages\/container\/([^/]+)\/versions$/.exec(path);
-    if (versions) {
-      const name = decodeURIComponent(versions[1]);
-      const all = PACKAGE_VERSIONS[name] ?? bulkVersions(name);
-      return all ? paged(url, all) : fail(404, "Not Found");
-    }
+    // As on real organizations: an App isn't given the packages, whatever its permissions.
+    if (path.startsWith("/orgs/mock-org/packages")) return fail(400, "Invalid argument.");
     if (path === "/orgs/mock-org/installations") return paged(url, OTHER_APPS, "installations");
     if (path === "/orgs/mock-org/dependabot/alerts") return paged(url, DEPENDABOT);
     if (path === "/orgs/mock-org/code-scanning/alerts") return paged(url, CODE_SCANNING);

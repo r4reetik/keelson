@@ -10,7 +10,7 @@ a token permission on Cloudflare, a team role on Vercel, IAM actions on AWS, RAM
 The simplest token is Cloudflare's **Read all resources** template, which covers almost everything below.
 Two sources need more:
 
-- **Account API tokens** need *Account API Tokens Read*, which the template doesn't include.
+- **Account API tokens** need *Account API Tokens Read*, which the template doesn't include: choose *Add more* under Permissions and add it before you create the token.
 - **Logpush jobs** can only be listed with a write permission, so Keelson doesn't list them; it reads Logpush health from GraphQL analytics instead.
 
 A source the token can't read shows up under **Scans → Data coverage** with the permission it needs, and the checks that depend on it are
@@ -402,6 +402,11 @@ never kept. The same workflow files, and composite actions, are also read by ziz
 prints only the audit, its severity and confidence, the file and the line are kept. Syft, Grype, Grant and zizmor run where Keelson
 runs, when installed, and aren't GitHub permissions: without one, its source below is listed as not readable.
 
+GitHub doesn't let an App list or pull an organization's container packages, whatever its permissions. For the images in GitHub
+Container Registry, add a **packages token** beside the App: a personal access token (classic) with only the **read:packages** scope,
+created by someone who can read the packages, and authorized for the organization's SAML single sign-on if it uses it. Keelson refuses
+one with any other scope. Without it, only images the entity's workloads run from public packages are scanned.
+
 | Source | App permission | Checks that read it |
 |---|---|---|
 | Organization settings | Organization permissions → Administration: Read-only | GID-001, GID-002, GID-003, GID-005, GID-006, GID-007 |
@@ -432,8 +437,9 @@ runs, when installed, and aren't GitHub permissions: without one, its source bel
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | GDP-001, GDP-002, GDP-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | GLI-001 |
 | Risky patterns in workflows and composite actions (zizmor) | zizmor: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_ZIZMOR | GAC-008, GAC-009, GAC-010, GAC-011, GAC-012, GAC-013, GAC-014, GAC-015, GAC-016, GAC-017 |
-| Container packages in GitHub Container Registry, and their tags | None: GitHub lists an organization's packages for any installation of the App | GIM-001, GIM-002, GIM-003, GIM-004 |
-| Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | GIM-001, GIM-002, GIM-003, GIM-004 |
+| Container packages in GitHub Container Registry, and their tags | a packages token beside the App: a personal access token (classic) with only the read:packages scope | GIM-001, GIM-002, GIM-003, GIM-004 |
+| Every container package in GitHub Container Registry, private ones included | a packages token beside the App: a personal access token (classic) with only the read:packages scope | Supporting data for other checks |
+| Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | GIM-001, GIM-002, GIM-003, GIM-004 |
 | CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | GIM-001 |
 | Secret scanning alerts | Repository permissions → Secret scanning alerts: Read-only | GSC-003 |
 
@@ -445,8 +451,9 @@ it belongs to the group, not to a person. A personal access token of one of the 
 `<your instance>/api/v4` (`test/gitlab.test.ts` fails on anything else), with the token in a header, and a redirect is never followed. A webhook
 keeps the scheme and host of its address; deploy tokens keep their name, scopes and expiry (GitLab never returns their values); CI/CD
 variables aren't read at all, because GitLab's API returns their values. Each project's files are listed, and only manifest and lock files,
-`.gitlab-ci.yml` and Dockerfiles are fetched for its SBOM, never the code. Images in private and internal projects are listed and not
-scanned: GitLab's registry takes a pull only with the token itself, which a scanner is never given. Syft, Grype, Grant and Trivy are tools
+`.gitlab-ci.yml` and Dockerfiles are fetched for its SBOM, never the code. To scan the images in private and internal projects, add a
+**registry token**: a second group or personal access token with only the **read_registry** scope and at least the Reporter role. Keelson
+refuses one with any other scope and uses it only to pull images; without it they are listed and not scanned. Syft, Grype, Grant and Trivy are tools
 Keelson runs, when installed, and aren't token scopes. If the instance is only reachable inside your VPN, choose a network for GitLab on the
 Networks page ([Networks](networks.md)).
 
@@ -468,7 +475,8 @@ Networks page ([Networks](networks.md)).
 | Known vulnerabilities in dependencies (Anchore Grype) | Grype: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRYPE. Its database, about 3 GB, is downloaded from Anchore into the data folder | GLD-001, GLD-002, GLD-003 |
 | Dependency licenses (Anchore Grant) | Grant: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_GRANT | GLD-006 |
 | Container registry repositories and their tags | Token scope read_api, on a token with at least the Reporter role | GLM-001, GLM-002, GLM-003, GLM-004 |
-| Packages, vulnerabilities and stored credentials in public container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | GLM-001, GLM-002, GLM-003, GLM-004 |
+| Container images in private and internal projects | a registry token beside the access token: a group or personal access token with only the read_registry scope and at least the Reporter role | Supporting data for other checks |
+| Packages, vulnerabilities and stored credentials in container images (Aqua Trivy) | Trivy: included in the Docker image. Run from a clone, it must be on the PATH, or its path in KEELSON_TRIVY. Its database, about 1.6 GB, is downloaded into the data folder | GLM-001, GLM-002, GLM-003, GLM-004 |
 | CISA's catalog of known exploited vulnerabilities | None: a public file, read from www.cisa.gov without a credential | GLM-001 |
 
 ## Gitea

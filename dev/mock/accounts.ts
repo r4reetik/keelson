@@ -8,11 +8,11 @@ import { MOCK_ACCOUNT, MOCK_TOKEN } from "./cloudflare.ts";
 import { MOCK_VERCEL_TEAM, MOCK_VERCEL_TOKEN, MOCK_VERCEL_TOKEN_2, MOCK_VERCEL_USER } from "./vercel.ts";
 import { MOCK_AWS_ACCOUNT, MOCK_AWS_TOKEN } from "./aws.ts";
 import { MOCK_ALIBABA_ACCOUNT, MOCK_ALIBABA_TOKEN } from "./alibaba.ts";
-import { MOCK_GITHUB_ACCOUNT, MOCK_GITHUB_TOKEN } from "./github.ts";
+import { MOCK_GITHUB_ACCOUNT, MOCK_GITHUB_CREDENTIAL } from "./github.ts";
 import { MOCK_GITEA_ACCOUNT, MOCK_GITEA_TOKEN } from "./gitea.ts";
 import { MOCK_GCP_ACCOUNT, MOCK_GCP_TOKEN } from "./gcp.ts";
 import { MOCK_WORKSPACE_ACCOUNT, MOCK_WORKSPACE_TOKEN } from "./googleworkspace.ts";
-import { MOCK_GITLAB_ACCOUNT, MOCK_GITLAB_TOKEN } from "./gitlab.ts";
+import { MOCK_GITLAB_ACCOUNT, MOCK_GITLAB_CREDENTIAL } from "./gitlab.ts";
 import { MOCK_LEGACY_DOMAIN } from "./internet.ts";
 import { mockNow } from "./clock.ts";
 import { accountIdForEntity } from "../../src/shared/providers.ts";
@@ -68,7 +68,7 @@ export function seedAlibaba(repo: Repo, vault: TokenVault, o: { entity?: string 
 export function seedGithub(repo: Repo, vault: TokenVault, o: { entity?: string | number } = {}) {
   return seedAccount(repo, vault, {
     id: MOCK_GITHUB_ACCOUNT,
-    token: MOCK_GITHUB_TOKEN,
+    token: MOCK_GITHUB_CREDENTIAL,
     name: "mock-org",
     entity: o.entity ?? "Mock Group",
     provider: "github",
@@ -79,7 +79,7 @@ export function seedGithub(repo: Repo, vault: TokenVault, o: { entity?: string |
 export function seedGitlab(repo: Repo, vault: TokenVault, o: { entity?: string | number } = {}) {
   return seedAccount(repo, vault, {
     id: MOCK_GITLAB_ACCOUNT,
-    token: MOCK_GITLAB_TOKEN,
+    token: MOCK_GITLAB_CREDENTIAL,
     name: "Mock Labs",
     entity: o.entity ?? "Mock Group",
     provider: "gitlab",

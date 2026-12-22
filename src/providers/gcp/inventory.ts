@@ -47,7 +47,7 @@ import type {
   GcpTemplate,
   GcpTopic,
 } from "./types.ts";
-import type { GcpSourceKey } from "./sources.ts";
+import { GCP_SOURCES, type GcpSourceKey } from "./sources.ts";
 import { lookupDangling, type DanglingLookups } from "../../core/dangling-dns.ts";
 import { clouddnsZones } from "./checks/dangling.ts";
 
@@ -480,8 +480,7 @@ async function readOrgPolicies(c: GcpClient): Promise<Record<string, GcpOrgPolic
         const values = plain.flatMap((r) => r.values?.allowedValues ?? []).map(String);
         out[k] = { enforced, allowed: allowAll || (!values.length && !plain.some((r) => r.denyAll)) ? null : values };
       } catch (e) {
-        // A constraint this organization doesn't know (a managed one, on an older one) is simply not set.
-        if ((e as GcpError).status === 400 || (e as GcpError).status === 404) out[k] = { enforced: false, allowed: null };
+        if (GCP_SOURCES.orgPolicies.absent?.(e as GcpError)) out[k] = { enforced: false, allowed: null };
         else failed = e;
       }
     }),

@@ -47,8 +47,8 @@ export interface ScanOutput {
 export interface Provider {
   info: ProviderInfo;
   checks: CheckDef[];
-  /** Where to create the credential, and a pre-filled template when the provider has one. */
-  tokenHelp(accountId: string | null): { url: string; templateUrl: string | null };
+  /** Where to create the credential, and a pre-filled template when the provider has one, with the permissions it can't carry. */
+  tokenHelp(accountId: string | null): { url: string; templateUrl: string | null; addByHand?: string[] };
   verify(token: string, accountIds: string[]): Promise<TokenInfo>;
   /** Accounts (or teams) the credential can read, for the setup picker. */
   listAccounts(token: string): Promise<{ id: string; name: string }[]>;

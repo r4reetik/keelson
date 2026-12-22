@@ -6,8 +6,9 @@
 // Trivy pulls the image's layers itself, reads them and keeps nothing of them:
 // its cache (the tool folder Keelson was given) holds what it found in each
 // layer, so an image it has seen is not downloaded again. Nothing of Keelson's
-// environment reaches it. It gets a registry login that expires within hours,
-// never the account's own credential, in a Docker configuration file written
+// environment reaches it. It gets a registry login that expires within hours, or
+// for GitHub's and GitLab's registries a token that can only pull; never
+// the credential an account is scanned with. The login is in a Docker configuration file written
 // for that one run and that one registry host: Trivy offers a login given
 // through TRIVY_USERNAME and TRIVY_PASSWORD to every registry it contacts, the
 // ones it downloads its database from included. Besides the image's registry it

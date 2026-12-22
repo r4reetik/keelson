@@ -5,7 +5,7 @@
 
 import { GCP_APIS, GCP_DATA_PERMISSIONS, GCP_PERMISSIONS } from "../../shared/gcp.ts";
 import { toolNeed } from "../../shared/tools.ts";
-import type { GcpClient } from "./client.ts";
+import type { GcpClient, GcpError } from "./client.ts";
 
 export interface GcpSource {
   label: string;
@@ -13,11 +13,16 @@ export interface GcpSource {
   permission: string;
   /** A cheap request that proves the key can read this source (Add accounts). */
   probe?: (c: GcpClient) => Promise<unknown>;
+  /** Whether an error means there is nothing to read there, not that the key can't read it. The scan and the probe both ask this. */
+  absent?: (e: GcpError) => boolean;
 }
+
+/** Security Command Center isn't activated for the project or its organization. */
+const NOT_ACTIVATED = /not (been )?activated|isn't activated|not (been )?enabled for|has not been enabled|not subscribed|FAILED_PRECONDITION/i;
 
 type Key = keyof typeof GCP_PERMISSIONS | "imagePull" | "registryNetwork" | "trivy" | "kev" | "doh";
 
-const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; permission?: string }> = {
+const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; absent?: GcpSource["absent"]; permission?: string }> = {
   project: { label: "The project, its folder and organization", probe: (c) => c.get(`https://cloudresourcemanager.googleapis.com/v3/projects/${c.project}`) },
   iam: {
     label: "The project's IAM policy",
@@ -28,7 +33,7 @@ const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; permissio
   },
   services: {
     label: "APIs enabled in the project",
-    probe: (c) => c.get(`https://serviceusage.googleapis.com/v1/projects/${c.project}/services?filter=state:ENABLED&pageSize=1`),
+    probe: (c) => c.get(`https://serviceusage.googleapis.com/v1/projects/${c.number}/services?filter=state:ENABLED&pageSize=1`),
   },
   serviceAccounts: {
     label: "Service accounts, their keys and who may act as them",
@@ -42,6 +47,8 @@ const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; permissio
   orgPolicies: {
     label: "Organization policies in effect on the project",
     probe: (c) => c.get(`https://orgpolicy.googleapis.com/v2/projects/${c.project}/policies/iam.disableServiceAccountKeyCreation:getEffectivePolicy`),
+    // A constraint this organization doesn't know (a managed one, on an older one) is simply not set.
+    absent: (e) => e.status === 400 || e.status === 404,
   },
   contacts: {
     label: "Essential contacts for security notices",
@@ -124,7 +131,8 @@ const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; permissio
   securityCommandCenter: {
     label: "Security Command Center's active findings about the project (none where it isn't activated)",
     probe: (c) =>
-      c.get(`https://securitycenter.googleapis.com/v2/projects/${c.project}/sources/-/findings?pageSize=1&filter=${encodeURIComponent('state="ACTIVE"')}`),
+      c.get(`https://securitycenter.googleapis.com/v2/projects/${c.number}/sources/-/findings?pageSize=1&filter=${encodeURIComponent('state="ACTIVE"')}`),
+    absent: (e) => [400, 403, 404].includes(e.status) && NOT_ACTIVATED.test(e.message),
   },
   imagePull: {
     label: "Pulling images from Artifact Registry, for Trivy to scan",

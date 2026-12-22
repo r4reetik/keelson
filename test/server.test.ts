@@ -59,6 +59,24 @@ describe("the API", () => {
     // An account that never turned R2 on can still be read: it has no buckets.
     const other = await json("/api/accounts/verify", "POST", { token: MOCK_TOKEN_2, accountIds: [MOCK_ACCOUNT_2] });
     assert.deepEqual(failing(other.probes[MOCK_ACCOUNT_2]), []);
+    // What the pre-filled link can't carry is listed, and what it can is in it.
+    const template = await json("/api/accounts/template?provider=cloudflare");
+    assert.match(decodeURIComponent(template.url), /account_api_tokens/);
+    assert.ok(template.addByHand.length > 0 && !template.addByHand.some((p: string) => p.includes("Account API Tokens")));
+    // A token that shows no zone in the account: its zone permissions are untested, not missing.
+    const mocked = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname === "/client/v4/zones") return Response.json({ success: true, result: [], result_info: { page: 1, total_pages: 1, total_count: 0 } });
+      return mocked(input, init);
+    }) as typeof fetch;
+    try {
+      const none = await json("/api/accounts/verify", "POST", { token: MOCK_TOKEN, accountIds: [MOCK_ACCOUNT] });
+      const untested = none.probes[MOCK_ACCOUNT].filter((p: { ok: boolean }) => !p.ok);
+      assert.ok(untested.length > 0 && untested.every((p: { untested?: boolean; message: string }) => p.untested && /Zone Resources/.test(p.message)));
+    } finally {
+      globalThis.fetch = mocked;
+    }
     const bad = await json("/api/accounts/verify", "POST", { token: "nope" });
     assert.equal(bad.token.valid, false);
     const unseen = await call("/api/accounts", { method: "POST", body: JSON.stringify({ token: MOCK_TOKEN, accountIds: [MOCK_ACCOUNT_2] }) });

@@ -1,22 +1,22 @@
 // Container images on GitLab: every project's container registry repositories
-// and every tag of each, and Trivy's scan of the ones anyone can pull.
+// and every tag of each, and Trivy's scan of them.
 //
-// GitLab's registry takes a pull from Keelson's credential only as the access
-// token itself, used as a password. A scanner never gets an account's own
-// credential (src/core/trivy.ts), so images in private and internal projects
-// are listed with the project that builds them and where they run, marked as
-// not scanned, exactly like GitHub's private packages. A public project's
-// images are pulled without a login.
+// GitLab's registry takes a pull only with a token as the password. A scanner
+// never gets the token an account is read with (src/core/trivy.ts), so images in
+// private and internal projects are pulled with the registry token, a second one
+// that can only read registries. Without it they are listed with the project that
+// builds them and where they run, marked as not scanned, and are a coverage gap of
+// their own (registryToken). A public project's images are pulled without a login.
 
 import type { GitlabClient, Json } from "./client.ts";
+import { NO_REGISTRY_TOKEN } from "./sources.ts";
 import type { GitlabInventory, GitlabProject, Related } from "./types.ts";
 import { pickImages, scanImages, type RegistryImage } from "../../core/images.ts";
 import type { ProgressEvent } from "../../core/types.ts";
 import type { AccountCache } from "../../store/repo.ts";
 import type { ImagesSnapshot } from "../../shared/images.ts";
 
-const PRIVATE =
-  "GitLab's registry takes a pull only with the access token itself, which Keelson never hands to a scanner, so this image isn't scanned. It is scanned where it is also kept in a registry Keelson can pull from.";
+const PRIVATE = "GitLab's registry gives this image only to a token. Add a registry token to the GitLab credential on the Accounts page to have it scanned.";
 
 /**
  * Every project's registry repositories, each tag as an image, every one of them: the tags come a page at a time, and
@@ -69,7 +69,7 @@ export async function readRegistry(client: GitlabClient, projects: GitlabProject
           public: open,
           // The registry's path says which project builds the image: it is that project's own.
           linkedRepo: p.fullPath.toLowerCase(),
-          ...(open ? {} : { unreadable: PRIVATE }),
+          ...(open || client.hasRegistryToken ? {} : { unreadable: PRIVATE }),
         });
       }
     }
@@ -86,14 +86,29 @@ export async function scanGitlabImages(
   o.onProgress({ phase: "Reading container registries" });
   const listed = await readRegistry(client, inv.projects);
   const workloads = [...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? []), ...(o.related.gcpWorkloads ?? [])];
-  const targets = pickImages({ registry: listed?.images ?? [], workloads, ownWorkloads: [], login: () => null, foreign: () => "entity", now: inv.now });
+  const hidden = !!listed?.images.some((i) => !i.public);
+  if (hidden) client.note("registryToken", client.hasRegistryToken, new Error(NO_REGISTRY_TOKEN));
+  // The same function for every image, so its scopes are asked once.
+  const login = client.hasRegistryToken ? async () => (await client.registryAccess()).login : null;
+  const targets = pickImages({
+    registry: listed?.images ?? [],
+    workloads,
+    ownWorkloads: [],
+    login: (img) => (img.public ? null : login),
+    foreign: () => "entity",
+    now: inv.now,
+  });
   const { snapshot, scans, later } = await scanImages(targets, {
     repositories: listed?.repositories ?? 0,
     cache: o.cache,
     toolDir: o.toolDir,
     onProgress: o.onProgress,
-    // Nothing here is pulled with a login, so a refused pull or an unreachable host is that image's own, and says so.
-    note: (source, ok, err) => source !== "pull" && source !== "network" && client.note(source, ok, err),
+    // Only the registry token is a login here, so a pull refused with one is its gap. An unreachable host is that image's own.
+    note: (source, ok, err) => {
+      if (source === "pull") {
+        if (!ok) client.note("registryToken", false, err);
+      } else if (source !== "network") client.note(source, ok, err);
+    },
     now: inv.now,
     previous: o.previous,
   });

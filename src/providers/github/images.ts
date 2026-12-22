@@ -1,33 +1,31 @@
 // Container images on GitHub: every one of the organization's packages in GitHub
-// Container Registry (ghcr.io), every version of each, and Trivy's scan of the
-// public ones.
+// Container Registry (ghcr.io), every version of each, and Trivy's scan of them.
 //
-// GitHub lists an organization's packages and their versions for an installation
-// token without any extra App permission. Pulling is another matter: ghcr.io
-// accepts personal access tokens (classic) and workflows' own tokens, and refuses
-// a GitHub App's installation token for private packages, whatever permission the
-// App has (GitHub's documentation and every report Keelson's authors could find,
-// November 2026). So public packages are scanned without a login, and private
-// ones are listed with who builds them and where they run, marked as not
-// scanned. An image the entity's workloads run from ghcr.io/<organization> that
-// the list doesn't show is tried without a login too.
+// GitHub gives neither the list nor a pull to a GitHub App, whatever permission it
+// has: both take a personal access token (classic) with read:packages. When the
+// credential carries one (the packages token), every package that person can read is
+// listed, and private ones are pulled with it. Without it Keelson still asks as the
+// App, and what is missing is a coverage gap of its own (packagesToken). Public
+// packages are always pulled without a login. An image the entity's workloads run
+// from ghcr.io/<organization> that the list doesn't show is looked at too.
 //
 // GitHub lists the per-platform parts of a multi-platform image, and its build
 // attestations, as untagged versions of their own, and doesn't say which is which.
-// So a public package's manifests are read from ghcr.io, as anyone may read them
-// (an anonymous pull token, never the App's), and each index's parts are folded
+// So a package's manifests are read from ghcr.io (a public one's as anyone may, with
+// an anonymous pull token; a private one's with the packages token), and each index's parts are folded
 // into it, as AWS's are; an untagged version that is no index's part is an earlier
 // build whose tag moved on, and is scanned. A manifest is named by its digest and
-// never changes, so each is read once and kept in the account's cache. A private
-// package's manifests can't be read that way, so its untagged versions are left
-// out: they couldn't be pulled either.
+// never changes, so each is read once and kept in the account's cache. Without the
+// packages token a private package's untagged versions are left out: neither their
+// manifests nor their layers could be read.
 //
 // An index's build attestation is read the same way, for what it says built the
 // image (../../core/provenance.ts): its manifest, then the one layer that holds
 // its provenance statement, which ghcr.io serves by sending the reader on to
-// GitHub's own storage. A private package's stays unread.
+// GitHub's own storage.
 
 import { type GithubClient, GithubError } from "./client.ts";
+import { NO_PACKAGES } from "./sources.ts";
 import type { GithubInventory, Related } from "./types.ts";
 import { request } from "../../core/net.ts";
 import { ImageFinder, pickImages, scanImages, type RegistryImage } from "../../core/images.ts";
@@ -56,7 +54,9 @@ const MANIFEST_KEY = "ghcrman:";
 /** Where ghcr.io sends the reader of a layer: GitHub's own storage (pkg-containers.githubusercontent.com when this was written). */
 const BLOB_HOSTS = /(^|\.)githubusercontent\.com$/;
 const PRIVATE =
-  "GitHub's registry doesn't let a GitHub App pull private packages, so Keelson can't scan this image. It is scanned where it is also kept in a registry Keelson can pull from.";
+  "GitHub's registry doesn't let a GitHub App pull private packages. Add a packages token to the GitHub credential on the Accounts page to have this image scanned.";
+/** A login for ghcr.io: the packages token, for private packages only. */
+type Login = { username: string; password: string };
 
 /** Every page of a list, by GitHub's next links. A link back to a page already read fails rather than loop. */
 async function everyPage(client: GithubClient, first: string): Promise<any[]> {
@@ -65,7 +65,7 @@ async function everyPage(client: GithubClient, first: string): Promise<any[]> {
   for (let next: string | null = first; next; ) {
     if (seen.has(next)) throw new GithubError(0, "GitHub linked back to a page of the list it had already given.");
     seen.add(next);
-    const page: { body: unknown; next: string | null } = await client.page(next);
+    const page: { body: unknown; next: string | null } = await client.packagesPage(next);
     items.push(...(Array.isArray(page.body) ? page.body : []));
     next = page.next;
   }
@@ -74,7 +74,8 @@ async function everyPage(client: GithubClient, first: string): Promise<any[]> {
 
 /**
  * Every one of the organization's container packages, each version as an image: every tagged one, and a public
- * package's untagged ones (folded into their indexes later, by `foldIndexes`). Null when the list couldn't be read.
+ * package's untagged ones (folded into their indexes later, by `foldIndexes`), and a private one's when the packages
+ * token can pull it. Null when the list couldn't be read.
  */
 export async function readPackages(client: GithubClient): Promise<{ images: RegistryImage[]; packages: number } | null> {
   const org = client.org;
@@ -82,13 +83,13 @@ export async function readPackages(client: GithubClient): Promise<{ images: Regi
   let packages: any[];
   try {
     packages = await everyPage(client, `/orgs/${org}/packages?package_type=container&per_page=100`);
+    if (!client.hasPackagesToken && !packages.length) client.note("packagesToken", false, new GithubError(0, NO_PACKAGES));
     client.note("packages", true);
   } catch (e) {
-    // GitHub's reference says an installation token may list an organization's packages; on the first real
-    // organization it answered 400 "Invalid argument". GitHub has no permission to grant for it, so it isn't a gap the
-    // organization can close: the images known from the entity's workloads are still looked at.
-    if ([400, 403, 404, 422].includes((e as GithubError).status)) {
-      client.note("packages", true);
+    // Real organizations answer an App 400 "Invalid argument". That is what the packages token is for, and a gap of its
+    // own: the images known from the entity's workloads are still looked at, so no check is skipped for it.
+    if (!client.hasPackagesToken && [400, 403, 404, 422].includes((e as GithubError).status)) {
+      client.note("packagesToken", false, e);
       return null;
     }
     client.note("packages", false, e);
@@ -110,8 +111,8 @@ export async function readPackages(client: GithubClient): Promise<{ images: Regi
       const tags: string[] = Array.isArray(v?.metadata?.container?.tags) ? v.metadata.container.tags.map(String) : [];
       if (!/^sha256:[a-f0-9]{64}$/.test(String(v?.name ?? ""))) continue;
       // An untagged version is the per-platform part of another, an attestation, or what an overwritten tag left
-      // behind. Only a public package's manifests can tell which: a private one's untagged versions are left out.
-      if (!tags.length && !isPublic) continue;
+      // behind. Only their manifests can tell which, and a private package's take the packages token.
+      if (!tags.length && !isPublic && !client.hasPackagesToken) continue;
       images.push({
         registry: REGISTRY,
         repository: `${org}/${name}`.toLowerCase(),
@@ -122,7 +123,7 @@ export async function readPackages(client: GithubClient): Promise<{ images: Regi
         pulledAt: null,
         public: isPublic,
         linkedRepo: typeof p.repository?.full_name === "string" ? p.repository.full_name.toLowerCase() : null,
-        ...(isPublic ? {} : { unreadable: PRIVATE }),
+        ...(isPublic || client.hasPackagesToken ? {} : { unreadable: PRIVATE }),
       });
     }
   }
@@ -137,9 +138,10 @@ interface KeptManifest {
   parts: IndexPart[];
 }
 
-/** ghcr.io's anonymous pull token for a public package: no credential of Keelson's goes to the registry. */
-async function anonymousToken(repository: string): Promise<string> {
+/** ghcr.io's pull token for one package: an anonymous one for a public package, with no credential of Keelson's; else asked for with the packages token. */
+async function pullToken(repository: string, login: Login | null): Promise<string> {
   const res = await request(`https://${REGISTRY}/token?scope=${encodeURIComponent(`repository:${repository}:pull`)}`, {
+    ...(login ? { headers: { authorization: `Basic ${Buffer.from(`${login.username}:${login.password}`).toString("base64")}` } } : {}),
     redirect: "manual",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
@@ -194,7 +196,7 @@ async function statementLayer(repository: string, digest: string, token: string)
 }
 
 /**
- * Folds each public package's indexes: an untagged version that an index names is that index's part, not an image of
+ * Folds each package's indexes (a private one's only with `login`): an untagged version that an index names is that index's part, not an image of
  * its own, and the index learns the platforms it was built for. Only packages with untagged versions are read, each
  * manifest once (it is kept by digest). A package whose manifests can't be read stays as listed, and what isn't an
  * image is dropped once Trivy says so.
@@ -202,10 +204,10 @@ async function statementLayer(repository: string, digest: string, token: string)
  * An index with a build attestation also learns what it says built it (`provenance`): read once and kept by the index's
  * digest, the newest first and a bounded number a scan. One that can't be read is asked for again by the next scan.
  */
-export async function foldIndexes(images: RegistryImage[], cache: AccountCache): Promise<RegistryImage[]> {
+export async function foldIndexes(images: RegistryImage[], cache: AccountCache, login: Login | null = null): Promise<RegistryImage[]> {
   const byRepository = new Map<string, RegistryImage[]>();
   for (const img of images)
-    if (img.registry === REGISTRY && img.public && img.digest) byRepository.set(img.repository, [...(byRepository.get(img.repository) ?? []), img]);
+    if (img.registry === REGISTRY && (img.public || login) && img.digest) byRepository.set(img.repository, [...(byRepository.get(img.repository) ?? []), img]);
   const used = new Set<string>();
   const parts = new Set<RegistryImage>();
   const tokens = new Map<string, Promise<string>>();
@@ -220,7 +222,7 @@ export async function foldIndexes(images: RegistryImage[], cache: AccountCache):
       let kept = cache.get<KeptManifest>(key);
       if (!kept)
         try {
-          token ??= anonymousToken(repository);
+          token ??= pullToken(repository, list[0].public ? null : login);
           tokens.set(repository, token);
           kept = await readManifest(repository, img.digest!, await token);
           cache.put(key, kept);
@@ -252,7 +254,7 @@ export async function foldIndexes(images: RegistryImage[], cache: AccountCache):
       if (reads++ >= PROVENANCE_PER_SCAN) continue;
       try {
         let token = tokens.get(image.repository);
-        if (!token) tokens.set(image.repository, (token = anonymousToken(image.repository)));
+        if (!token) tokens.set(image.repository, (token = pullToken(image.repository, image.public ? null : login)));
         const pull = await token;
         provenance = await provenanceFrom((await fetchManifest(image.repository, statement, pull)).body, (layer) =>
           statementLayer(image.repository, layer.digest, pull),
@@ -277,7 +279,9 @@ export async function scanGithubImages(
   o.onProgress({ phase: "Reading container packages" });
   const listed = await readPackages(client);
   const workloads = [...(o.related.awsWorkloads ?? []), ...(o.related.alibabaWorkloads ?? []), ...(o.related.gcpWorkloads ?? [])];
-  const registry = listed ? await foldIndexes(listed.images, o.cache) : [];
+  // The list was read with it, so the token is good; without a list there is nothing to fold.
+  const packages = client.hasPackagesToken ? () => client.packagesLogin() : null;
+  const registry = listed ? await foldIndexes(listed.images, o.cache, packages && (await packages())) : [];
   // Images the entity runs from this organization's namespace that the package list doesn't show.
   const prefix = `${inv.login.toLowerCase()}/`;
   const known = new ImageFinder(registry);
@@ -299,13 +303,13 @@ export async function scanGithubImages(
       registry.push(added);
       known.add(added);
     }
-  const targets = pickImages({ registry, workloads, ownWorkloads: [], login: () => null, foreign: () => "entity", now: inv.now });
+  const targets = pickImages({ registry, workloads, ownWorkloads: [], login: (img) => (img.public ? null : packages), foreign: () => "entity", now: inv.now });
   const { snapshot, scans, later } = await scanImages(targets, {
     repositories: listed?.packages ?? 0,
     cache: o.cache,
     toolDir: o.toolDir,
     onProgress: o.onProgress,
-    // Nothing here is pulled with a login, so a refused pull is that image's own (a package made private since it was listed),
+    // A refused pull is that image's own (a package made private since it was listed, or one the token's owner can't read),
     // and so is a host Keelson can't reach: each image says so.
     note: (source, ok, err) => source !== "pull" && source !== "network" && client.note(source, ok, err),
     now: inv.now,
