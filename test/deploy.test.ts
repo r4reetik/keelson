@@ -4,10 +4,10 @@
 
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AWS_EXTRA_READ_ACTIONS, AWS_IMAGE_ACTIONS } from "../src/shared/aws.ts";
 
@@ -244,15 +244,13 @@ describe("Terraform", () => {
 });
 
 test("every script and Terraform file in deploy/ starts with a comment saying what it is", () => {
-  const files: string[] = [];
-  const walk = (dir: string) => {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
-      if (e.name.startsWith(".") || e.name === "deployments") continue;
-      if (e.isDirectory()) walk(join(dir, e.name));
-      else files.push(join(dir, e.name));
-    }
-  };
-  walk(join(root, "deploy"));
+  // The repository's files, new ones included, as git sees them: a deployment run from this clone leaves its answers and
+  // Terraform's state here, which git ignores.
+  const files = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "deploy"], { cwd: root, encoding: "utf8" })
+    .split("\0")
+    .filter((f) => f && !basename(f).startsWith("."))
+    .map((f) => join(root, f))
+    .filter((f) => existsSync(f));
   const code = files.filter((f) => !/\.(md|json)$/.test(f));
   assert.ok(code.length >= 8, "found the files");
   const bare = code.filter((f) => {
