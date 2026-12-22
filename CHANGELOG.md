@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.27.2
+
 0.27.1 was tagged but never published, so this release brings its changes:
 
 - **Images in GitHub Container Registry can be scanned, private ones included.** GitHub doesn't let a GitHub App list or pull an organization's packages, whatever its permissions, so the GitHub credential now takes an optional **packages token**: a personal access token (classic) with only `read:packages`. Keelson refuses one that can do more, and uses it only for packages. To add it to an organization you already connected, replace its credential on the Accounts page with the App ID, the private key and the token. Without it, Keelson says so once under data coverage, and the image checks still run on images your workloads use.
