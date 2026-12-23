@@ -163,12 +163,14 @@ PostgreSQL 16 or later (each test makes and drops its own database and roles the
 The built-in dashboards everyone sees are `STARTERS` in `src/shared/data/starters.ts`, served as `builtin:<slug>`
 and copied by anyone who wants to change one. Add one with a unique `slug`, a `title`, a one-line `description` and a
 `definition`: widgets (`number`, `table`, `bar`, `line`, `donut` or `text`) placed on a 12-column grid, each with its
-SQL. Keep it small, an example to copy rather than a page. Its SQL must:
+SQL. Keep it small, an example to copy rather than a page. Open with a row of numbers, each with a `note` column that
+says what it counts, and leave no holes in the grid. Its SQL must:
 
 - read the same way on SQLite and PostgreSQL, using only catalog tables and columns and the helpers in
   `src/shared/data/helpers.ts`;
 - count open findings with `is_open`, and leave out `info` findings where the Overview does;
-- select every column it sorts by.
+- select every column it sorts by (one named `<column>_order` is left out of the table when `<column>` is there);
+- name columns for people: a table's headings are the names in words (`data_source` reads "Data source").
 
 `test/data-starters.test.ts` checks each widget, runs it on the full mock on both backends, and fails when its rows
 differ between them. Examples in docs/data.md are `DATA_DOC_EXAMPLES` in `scripts/data-doc.ts`, held to the same

@@ -1,14 +1,16 @@
 // One dashboard: its widgets on a grid of 12 columns and 80 px rows, each a
 // query run in the current view with the user's own access and the dashboard's
 // parameters, which live in the address (p.<name>) so a link keeps them. Widgets run two
-// at a time, again when the view, a parameter or the data changes, and on Refresh. What
-// limits several widgets' results is said once, under the parameters; a data store that
-// can't answer is said once, for the whole dashboard. Edit mode moves and resizes widgets
+// at a time, again when the view, a parameter or the data changes, and on Refresh. To read,
+// numbers and tables are as tall as what they hold (viewLayout); to edit, every widget has
+// the size it was given. What limits the results is one line under the parameters, which
+// opens every account it is about; a data store that can't answer is said once, for the
+// whole dashboard. Edit mode moves and resizes widgets
 // from a menu or the keyboard, edits each one with a preview, and saves the dashboard
 // with the version it was read at, so a change made meanwhile isn't overwritten.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Banner, Button, Dialog, DropdownMenu, Empty, Input, InputArea, LayerCard, Select, Switch, useKumoToastManager } from "@cloudflare/kumo";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
+import { Banner, Button, Dialog, DropdownMenu, Empty, Input, InputArea, LayerCard, Select, Switch, cn, useKumoToastManager } from "@cloudflare/kumo";
 import {
   ArrowClockwiseIcon,
   ArrowsOutCardinalIcon,
@@ -34,7 +36,7 @@ import {
   type WidgetKind,
   type WidgetOptions,
 } from "../../../src/shared/data/dashboard.ts";
-import { api, dateTime, downloadFile, emitRoute, HttpError, navigate, setParams, useApi, useLocation, useNarrow } from "../lib.ts";
+import { api, dateTime, downloadFile, emitRoute, HttpError, navigate, setParams, useApi, useLocation } from "../lib.ts";
 import {
   copiedDefinition,
   draftSqlFrom,
@@ -42,7 +44,11 @@ import {
   dashboardEntity,
   dashboardScope,
   distinctNotes,
+  flows,
   freshnessText,
+  GAP_PX,
+  gridRoom,
+  type GridRoom,
   isAbort,
   isUnavailable,
   followDashboardDraft,
@@ -51,10 +57,11 @@ import {
   keyStep,
   type KeptDashboardDraft,
   LAYOUT_STEPS,
+  limitsOf,
+  limitsText,
   messageOf,
   MOVE_GAP_MS,
   newWidget,
-  noteKey,
   nudge,
   paramsFromUrl,
   paramsInUse,
@@ -62,18 +69,21 @@ import {
   readingOrder,
   runQuery,
   STORE_PROBE,
-  WIDGET_SIZE,
+  nothingToDraw,
+  viewLayout,
+  wholeRows,
+  widgetHeight,
   widgetQueue,
   type LayoutStep,
 } from "../lib/query.ts";
 import { useScanStatusPart, useShell } from "../shell.tsx";
 import { ParamEditor, ParamFields } from "../components/params.tsx";
-import { DataWait, NoteLine, useDataWait } from "../components/query-results.tsx";
+import { DataWait, useDataWait } from "../components/query-results.tsx";
 import { DeleteSavedDialog, ProblemsBanner, usedParams, useSavedToast } from "../components/saved-dialogs.tsx";
 import { ShareDialog } from "../components/share-dialog.tsx";
 import { SqlEditor } from "../components/sql-editor.tsx";
 import { DialogHeader, Page, PageState, usePageName } from "../components/ui.tsx";
-import { NumberStat, useWidgetRun, WidgetBody, WidgetCard, widgetHeight, GAP_PX, ROW_PX, type WidgetEnv } from "../components/widgets.tsx";
+import { LimitsLink, NumberStat, useWidgetRun, WidgetBody, WidgetCard, type WidgetEnv } from "../components/widgets.tsx";
 
 const pathOf = (id: string) => `/api/dashboards/${encodeURIComponent(id)}`;
 const pageOf = (id: string) => `/dashboards/${encodeURIComponent(id)}`;
@@ -115,12 +125,21 @@ const draftOf = (d: DashboardDto): Draft => ({ title: d.title, description: d.de
 const namesOf = (widgets: readonly Widget[]): string[] => [...new Set(widgets.flatMap((w) => (w.kind === "text" || !w.sql ? [] : usedParams(w.sql))))];
 
 const NO_PROBLEMS: string[] = [];
-const NO_NOTES: ReadonlySet<string> = new Set();
+
+/**
+ * Where a widget is drawn, at the height it was given or, when it has less to show, at its own: in its place on the
+ * twelve columns, else after the one before it.
+ */
+function placeOf(w: Widget, columns: number, layout: ReturnType<typeof viewLayout>, whole: boolean, fits: boolean): CSSProperties {
+  const most = w.kind === "number" ? undefined : { maxHeight: widgetHeight(w.h) };
+  if (columns < 12) return { ...(whole ? { gridColumn: "1 / -1" } : null), ...(fits ? most : { height: widgetHeight(w.h) }) };
+  const at = layout.at.get(w.id) ?? { row: w.y + 1, span: w.h, fits: false };
+  return { gridColumn: `${w.x + 1} / span ${w.w}`, gridRow: `${at.row} / span ${at.span}`, ...(at.fits ? most : null) };
+}
 
 function DashboardView({ dash, setDash, reload }: { dash: DashboardDto; setDash: (d: DashboardDto) => void; reload: () => Promise<void> }) {
   const { session, view, can, setScope } = useShell();
   const loc = useLocation();
-  const narrow = useNarrow();
   const toasts = useKumoToastManager();
   const toast = useRef(toasts);
   toast.current = toasts;
@@ -259,9 +278,9 @@ function DashboardView({ dash, setDash, reload }: { dash: DashboardDto; setDash:
 
   const ids = useMemo(() => new Set(widgets.map((w) => w.id)), [widgets]);
   const shown = useMemo(() => [...results].filter(([wid]) => ids.has(wid)).map(([, r]) => r), [results, ids]);
-  // Notes common to the dashboard, said once under its parameters; widgets mark only what this line doesn't say.
+  // What limits the widgets' results, said once under the parameters; a widget marks only how many of its accounts were read.
   const notes = useMemo(() => distinctNotes(shown), [shown]);
-  const shared = useMemo(() => (notes.length ? new Set(notes.map(noteKey)) : NO_NOTES), [notes]);
+  const limits = useMemo(() => limitsOf(notes), [notes]);
   const fresh = shown.map((r) => freshnessText(r.freshness, dateTime)).find((t) => t != null) ?? null;
   const behind = shown.some((r) => r.freshness.behind.length > 0);
 
@@ -324,8 +343,8 @@ function DashboardView({ dash, setDash, reload }: { dash: DashboardDto; setDash:
   }, [clearWait, runAgain]);
 
   const env = useMemo<WidgetEnv>(
-    () => ({ queue, scope, defs, values, runKey, shared, dashboard: title, onResult, onUnavailable }),
-    [queue, scope, defs, values, runKey, shared, title, onResult, onUnavailable],
+    () => ({ queue, scope, defs, values, runKey, dashboard: title, onResult, onUnavailable }),
+    [queue, scope, defs, values, runKey, title, onResult, onUnavailable],
   );
 
   // When the data store moves on (ScanStatus.data.updatedAt), at most every 2 minutes, and not while the page is hidden.
@@ -358,6 +377,19 @@ function DashboardView({ dash, setDash, reload }: { dash: DashboardDto; setDash:
   );
   const refocus = useRef<string | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
+  const [room, setRoom] = useState<GridRoom>("wide");
+  const measured = useCallback((el: HTMLDivElement | null) => {
+    gridRef.current = el;
+    if (!el) return;
+    const read = () => setRoom(gridRoom(el.clientWidth));
+    read();
+    const observer = new ResizeObserver(read);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      gridRef.current = null;
+    };
+  }, []);
   const step = useCallback(
     (wid: string, s: LayoutStep, focus: boolean) => {
       setWidgets((ws) => {
@@ -579,6 +611,18 @@ function DashboardView({ dash, setDash, reload }: { dash: DashboardDto; setDash:
   );
 
   const ordered = readingOrder(widgets);
+  const empty = new Set(
+    widgets
+      .filter((w) => {
+        const result = results.get(w.id);
+        return result != null && nothingToDraw(w, result);
+      })
+      .map((w) => w.id),
+  );
+  const layout = viewLayout(widgets, editing, empty);
+  // Moving a widget shows only on the grid it is moved on, so two side by side is for reading.
+  const pairs = room === "pair" && !editing ? wholeRows(widgets) : null;
+  const columns = room === "one" ? 1 : pairs ? 2 : 12;
   return (
     <Page title={title || "Untitled dashboard"} description={editing ? undefined : dash.description || undefined} actions={actions}>
       {editing && draft && (
@@ -621,7 +665,7 @@ function DashboardView({ dash, setDash, reload }: { dash: DashboardDto; setDash:
       )}
       {!editing && <ProblemsBanner problems={dash.problems} what="dashboard" />}
       {defs.length > 0 && <ParamFields defs={defs} values={values} onChange={setValue} />}
-      {(notes.length > 0 || fresh || narrowedTo) && (
+      {(limits.length > 0 || fresh || narrowedTo) && (
         <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm text-kumo-subtle" aria-label="What limits these results">
           {narrowedTo && (
             <li>
@@ -630,12 +674,17 @@ function DashboardView({ dash, setDash, reload }: { dash: DashboardDto; setDash:
             </li>
           )}
           {fresh && <li>{fresh}</li>}
-          {notes.map((n) => (
-            <li key={noteKey(n)} className="flex items-start gap-1.5">
+          {limits.length > 0 && (
+            <li className="flex items-start gap-1.5">
               <WarningIcon className="mt-0.5 shrink-0 text-kumo-warning" aria-hidden />
-              <NoteLine note={n} />
+              <span>
+                {limitsText(limits)}{" "}
+                <LimitsLink notes={notes} title={`What limits ${title || "this dashboard"}`}>
+                  See what's missing
+                </LimitsLink>
+              </span>
             </li>
-          ))}
+          )}
         </ul>
       )}
 
@@ -667,16 +716,20 @@ function DashboardView({ dash, setDash, reload }: { dash: DashboardDto; setDash:
         </LayerCard>
       ) : (
         <div
-          ref={gridRef}
-          className={narrow ? "flex flex-col gap-4" : "grid"}
-          style={narrow ? undefined : { gridTemplateColumns: "repeat(12, minmax(0, 1fr))", gridAutoRows: `${ROW_PX}px`, gap: GAP_PX }}
+          ref={measured}
+          className="grid"
+          style={{
+            gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+            gridTemplateRows: columns === 12 ? layout.rows.join(" ") : undefined,
+            gap: GAP_PX,
+          }}
         >
           {ordered.map((w) => (
             <div
               key={w.id}
               data-widget={w.id}
-              className="min-w-0"
-              style={narrow ? { height: widgetHeight(w.h) } : { gridColumn: `${w.x + 1} / span ${w.w}`, gridRow: `${w.y + 1} / span ${w.h}` }}
+              className="flex min-w-0 flex-col"
+              style={placeOf(w, columns, layout, pairs?.has(w.id) ?? false, !editing && (flows(w) || empty.has(w.id)))}
             >
               <WidgetCard
                 widget={w}
@@ -935,7 +988,7 @@ function EditWidgetDialog({
   // 503 is the preview's own error, shown in it.
   const { queue, scope, defs, values, dashboard } = env;
   const previewEnv = useMemo<WidgetEnv>(
-    () => ({ queue, scope, defs, values, dashboard, runKey: preview.n, shared: NO_NOTES, onResult: () => {} }),
+    () => ({ queue, scope, defs, values, dashboard, runKey: preview.n, onResult: () => {} }),
     [queue, scope, defs, values, dashboard, preview.n],
   );
   const run = useWidgetRun("preview", preview.kind, preview.kind === "text" || !preview.sql.trim() ? null : preview.sql, previewEnv);
@@ -1048,26 +1101,31 @@ function EditWidgetDialog({
               </div>
               {preview.sql.trim() && preview.kind === "number" ? (
                 // A number is its own tile, drawn as a new one sits on the dashboard.
-                <div className="max-w-xs" style={{ height: widgetHeight(WIDGET_SIZE.number.h) }}>
+                <div className="max-w-xs">
                   <NumberStat widget={shownWidget} run={run} />
                 </div>
               ) : (
-                <LayerCard className="overflow-hidden p-3">
+                <LayerCard className={cn("overflow-hidden", (preview.kind !== "table" || !run.result) && "p-3")}>
                   {preview.sql.trim() ? (
-                    <div style={{ height: PREVIEW_PX }} className="overflow-auto">
-                      <WidgetBody widget={shownWidget} run={run} height={PREVIEW_PX} />
+                    <div style={{ height: PREVIEW_PX }} className="flex flex-col">
+                      <WidgetBody widget={shownWidget} run={run} />
                     </div>
                   ) : (
                     <p className="m-0 py-6 text-center text-sm text-kumo-subtle">Write the SQL and run the preview to see the widget.</p>
                   )}
                 </LayerCard>
               )}
-              {(run.result?.notes ?? []).map((n) => (
-                <p key={noteKey(n)} className="m-0 flex items-start gap-1.5 text-sm text-kumo-subtle">
+              {!!run.result?.notes.length && (
+                <p className="m-0 flex items-start gap-1.5 text-sm text-kumo-subtle">
                   <WarningIcon className="mt-0.5 shrink-0 text-kumo-warning" aria-hidden />
-                  <NoteLine note={n} />
+                  <span>
+                    {limitsText(limitsOf(run.result.notes))}{" "}
+                    <LimitsLink notes={run.result.notes} title={`What limits ${title.trim() || "this widget"}`}>
+                      See what's missing
+                    </LimitsLink>
+                  </span>
                 </p>
-              ))}
+              )}
             </section>
           )}
         </div>

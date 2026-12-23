@@ -95,7 +95,8 @@ export const imageStatuses = memoByScan((scan: DoneScan): ReadonlyMap<string, Ta
       const failed = list.images.filter((e) => e.error).length;
       const behind = DATABASE_TABLES.has(table) ? Number(list.behind) || 0 : 0;
       const reasons = [
-        ...(waiting || failed ? [`${waiting} images not read yet, ${failed} couldn't be read`] : []),
+        ...(waiting ? [`${waiting} ${waiting === 1 ? "image" : "images"} not read yet`] : []),
+        ...(failed ? [`${failed} ${failed === 1 ? "image" : "images"} couldn't be read`] : []),
         ...(behind ? [`${behind} older builds' vulnerabilities are an older database's until the background checks them`] : []),
       ];
       out.set(table, reasons.length ? { state: "partial", reason: reasons.join("; ") } : null);

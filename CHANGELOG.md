@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- **Attack paths' labels stay inside their boxes.** On the Overview, the Attack paths page and an image's page, a long label such as "Remote administration or a database open" ran past the edge of its step and over the arrow. A step's box now has room for it, and a label too long for its box wraps. Steps also keep their outline when you point at a row.
+- **Pages fit a tablet or a small window with the sidebar open.** The layout followed the window's width and didn't count the sidebar. Settings, Networks and Users squeezed their text into a column a few letters wide, Triaged drew its columns over each other, buttons left their card's or page's edge, and the account and platform pickers in the top bar overlapped, also while a scan ran. Each of these now follows the room it really has.
+- **Long names no longer run out of the page on a phone**: a resource's name under a finding's title, an account's on an image's page, and an entity's in a list's filters.
+- **The search over the SQL page's tables is usable again.** The list of tables squashed it to a sliver a few pixels high.
+- **Dashboards look like the rest of Keelson.** Charts use the app's own type and the same key as the Overview's, a bar carries its number, and a donut shows its total in the middle. A table widget has headings in words instead of SQL column names, scrolls inside its card under a heading that stays put, and shows its row count or pages at the bottom. Cards are as tall as what they hold, so a short table no longer leaves a hole under it.
+- **Built-in dashboards open with the numbers that matter**: score, critical and high, overdue and unowned on Posture, and the like on Internet exposure, Supply chain, Triage and Coverage. The numbers on Posture and Triage are the Overview's. Copies you already made stay as they are.
+- **One line says what a dashboard couldn't read**, with a list of each account, why, and the tables it affects. The same notes used to be repeated above and inside the widgets. A widget that leaves something out says how many accounts it covers.
+- **The Dashboards page shows the built-in dashboards as cards** above the ones you and others saved, and dashboards fit a tablet: two widgets side by side when there isn't room for more.
+
 ## 0.27.5
 
 - **One workflow file no longer turns off ten checks for the whole organization.** zizmor, which reads workflows on GitHub and Gitea, stops at YAML that GitHub accepts and a strict parser doesn't, most often quoted text over several lines that closes at its key's own indent. Data coverage then said "zizmor failed: input is not valid YAML", and its checks were skipped in every repository. Keelson now gives zizmor the same file indented the way it asks, so the file is checked too. If zizmor still can't read a file, data coverage names it and every other file is checked.

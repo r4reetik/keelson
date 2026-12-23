@@ -228,6 +228,7 @@ test("Open in SQL isn't offered from a widget that doesn't run in the view", () 
 test("a number that leads outside Keelson says where", () => {
   const widgets = read("components/widgets.tsx");
   const parts = widgets.slice(widgets.indexOf("function numberParts("), widgets.indexOf("export function NumberStat("));
+  assert.equal(parts.match(/aria-label=\{name\}/g)?.length, 2, "a tile's link is called by what the number counts, not by the number alone");
   assert.match(parts, /href\?\.kind === "external" \? href\.host : null/);
   assert.match(parts, /Opens \{away\}/, "its host is shown under it");
 });

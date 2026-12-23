@@ -1,11 +1,11 @@
-// The Dashboards page: Keelson's built-in dashboards first, then the saved ones the
-// user sees, with who sees each, its owner, how many widgets it has and when it changed.
-// New and Import make a private dashboard of one's own; a row's menu opens, copies,
-// exports, shares or deletes it. A dashboard stores no view: whoever opens it runs its
+// The Dashboards page: Keelson's built-in dashboards as cards, since what tells them
+// apart is what each is for, then a table of the saved ones the user sees, with who sees
+// each, its owner, how many widgets it has and when it changed. New and Import make a
+// private dashboard of one's own; its menu opens, copies, exports, shares or deletes it. A dashboard stores no view: whoever opens it runs its
 // widgets in the view they pick, with their own access, so sharing never shares results.
 
-import { memo, useCallback, useMemo, useRef, useState } from "react";
-import { Badge, Banner, Button, Dialog, DropdownMenu, Input, InputArea, Link, Table, useKumoToastManager } from "@cloudflare/kumo";
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Badge, Banner, Button, Dialog, DropdownMenu, Empty, Input, InputArea, LayerCard, Link, Table, useKumoToastManager } from "@cloudflare/kumo";
 import {
   ArrowSquareOutIcon,
   CopyIcon,
@@ -13,6 +13,7 @@ import {
   DownloadSimpleIcon,
   PlusIcon,
   ShareNetworkIcon,
+  SquaresFourIcon,
   TrashIcon,
   UploadSimpleIcon,
 } from "@phosphor-icons/react";
@@ -47,9 +48,12 @@ export default function DashboardsPage() {
   const [importing, setImporting] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const rows = list.data?.dashboards ?? EMPTY;
-  // Built-ins first, as the server lists them; the search keeps that order.
+  // One search over both lists.
   const found = useMemo(() => searchRows(rows, q, SEARCH_TEXT.dashboard), [rows, q]);
-  const { shown, pager } = usePaged(found, q);
+  const builtin = useMemo(() => found.filter((d) => d.builtin), [found]);
+  const saved = useMemo(() => found.filter((d) => !d.builtin), [found]);
+  const anySaved = rows.some((d) => !d.builtin);
+  const { shown, pager } = usePaged(saved, q);
   const sharing = session.authRequired && can("share");
 
   const copy = useCallback(
@@ -149,39 +153,80 @@ export default function DashboardsPage() {
   return (
     <Page title={TITLE} description={DESCRIPTION} actions={actions}>
       {!session.authRequired && <p className="m-0 text-sm text-kumo-subtle">{MSG.sharedWithoutSignIn}</p>}
-      <ListCard
-        toolbar={<SearchBox placeholder="Search dashboards" label="Search dashboards" value={q} onChange={(term) => setParams({ q: term || null })} />}
-        footer={
-          <>
-            <span>{q ? `${num(found.length)} of ${plural(rows.length, "dashboard")}` : plural(rows.length, "dashboard")}</span>
-            {pager}
-          </>
-        }
-      >
-        {found.length ? (
-          <Table layout="auto">
-            <Table.Header variant="compact">
-              <Table.Row>
-                <Table.Head>Dashboard</Table.Head>
-                <Table.Head className="whitespace-nowrap">Who sees it</Table.Head>
-                <Table.Head>Owner</Table.Head>
-                <Table.Head className="text-right">Widgets</Table.Head>
-                <Table.Head>Updated</Table.Head>
-                <Table.Head className="w-12">
-                  <span className="sr-only">Options</span>
-                </Table.Head>
-              </Table.Row>
-            </Table.Header>
-            <Table.Body>
-              {shown.map((d) => (
-                <Row key={d.id} d={d} canShare={sharing && d.canShare} onAction={onAction} />
+      <SearchBox placeholder="Search dashboards" label="Search dashboards" value={q} onChange={(term) => setParams({ q: term || null })} />
+
+      {builtin.length > 0 && (
+        <Section title="Built-in" description="Open one as it is, or save a copy to change it.">
+          <div className="@container">
+            <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 @xl:grid-cols-2 @4xl:grid-cols-3">
+              {builtin.map((d) => (
+                <li key={d.id} className="flex">
+                  <BuiltinCard d={d} onAction={onAction} />
+                </li>
               ))}
-            </Table.Body>
-          </Table>
-        ) : (
-          <NoRows>{q ? "No dashboard matches." : "No dashboards yet."}</NoRows>
-        )}
-      </ListCard>
+            </ul>
+          </div>
+        </Section>
+      )}
+
+      {(saved.length > 0 || !q) && (
+        <Section title="Saved" description={anySaved ? "Your own, and the ones shared with you." : undefined}>
+          {saved.length ? (
+            <ListCard
+              footer={
+                <>
+                  <span>
+                    {q
+                      ? `${num(saved.length)} of ${plural(rows.length - rows.filter((d) => d.builtin).length, "dashboard")}`
+                      : plural(saved.length, "dashboard")}
+                  </span>
+                  {pager}
+                </>
+              }
+            >
+              <Table layout="auto">
+                <Table.Header variant="compact">
+                  <Table.Row>
+                    <Table.Head>Dashboard</Table.Head>
+                    <Table.Head className="whitespace-nowrap">Who sees it</Table.Head>
+                    <Table.Head>Owner</Table.Head>
+                    <Table.Head className="text-right">Widgets</Table.Head>
+                    <Table.Head>Updated</Table.Head>
+                    <Table.Head className="w-12">
+                      <span className="sr-only">Options</span>
+                    </Table.Head>
+                  </Table.Row>
+                </Table.Header>
+                <Table.Body>
+                  {shown.map((d) => (
+                    <Row key={d.id} d={d} canShare={sharing && d.canShare} onAction={onAction} />
+                  ))}
+                </Table.Body>
+              </Table>
+            </ListCard>
+          ) : (
+            <LayerCard>
+              <Empty
+                className="py-10"
+                icon={<SquaresFourIcon size={40} className="text-kumo-subtle" />}
+                title="No saved dashboards yet"
+                description="Make one from your own queries, save a copy of a built-in one, or import a file someone exported."
+                contents={
+                  <Button variant="secondary" icon={<PlusIcon />} onClick={() => setModal({ kind: "new" })}>
+                    New dashboard
+                  </Button>
+                }
+              />
+            </LayerCard>
+          )}
+        </Section>
+      )}
+
+      {q && !found.length && (
+        <LayerCard>
+          <NoRows>No dashboard matches "{q}".</NoRows>
+        </LayerCard>
+      )}
 
       {modal?.kind === "new" && <NewDashboardDialog onClose={() => setModal(null)} />}
       {modal?.kind === "share" && (
@@ -216,8 +261,79 @@ function summaryOf(d: DashboardSummary | DashboardDto): DashboardSummary {
 }
 
 type RowAction = "open" | "copy" | "export" | "share" | "delete";
+type OnAction = (a: RowAction, d: DashboardSummary) => void;
 
-const Row = memo(function Row({ d, canShare, onAction }: { d: DashboardSummary; canShare: boolean; onAction: (a: RowAction, d: DashboardSummary) => void }) {
+/** One of the page's two lists, under its name. */
+function Section({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-3">
+      <div>
+        <h2 className="m-0 text-base font-semibold text-kumo-default">{title}</h2>
+        {description && <p className="m-0 text-sm text-kumo-subtle">{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** What can be done with a dashboard from the list. */
+function Options({ d, canShare = false, onAction }: { d: DashboardSummary; canShare?: boolean; onAction: OnAction }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenu.Trigger
+        render={<Button variant="ghost" size="sm" shape="square" icon={<DotsThreeIcon weight="bold" />} aria-label={`${d.title} options`} />}
+      />
+      <DropdownMenu.Content align="end">
+        <DropdownMenu.Item icon={ArrowSquareOutIcon} onClick={() => onAction("open", d)}>
+          Open
+        </DropdownMenu.Item>
+        <DropdownMenu.Item icon={CopyIcon} onClick={() => onAction("copy", d)}>
+          Save a copy
+        </DropdownMenu.Item>
+        <DropdownMenu.Item icon={DownloadSimpleIcon} onClick={() => onAction("export", d)}>
+          Export
+        </DropdownMenu.Item>
+        {canShare && !d.builtin && (
+          <DropdownMenu.Item icon={ShareNetworkIcon} onClick={() => onAction("share", d)}>
+            Share
+          </DropdownMenu.Item>
+        )}
+        {d.canEdit && !d.builtin && (
+          <>
+            <DropdownMenu.Separator />
+            <DropdownMenu.Item icon={TrashIcon} variant="danger" onClick={() => onAction("delete", d)}>
+              Delete
+            </DropdownMenu.Item>
+          </>
+        )}
+      </DropdownMenu.Content>
+    </DropdownMenu>
+  );
+}
+
+/** A built-in dashboard: what it is for, and how much is on it. Its title is the card's link, stretched over it, so the menu stays a button of its own. */
+function BuiltinCard({ d, onAction }: { d: DashboardSummary; onAction: OnAction }) {
+  return (
+    <div className="relative flex w-full flex-col gap-1 rounded-lg border border-kumo-line bg-kumo-base p-4 transition-colors hover:border-kumo-brand has-[a:focus-visible]:outline-2 has-[a:focus-visible]:outline-kumo-brand">
+      <div className="flex items-center justify-between gap-2">
+        <Link
+          variant="current"
+          href={pageOf(d.id)}
+          className="min-w-0 truncate text-base font-semibold text-kumo-default no-underline! after:absolute after:inset-0 focus-visible:outline-none"
+        >
+          {d.title}
+        </Link>
+        <div className="relative z-1 -my-1 -mr-1 shrink-0">
+          <Options d={d} onAction={onAction} />
+        </div>
+      </div>
+      <p className="m-0 text-sm text-kumo-subtle">{d.description}</p>
+      <p className="m-0 mt-auto pt-2 text-sm text-kumo-subtle">{plural(d.widgets, "widget")}</p>
+    </div>
+  );
+}
+
+const Row = memo(function Row({ d, canShare, onAction }: { d: DashboardSummary; canShare: boolean; onAction: OnAction }) {
   return (
     <Table.Row>
       <Table.Cell className="max-w-[32rem]">
@@ -225,7 +341,6 @@ const Row = memo(function Row({ d, canShare, onAction }: { d: DashboardSummary; 
           <Link href={pageOf(d.id)} className="truncate font-medium">
             {d.title}
           </Link>
-          {d.builtin && <Badge variant="neutral">Built-in</Badge>}
           {d.problems.length > 0 && (
             <span title={d.problems.join("\n")}>
               <Badge variant="outline">Needs a change</Badge>
@@ -234,42 +349,14 @@ const Row = memo(function Row({ d, canShare, onAction }: { d: DashboardSummary; 
         </div>
         {d.description && <div className="line-clamp-2 text-sm text-kumo-subtle">{d.description}</div>}
       </Table.Cell>
-      <Table.Cell className="whitespace-nowrap">{d.builtin ? "Everyone" : audienceLabel(d)}</Table.Cell>
-      <Table.Cell className="whitespace-nowrap text-kumo-subtle">{d.builtin ? "Keelson" : d.mine ? "You" : (d.owner ?? "—")}</Table.Cell>
+      <Table.Cell className="whitespace-nowrap">{audienceLabel(d)}</Table.Cell>
+      <Table.Cell className="whitespace-nowrap text-kumo-subtle">{d.mine ? "You" : (d.owner ?? "—")}</Table.Cell>
       <Table.Cell className="text-right tabular-nums">{num(d.widgets)}</Table.Cell>
-      <Table.Cell className="whitespace-nowrap text-kumo-subtle" title={d.builtin ? undefined : new Date(d.updatedAt).toLocaleString()}>
-        {d.builtin ? "—" : `${ago(d.updatedAt)}${d.updatedBy ? ` by ${d.updatedBy}` : ""}`}
+      <Table.Cell className="whitespace-nowrap text-kumo-subtle" title={new Date(d.updatedAt).toLocaleString()}>
+        {`${ago(d.updatedAt)}${d.updatedBy ? ` by ${d.updatedBy}` : ""}`}
       </Table.Cell>
       <Table.Cell>
-        <DropdownMenu>
-          <DropdownMenu.Trigger
-            render={<Button variant="ghost" size="sm" shape="square" icon={<DotsThreeIcon weight="bold" />} aria-label={`${d.title} options`} />}
-          />
-          <DropdownMenu.Content align="end">
-            <DropdownMenu.Item icon={ArrowSquareOutIcon} onClick={() => onAction("open", d)}>
-              Open
-            </DropdownMenu.Item>
-            <DropdownMenu.Item icon={CopyIcon} onClick={() => onAction("copy", d)}>
-              Save a copy
-            </DropdownMenu.Item>
-            <DropdownMenu.Item icon={DownloadSimpleIcon} onClick={() => onAction("export", d)}>
-              Export
-            </DropdownMenu.Item>
-            {canShare && !d.builtin && (
-              <DropdownMenu.Item icon={ShareNetworkIcon} onClick={() => onAction("share", d)}>
-                Share
-              </DropdownMenu.Item>
-            )}
-            {d.canEdit && !d.builtin && (
-              <>
-                <DropdownMenu.Separator />
-                <DropdownMenu.Item icon={TrashIcon} variant="danger" onClick={() => onAction("delete", d)}>
-                  Delete
-                </DropdownMenu.Item>
-              </>
-            )}
-          </DropdownMenu.Content>
-        </DropdownMenu>
+        <Options d={d} canShare={canShare} onAction={onAction} />
       </Table.Cell>
     </Table.Row>
   );

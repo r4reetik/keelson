@@ -1,15 +1,52 @@
-// Kumo TimeseriesChart wired to a tree-shaken ECharts build.
+// Kumo TimeseriesChart wired to a tree-shaken ECharts build, and what every chart in
+// the app shares: Kumo's chart in the app's own typeface, and the key that names its series.
 
 import * as echarts from "echarts/core";
 import { LineChart, BarChart } from "echarts/charts";
 import { GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, AriaComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
-import { ChartPalette, TimeseriesChart } from "@cloudflare/kumo";
+import { ChartPalette, TimeseriesChart, cn } from "@cloudflare/kumo";
 import { useMode, SCORED_SEVERITIES, SEVERITY_LABEL } from "../lib.ts";
 import type { TrendPoint } from "../lib.ts";
 type Point = TrendPoint;
 
 echarts.use([LineChart, BarChart, GridComponent, TooltipComponent, LegendComponent, MarkLineComponent, AriaComponent, CanvasRenderer]);
+
+/**
+ * ECharts as Kumo's charts are given it. ECharts writes its axes in its own typeface, which Kumo has no setting for, so
+ * each chart starts in the one the page around it uses. A later option keeps it: Kumo merges options, never replaces them.
+ */
+export const appCharts: typeof echarts = {
+  ...echarts,
+  init: (el, theme, opts) => {
+    const chart = echarts.init(el, theme, opts);
+    if (el) chart.setOption({ textStyle: { fontFamily: getComputedStyle(el).fontFamily } });
+    return chart;
+  },
+};
+
+/** One series in a chart's key. */
+export interface KeyItem {
+  name: string;
+  color: string;
+  /** Its latest count or its total, beside the name. */
+  value?: string;
+}
+
+/** A chart's key: each series by its colour and its name, so colour is never the only signal, with its value when it has one. */
+export function ChartKey({ items, className }: { items: readonly KeyItem[]; className?: string }) {
+  return (
+    <div className={cn("flex flex-wrap gap-x-4 gap-y-1 text-xs text-kumo-subtle", className)}>
+      {items.map((i) => (
+        <span key={i.name} className="inline-flex min-w-0 items-center gap-1.5">
+          <span className="h-[3px] w-3.5 shrink-0 rounded-full" style={{ background: i.color }} />
+          <span className="min-w-0 truncate">{i.name}</span>
+          {i.value != null && <span className="text-kumo-default tabular-nums">{i.value}</span>}
+        </span>
+      ))}
+    </div>
+  );
+}
 
 const dayFmt = (ms: number) => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 const timeFmt = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -55,7 +92,7 @@ export function ScoreChart({ points }: { points: Point[] }) {
   const data = points.filter((p) => p.score != null).map((p) => [Date.parse(p.at), p.score as number] as [number, number]);
   return (
     <TimeseriesChart
-      echarts={echarts}
+      echarts={appCharts}
       isDarkMode={dark}
       height={220}
       gradient
@@ -87,7 +124,7 @@ export function SeverityChart({ points }: { points: Point[] }) {
   }));
   return (
     <TimeseriesChart
-      echarts={echarts}
+      echarts={appCharts}
       isDarkMode={dark}
       height={220}
       data={data}
@@ -103,17 +140,7 @@ export function SeverityChart({ points }: { points: Point[] }) {
 export function SeverityLegend({ latest }: { latest?: Partial<Record<string, number>> }) {
   const [mode] = useMode();
   const colors = severityColors(mode === "dark");
-  return (
-    <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-kumo-subtle">
-      {SCORED_SEVERITIES.map((s) => (
-        <span key={s} className="inline-flex items-center gap-1.5">
-          <span className="h-[3px] w-3.5 rounded-full" style={{ background: colors[s] }} />
-          {SEVERITY_LABEL[s]}
-          {latest && <span className="text-kumo-default tabular-nums">{latest[s] ?? 0}</span>}
-        </span>
-      ))}
-    </div>
-  );
+  return <ChartKey items={SCORED_SEVERITIES.map((s) => ({ name: SEVERITY_LABEL[s], color: colors[s], value: latest ? String(latest[s] ?? 0) : undefined }))} />;
 }
 
 /** Both trend charts, or one line saying when they'll appear. */

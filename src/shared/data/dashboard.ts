@@ -549,6 +549,12 @@ const CHART_NEEDS: Record<"bar" | "line", string> = {
   line: "A line chart needs a first column for the axis and at least one number column.",
 };
 
+/**
+ * Whether a column is only there to sort by: `severity_order` beside `severity`. A query selects what it sorts by (both
+ * backends then agree), but a rank says nothing to someone reading the table, so a table widget leaves it out.
+ */
+export const sortsOnly = (name: string, names: readonly string[]): boolean => name.endsWith("_order") && names.includes(name.slice(0, -"_order".length));
+
 /** Which columns play which part in a widget of this kind, or why the result doesn't fit it. */
 export function widgetShape(
   kind: WidgetKind,
@@ -569,8 +575,12 @@ export function widgetShape(
   switch (kind) {
     case "text":
       return { problem: "A text widget shows its text, not a result." };
-    case "table":
-      return columns.length ? { kind: "table", columns: columns.map((_, i) => i) } : { problem: "The query returned no columns." };
+    case "table": {
+      const names = columns.map((c) => c.name);
+      return columns.length
+        ? { kind: "table", columns: columns.flatMap((c, i) => (sortsOnly(c.name, names) ? [] : [i])) }
+        : { problem: "The query returned no columns." };
+    }
     case "number": {
       const chosen = named(options?.value);
       if (chosen !== null && typeof chosen === "object") return chosen;

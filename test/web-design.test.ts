@@ -252,6 +252,47 @@ test("a hint on every row of a list is a title, not a Tooltip", () => {
   }
 });
 
+test("a way in's label stays inside its step's box on an attack path", () => {
+  // Kumo's Badge is one line that never shrinks. "Remote administration or a database open" ran 14px out of a box held to
+  // 16rem, over the arrow to the next step.
+  const chain = readFileSync(join(WEB, "components/attack-paths.tsx"), "utf8");
+  assert.match(chain, /const FITS = "max-w-full whitespace-normal";/, "a label too long for its box wraps");
+  const steps = chain.slice(chain.indexOf("export function AttackChainSteps("), chain.indexOf("export function WaysIn("));
+  const badges = tags(steps, "Badge");
+  assert.ok(badges.length >= 2, "the chain draws its ways in as badges");
+  for (const badge of badges) assert.match(badge, /className=\{FITS\}/, badge);
+});
+
+test("layouts that put a fixed width beside text follow their own width, not the window's", () => {
+  // The open sidebar takes 16rem of the window. With "md:", at 820px Settings gave its text a column of 50px, the top
+  // bar's pickers were drawn over each other, and a page's buttons left the page.
+  const part = (file: string, from: string, to: string) => {
+    const text = readFileSync(join(WEB, file), "utf8");
+    const start = text.indexOf(from);
+    const end = text.indexOf(to, start + 1);
+    assert.ok(start >= 0 && end > start, `${file} still has ${from}`);
+    return text.slice(start, end);
+  };
+  const layouts: [string, string][] = [
+    ["Page", part("components/ui.tsx", "export function Page(", "\n}\n")],
+    ["SettingRow", part("components/ui.tsx", "export function SettingRow(", "\n}\n")],
+    ["TopBar", part("App.tsx", "function TopBar()", "\n}\n")],
+    ["PlatformCard's grid", part("pages/AddAccounts.tsx", "<section key={g.key}", "</section>")],
+    ["Triaged's list", part("pages/Triaged.tsx", "const GRID =", ";") + part("pages/Triaged.tsx", '<div className="@container">', "</ul>")],
+  ];
+  for (const [name, text] of layouts) {
+    assert.match(text, /@container\b/, `${name} measures its own width`);
+    assert.doesNotMatch(text, /[\s"`](?:sm|md|lg|xl|2xl):(?:flex-row|grid|inline|contents|hidden|justify)/, `${name} asks for the window's width`);
+  }
+  for (const [name, text] of [
+    ["ScanButton", part("App.tsx", "function ScanButton()", "\n}\n")],
+    ["ScopeSwitcher", part("App.tsx", "function ScopeSwitcher()", "\n}\n")],
+    ["ProviderSwitch", part("App.tsx", "function ProviderSwitch()", "\n}\n")],
+    ["UserMenu", part("App.tsx", "function UserMenu()", "\n}\n")],
+  ])
+    assert.doesNotMatch(text, /[\s"`](?:sm|md|lg|xl|2xl):inline/, `${name} is in the top bar, so it shows what the bar has room for`);
+});
+
 test("the search across the app is one palette that never holds up typing", () => {
   const app = readFileSync(join(WEB, "App.tsx"), "utf8");
   assert.match(app, /<GlobalSearch \/>/, "mounted once, in the shell");
@@ -294,7 +335,7 @@ test("results and dashboards are drawn a page at a time, and not again for nothi
   assert.match(sql, /<ResultTable /, "the SQL page draws its result with it");
   assert.match(sql, /const onTriaged = useCallback\(/, "with props that stay the same objects");
   assert.match(read("components/widgets.tsx"), /export const WidgetCard = memo\(/, "a widget isn't drawn again when another's result arrives");
-  assert.match(read("components/widgets.tsx"), /<ResultTable /, "a table widget is paged like a result");
+  assert.match(read("components/widgets.tsx"), /<ResultTable\s/, "a table widget is paged like a result");
   assert.match(read("components/widget-charts.tsx"), /export const WidgetChart = memo\(/, "nor is its chart");
   const dashboard = read("pages/Dashboard.tsx");
   assert.match(dashboard, /<WidgetCard\s/, "the dashboard draws its widgets as WidgetCards");
@@ -683,6 +724,7 @@ test("a dashboard's number is ui.tsx's Stat, not a copy of it", () => {
 
 test("the schema browser groups tables under docs/data.md's headings, in its order", () => {
   const text = read("components/schema-browser.tsx");
+  assert.match(text, /<SearchBox [^>]*className="shrink-0 /, "a list longer than the window doesn't squash its search");
   const block = /export const TABLE_GROUPS: Record<TableGroup, string> = \{([^}]*)\}/.exec(text)?.[1] ?? "";
   const titles = [...block.matchAll(/^\s*\w+: "([^"]+)",?$/gm)].map((m) => m[1]);
   assert.equal(titles.length, 9, "one title per group");
@@ -744,6 +786,8 @@ test("sizes and values read the way people say them", () => {
   assert.equal(query.formatValue(0.42, "percent"), "42%", "a percentage is a fraction, as the app shows rates");
   assert.equal(query.formatValue("1536", "bytes"), "1.5 KB");
   assert.equal(query.formatValue(1234), "1,234");
+  assert.equal(query.formatValue(49.26667), "49.3", "a mean isn't more exact than what it is the mean of");
+  assert.equal(query.formatValue(0.934), "0.934", "below 1 the decimals are what it says");
   assert.equal(query.formatValue(null), "Unknown");
   assert.equal(query.formatValue("n/a"), "n/a");
 });
@@ -838,6 +882,139 @@ test("a widget says how much of the view its tables could read", () => {
     ["Not read", "Other"],
     "a note several widgets share is said once, in the order it first appears",
   );
+});
+
+test("what limits a dashboard is one line, and a list with a row per account and reason", () => {
+  const note = (table: string, text: string, names: string[], kind: QueryNote["kind"] = "partial"): QueryNote => ({
+    kind,
+    table,
+    text,
+    accounts: kind === "sonar_off" ? [] : names.map((name) => ({ id: name, name, platform: "aws" })),
+    entities: kind === "sonar_off" ? names.map((name, i) => ({ id: i + 7, name })) : [],
+  });
+  assert.deepEqual(query.limitsOf([]), []);
+  const one = query.limitsOf([
+    note("images", "5 images couldn't be read", ["mock-aws"]),
+    note("image_vulnerabilities", "5 images couldn't be read", ["mock-aws"]),
+  ]);
+  assert.deepEqual(one, [{ name: "mock-aws", kind: "Account", why: "5 images couldn't be read", tables: ["images", "image_vulnerabilities"], watch: null }]);
+  assert.equal(query.limitsText(one), "mock-aws: 5 images couldn't be read.", "a single reason is said there and then");
+
+  const several = query.limitsOf([
+    note("findings", "Not scanned yet", ["a", "b"], "unknown"),
+    note("images", "Couldn't read: ECR", ["a"]),
+    note("surface_hostnames", "Sonar isn't watching this entity from the internet.", ["Acme"], "sonar_off"),
+  ]);
+  assert.equal(several.length, 4, "an account with two reasons has a row for each");
+  assert.equal(several.at(-1)?.watch, 7, "the entity Sonar can be turned on for");
+  assert.equal(query.limitsText(several), "2 accounts and 1 entity weren't read in full, so some widgets leave something out.");
+  assert.doesNotMatch(query.limitsText(several), /_/, "no SQL table name in the line above a dashboard");
+  assert.match(
+    query.limitsText(query.limitsOf([note("zones", "Doesn't apply to the accounts in view.", [], "not_applicable")])),
+    /doesn't apply to the accounts in view/,
+  );
+  // Both pages that show limits show them this way: a table's name is in the list, never above the widgets.
+  assert.doesNotMatch(read("pages/Dashboard.tsx"), /NoteLine/);
+  assert.match(read("pages/Dashboard.tsx"), /<LimitsLink /);
+});
+
+test("a dashboard's charts share the Overview's typeface and key, and name what they count in words", () => {
+  const charts = read("components/widget-charts.tsx");
+  for (const [file, text] of [
+    ["charts.tsx", read("components/charts.tsx")],
+    ["widget-charts.tsx", charts],
+  ]) {
+    assert.doesNotMatch(text, /echarts=\{echarts\}/, `${file} gives Kumo's charts the app's typeface (appCharts)`);
+    assert.match(text, /echarts=\{appCharts\}/, file);
+  }
+  assert.doesNotMatch(charts, /legend: \{/, "ChartKey is the key, in the app's own text, not one drawn on the canvas");
+  assert.match(charts, /replaceMerge/, "a series that is gone leaves the chart");
+  assert.equal(query.seriesName("in_progress"), "In progress");
+  assert.equal(query.seriesName("accept_until"), "Accepted until");
+  assert.equal(query.seriesName("npm"), "npm");
+  assert.equal(query.columnLabel("not_scanned_lately"), "Not scanned lately");
+  assert.equal(query.columnLabel("http_status"), "HTTP status");
+  assert.equal(query.columnLabel("check_id"), "Check ID");
+  assert.equal(query.columnLabel("Open findings"), "Open findings", "a heading someone wrote stays as it is");
+});
+
+test("a dashboard's cards are as tall as what they hold, without holes, and keep their size while edited", () => {
+  const w = (id: string, kind: Widget["kind"], x: number, y: number, width: number, h: number, options?: Widget["options"]): Widget => ({
+    id,
+    kind,
+    title: id,
+    x,
+    y,
+    w: width,
+    h,
+    ...(options ? { options } : {}),
+  });
+  const ws = [
+    w("n1", "number", 0, 0, 6, 2),
+    w("n2", "number", 6, 0, 6, 2),
+    // Nothing on row 2.
+    w("chart", "line", 0, 3, 6, 4),
+    w("beside", "table", 6, 3, 6, 4),
+    w("table", "table", 0, 7, 12, 4),
+    w("bars", "bar", 0, 11, 12, 5, { horizontal: true }),
+  ];
+  const seen = query.viewLayout(ws, false);
+  assert.deepEqual(
+    seen.rows,
+    ["auto", "80px", "80px", "80px", "80px", "auto", "auto"],
+    "numbers, a table and bars that run across fit; a chart keeps its rows",
+  );
+  assert.deepEqual(seen.at.get("n2"), { row: 1, span: 1, fits: true });
+  assert.deepEqual(seen.at.get("chart"), { row: 2, span: 4, fits: false }, "the empty row above it takes no space");
+  assert.deepEqual(seen.at.get("beside"), { row: 2, span: 4, fits: false }, "a table beside a chart is as tall as the chart");
+  assert.deepEqual(seen.at.get("bars"), { row: 7, span: 1, fits: true });
+  assert.deepEqual(
+    query.viewLayout([w("chart", "line", 0, 0, 12, 4)], false, new Set(["chart"])).rows,
+    ["auto"],
+    "a chart with nothing to draw doesn't hold a hole open",
+  );
+
+  // A line needs two points, which a new installation's history doesn't have: it takes the room of its sentence.
+  const line = w("trend", "line", 0, 0, 12, 4);
+  const result = (rows: unknown[][]) =>
+    ({
+      columns: [
+        { name: "day", type: "date" },
+        { name: "Critical", type: "integer" },
+      ],
+      rows,
+    }) as unknown as Parameters<typeof query.nothingToDraw>[1];
+  assert.equal(query.nothingToDraw(line, result([])), true);
+  assert.equal(query.nothingToDraw(line, result([["2026-12-23", 4]])), true);
+  assert.equal(
+    query.nothingToDraw(
+      line,
+      result([
+        ["2026-12-22", 5],
+        ["2026-12-23", 4],
+      ]),
+    ),
+    false,
+  );
+  assert.equal(query.nothingToDraw(w("bars", "bar", 0, 0, 12, 4), result([["2026-12-23", 4]])), false, "one bar is a chart");
+
+  const edited = query.viewLayout(ws, true);
+  assert.equal(edited.rows.length, 16);
+  assert.ok(edited.rows.every((r: string) => r === `${query.ROW_PX}px`));
+  assert.deepEqual(edited.at.get("table"), { row: 8, span: 4, fits: false }, "where Move down and Taller put it");
+  // One grid for both, so opening edit mode doesn't draw the widgets anew and run every query again.
+  assert.equal(read("pages/Dashboard.tsx").match(/<WidgetCard\s/g)?.length, 1);
+
+  // Two side by side where twelve columns don't fit: one that would sit alone takes the row.
+  assert.deepEqual([query.gridRoom(960), query.gridRoom(500), query.gridRoom(330)], ["wide", "pair", "one"]);
+  const three = [
+    w("a", "number", 0, 0, 4, 2),
+    w("b", "number", 4, 0, 4, 2),
+    w("c", "number", 8, 0, 4, 2),
+    w("t", "table", 0, 2, 12, 4),
+    w("d", "donut", 0, 6, 6, 4),
+  ];
+  assert.deepEqual([...query.wholeRows(three)].sort(), ["c", "d", "t"]);
 });
 
 const PALETTE = {

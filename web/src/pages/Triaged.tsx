@@ -36,7 +36,8 @@ const PERIODS: Record<string, string> = { "7": "Changed in 7 days", "30": "Chang
 const STATES: Record<string, string> = { [ALL]: "Any state", ...LANE_LABEL };
 const VIEWS = { findings: "By finding", changes: "All changes" } as const;
 /** The finding cell, current state, history lane and last change, from md up. */
-const GRID = "md:grid md:grid-cols-[minmax(0,2fr)_9.5rem_minmax(12rem,2fr)_minmax(9rem,1fr)] md:items-center md:gap-4";
+// Columns where the list itself has room for them (it is the @container), else each finding's parts one under another.
+const GRID = "@3xl:grid @3xl:grid-cols-[minmax(0,2fr)_9.5rem_minmax(12rem,2fr)_minmax(9rem,1fr)] @3xl:items-center @3xl:gap-4";
 
 const stateOf = (f: TriagedFinding): LaneState => (f.present ? f.status : "gone");
 const triageEvents = (f: TriagedFinding) => f.events.filter((e) => e.kind === "triage");
@@ -180,7 +181,7 @@ export function TriagedPage() {
           {rows.length === 0 ? (
             <NoRows>No triaged findings match. Try another state or period.</NoRows>
           ) : (
-            <>
+            <div className="@container">
               <div className={`hidden border-b border-kumo-line py-2.5 pr-4 pl-12 text-sm font-medium text-kumo-subtle ${GRID}`}>
                 <span>Finding</span>
                 <span>Now</span>
@@ -214,7 +215,7 @@ export function TriagedPage() {
               <div className="border-t border-kumo-line px-4 py-3">
                 <LaneLegend />
               </div>
-            </>
+            </div>
           )}
         </ListCard>
       ) : (
@@ -324,9 +325,13 @@ function TriagedRow({
               {multi ? ` · ${f.account}` : ""}
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 md:flex-col md:items-start">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 @3xl:flex-col @3xl:items-start">
             <NowBadge f={f} />
-            {f.triage?.owner && <span className="truncate text-xs text-kumo-subtle">{f.triage.owner}</span>}
+            {f.triage?.owner && (
+              <span className="max-w-full truncate text-xs text-kumo-subtle" title={f.triage.owner}>
+                {f.triage.owner}
+              </span>
+            )}
           </div>
           <StatusLane segments={lane} from={from} to={to} marks={changes.map((e) => Date.parse(e.at))} />
           <div className="min-w-0 text-sm">

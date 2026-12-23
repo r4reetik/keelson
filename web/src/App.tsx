@@ -453,7 +453,8 @@ function TopBar() {
         : "Not scanned yet";
   return (
     // h-14 includes the bottom border, like the sidebar header beside it, so the two lines meet.
-    <div className="no-print sticky top-0 z-10 h-14 shrink-0 border-b border-kumo-hairline bg-kumo-base">
+    // What it shows follows its own width (@container), not the window's, since the open sidebar takes a good part of that.
+    <div className="no-print @container sticky top-0 z-10 h-14 shrink-0 border-b border-kumo-hairline bg-kumo-base">
       <div className="flex h-full items-center gap-3 px-4">
         <Sidebar.Trigger />
         <Breadcrumbs size="sm" className="min-w-0">
@@ -467,31 +468,33 @@ function TopBar() {
               <ProviderSwitch />
             </>
           )}
-          {/* On phones the sidebar names the page; the scope gets the room. */}
+          {/* In a narrow bar the sidebar and the page's heading name the page; the scope gets the room. */}
           {route && (
-            <span className="hidden sm:contents">
+            <span className="hidden @2xl:contents">
               <Breadcrumbs.Separator />
               {parent && (
                 <>
-                  <a {...link(parent.path)} className="hidden shrink-0 text-kumo-subtle hover:text-kumo-default sm:inline">
+                  <a {...link(parent.path)} className="shrink-0 text-kumo-subtle hover:text-kumo-default">
                     {parent.label}
                   </a>
-                  <span className="hidden sm:contents">
-                    <Breadcrumbs.Separator />
-                  </span>
+                  <Breadcrumbs.Separator />
                 </>
               )}
               <Breadcrumbs.Current>{named ?? route.label}</Breadcrumbs.Current>
             </span>
           )}
         </Breadcrumbs>
+        {!empty && (
+          // Only the room the rest leaves: a long scan phase mustn't squeeze the view pickers.
+          <span
+            className="hidden max-w-md min-w-0 grow-[999] basis-0 truncate text-right text-sm text-kumo-subtle @4xl:inline"
+            aria-live="polite"
+            title={progress}
+          >
+            {progress}
+          </span>
+        )}
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          {!empty && (
-            // Never wider than its share of the bar: a long scan phase mustn't squeeze the view pickers.
-            <span className="mr-1 hidden max-w-52 truncate text-sm text-kumo-subtle lg:inline xl:max-w-xs 2xl:max-w-md" aria-live="polite" title={progress}>
-              {progress}
-            </span>
-          )}
           <SearchButton />
           <Tooltip
             content={mode === "dark" ? "Light mode" : "Dark mode"}
@@ -510,9 +513,9 @@ function TopBar() {
           <UserMenu />
         </div>
       </div>
-      {/* Below lg the progress line has no room in the bar; a thin strip shows it while scanning or reading images. */}
+      {/* A narrower bar has no room for the progress line; a thin strip below shows it while scanning or reading images, over the page. */}
       {(running || reading) && (
-        <div className="truncate border-t border-kumo-hairline px-4 py-1 text-xs text-kumo-subtle lg:hidden" aria-hidden>
+        <div className="truncate border-y border-kumo-hairline bg-kumo-base px-4 py-1 text-xs text-kumo-subtle @4xl:hidden" aria-hidden>
           {progress}
         </div>
       )}
@@ -549,8 +552,8 @@ function ScanButton() {
       onClick={() => startScan()}
       aria-label={busy ? "Scanning" : "Run scan"}
     >
-      {/* On phones the icon alone, so the view picker beside it can show the entity's name. */}
-      <span className="hidden sm:inline">{busy ? "Scanning" : "Run scan"}</span>
+      {/* In a narrow bar the icon alone, so the view picker beside it can show the entity's name. */}
+      <span className="hidden @xl:inline">{busy ? "Scanning" : "Run scan"}</span>
     </Button>
   );
   if (accounts.length < 2) return primary;
@@ -608,8 +611,8 @@ function UserMenu() {
         <DropdownMenu.Trigger
           render={
             <Button variant="ghost" size="sm" icon={<UserCircleIcon />} aria-label={`Signed in as ${user.username}`}>
-              {/* On phones the icon alone, like Run scan, so the view picker keeps its room. */}
-              <span className="hidden max-w-32 truncate md:inline">{user.username}</span>
+              {/* In a narrow bar the icon alone, like Run scan, so the view picker keeps its room. */}
+              <span className="hidden max-w-32 truncate @3xl:inline">{user.username}</span>
             </Button>
           }
         />
@@ -715,10 +718,10 @@ function ScopeSwitcher() {
             className="-mx-1.5 inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-kumo-default hover:bg-kumo-tint"
           >
             {icon}
-            {one && owner && <span className="hidden min-w-0 max-w-40 shrink-[4] truncate text-kumo-subtle lg:inline">{owner.name} /</span>}
+            {one && owner && <span className="hidden min-w-0 max-w-40 shrink-[4] truncate text-kumo-subtle @3xl:inline">{owner.name} /</span>}
             <span className="min-w-0 max-w-56 truncate font-medium">{view.label}</span>
             {!one && (
-              <span className="hidden shrink-0 whitespace-nowrap text-kumo-subtle sm:inline">
+              <span className="hidden shrink-0 whitespace-nowrap text-kumo-subtle @xl:inline">
                 {view.accounts.length < whole ? `${view.accounts.length} of ${whole}` : view.accounts.length}
               </span>
             )}
@@ -809,8 +812,8 @@ function ProviderSwitch() {
               className="-mx-1.5 inline-flex min-w-0 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-kumo-default hover:bg-kumo-tint"
             >
               {shown.length === 1 ? <ProviderIcon provider={shown[0]} className="h-4 w-4 text-kumo-default" /> : <StackIcon className="shrink-0" />}
-              {/* On phones the icon names the platform, so the entity beside it keeps room for its name. */}
-              <span className="hidden font-medium sm:inline">
+              {/* In a narrow bar the icon names the platform, so the entity beside it keeps room for its name. */}
+              <span className="hidden font-medium @2xl:inline">
                 {shown.length === 1 ? PROVIDER_INFO[shown[0]].label : shown.length === platforms.length ? "All platforms" : `${shown.length} platforms`}
               </span>
               <CaretUpDownIcon className="shrink-0 text-kumo-subtle" />

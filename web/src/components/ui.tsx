@@ -2,13 +2,17 @@
 //
 // Layout rules, taken from the Cloudflare dashboard (Kumo's ResourceListPage
 // block). Every page goes through these components so spacing comes from one place:
-//  - Page: max 1400px, p-6 / md:p-8 / lg:px-10 lg:py-9; sections stack with gap-6.
+//  - Page: the window's whole width, p-6 / md:p-8 / lg:px-10 lg:py-9; sections stack with gap-6.
 //  - Header: text-3xl semibold title, text-lg subtle description, actions top-right.
 //  - Card: the header strip holds a title and actions only, so every strip has the
 //    same height; descriptions and forms go in the body; actions go in the footer.
 //  - ListCard: one card = toolbar, table (compact header), footer.
 //  - Grids only hold peers of equal height (stat tiles, charts). Everything else
 //    stacks full width.
+//  - A layout that puts something of a set width beside text (a page's actions, a
+//    setting's control, the top bar) asks for its own width (@container, "@2xl:"),
+//    not the window's ("md:"): the sidebar takes 16rem of the window while it is open,
+//    so at a tablet's width "md:" sees room that isn't there.
 
 import { forwardRef, useEffect, useSyncExternalStore, type ReactNode } from "react";
 import { Badge, Banner, Button, Dialog, Empty, LayerCard, Loader, Meter, cn, type LinkComponentProps } from "@cloudflare/kumo";
@@ -79,13 +83,15 @@ import { useShell } from "../shell.tsx";
 export function Page({ title, description, actions, children }: { title: ReactNode; description?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex w-full min-w-0 flex-col gap-6 p-6 md:p-8 lg:px-10 lg:py-9">
-      <header className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-        <div className="min-w-0">
-          <h1 className="m-0 text-3xl font-semibold text-kumo-default">{title}</h1>
-          {description && <p className="mt-1.5 max-w-3xl text-lg leading-normal text-pretty text-kumo-subtle">{description}</p>}
-        </div>
-        {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
-      </header>
+      <div className="@container">
+        <header className="flex flex-col gap-4 @2xl:flex-row @2xl:items-start @2xl:justify-between">
+          <div className="min-w-0">
+            <h1 className="m-0 text-3xl font-semibold text-kumo-default [overflow-wrap:anywhere]">{title}</h1>
+            {description && <p className="mt-1.5 max-w-3xl text-lg leading-normal text-pretty text-kumo-subtle [overflow-wrap:anywhere]">{description}</p>}
+          </div>
+          {actions && <div className="flex flex-wrap items-center gap-2 @2xl:shrink-0">{actions}</div>}
+        </header>
+      </div>
       {children}
     </div>
   );
@@ -130,6 +136,20 @@ export function Steps({ steps, current }: { steps: string[]; current: number }) 
   );
 }
 
+/**
+ * A card's title strip. When it is too narrow for everything, an `Aside` among the actions is cut short first, then
+ * the title; a button never is, and nothing leaves the strip.
+ */
+function TitleStrip({ title, actions }: { title?: ReactNode; actions?: ReactNode }) {
+  return (
+    <LayerCard.Secondary className="flex h-12 shrink-0 items-center gap-2 py-0">
+      <span className="mr-auto min-w-0 truncate pr-1">{title}</span>
+      {/* "contents": the actions share the strip's own row, so an Aside gets what the title and the buttons leave. */}
+      {actions && <div className="contents [&>*]:shrink-0">{actions}</div>}
+    </LayerCard.Secondary>
+  );
+}
+
 /** Equal-height peers: stat tiles (4 across) or charts (2 across). */
 export function Row({ cols = 4, children }: { cols?: 2 | 3 | 4; children: ReactNode }) {
   const grid = { 2: "lg:grid-cols-2", 3: "md:grid-cols-3", 4: "sm:grid-cols-2 xl:grid-cols-4" }[cols];
@@ -142,6 +162,7 @@ export function Card({
   description,
   footer,
   flush,
+  fill,
   className,
   children,
 }: {
@@ -150,18 +171,15 @@ export function Card({
   description?: ReactNode;
   footer?: ReactNode;
   flush?: boolean;
+  /** The body takes the height the card is given (a dashboard's grid gives one), instead of its content's. */
+  fill?: boolean;
   className?: string;
   children: ReactNode;
 }) {
   return (
     <LayerCard className={cn("min-w-0", className)}>
-      {(title || actions) && (
-        <LayerCard.Secondary className="flex h-12 items-center justify-between gap-3 py-0">
-          <span className="truncate">{title}</span>
-          {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
-        </LayerCard.Secondary>
-      )}
-      <LayerCard.Primary className={cn(flush && "overflow-hidden p-0")}>
+      {(title || actions) && <TitleStrip title={title} actions={actions} />}
+      <LayerCard.Primary className={cn(flush && "overflow-hidden p-0", fill && "min-h-0 flex-1")}>
         {description && <p className={cn("text-sm text-kumo-subtle", flush ? "px-4 pt-4" : "mb-4")}>{description}</p>}
         {children}
         {footer && (
@@ -193,7 +211,12 @@ export function ListCard({
 }) {
   const body = (
     <>
-      {toolbar && <div className="flex flex-wrap items-center gap-2 border-b border-kumo-hairline bg-kumo-base p-3">{toolbar}</div>}
+      {/* Kumo's Select is as wide as the name it shows, inside a grid of its own: both are held to the toolbar's width. */}
+      {toolbar && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-kumo-hairline bg-kumo-base p-3 [&>*]:max-w-full [&>*]:grid-cols-[minmax(0,1fr)] [&_[role=combobox]]:max-w-full">
+          {toolbar}
+        </div>
+      )}
       <div className="overflow-x-auto bg-kumo-base">{children}</div>
       {footer && (
         // px-3 matches the toolbar and Kumo's table cells, so the footer's text starts on the same line as the rows'.
@@ -206,32 +229,32 @@ export function ListCard({
   if (!title) return <LayerCard className="min-w-0 overflow-hidden p-0">{body}</LayerCard>;
   return (
     <LayerCard className="min-w-0">
-      <LayerCard.Secondary className="flex h-12 items-center justify-between gap-3 py-0">
-        <span className="truncate">{title}</span>
-        {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
-      </LayerCard.Secondary>
+      <TitleStrip title={title} actions={actions} />
       <LayerCard.Primary className="overflow-hidden p-0">{body}</LayerCard.Primary>
     </LayerCard>
   );
 }
 
-/** Secondary text for the right side of a card's title strip; hidden on narrow screens so the title keeps its room. */
+/** Secondary text for the right side of a card's title strip: it has only the room the title and the buttons leave, and is hidden on narrow screens. */
 export function Aside({ children }: { children: ReactNode }) {
-  return <span className="hidden truncate text-sm font-normal text-kumo-subtle md:inline">{children}</span>;
+  return <span className="hidden min-w-0 grow basis-0 truncate text-right text-sm font-normal text-kumo-subtle md:inline">{children}</span>;
 }
 
 /**
- * Settings pattern: title and description on the left, the control on the right.
+ * Settings pattern: title and description on the left, the control on the right, or
+ * under them where the card is too narrow for both.
  * Fields fill the control column; toggles and read-only values sit at its end.
  */
 export function SettingRow({ title, description, end, children }: { title: ReactNode; description?: ReactNode; end?: boolean; children: ReactNode }) {
   return (
-    <div className="grid grid-cols-1 gap-3 py-4 first:pt-0 last:pb-0 md:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] md:gap-8">
-      <div className="min-w-0">
-        <div className="text-base font-medium text-kumo-default">{title}</div>
-        {description && <p className="mt-1 text-sm text-kumo-subtle">{description}</p>}
+    <div className="@container py-4 first:pt-0 last:pb-0">
+      <div className="grid grid-cols-1 gap-3 @min-[40rem]:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] @min-[40rem]:gap-8">
+        <div className="min-w-0">
+          <div className="text-base font-medium text-kumo-default">{title}</div>
+          {description && <p className="mt-1 text-sm text-kumo-subtle [overflow-wrap:anywhere]">{description}</p>}
+        </div>
+        <div className={cn("min-w-0", end ? "flex items-start @min-[40rem]:justify-end" : "grid content-start [&>*]:w-full")}>{children}</div>
       </div>
-      <div className={cn("min-w-0", end ? "flex items-start md:justify-end" : "grid content-start [&>*]:w-full")}>{children}</div>
     </div>
   );
 }
@@ -291,7 +314,7 @@ export function Stat({
             <InfoIcon className="text-kumo-subtle" aria-label={hint} />
           </span>
         )}
-        {actions && <div className="-my-1.5 ml-auto flex shrink-0 items-center gap-1">{actions}</div>}
+        {actions && <div className="relative z-1 -my-1.5 ml-auto flex shrink-0 items-center gap-1">{actions}</div>}
       </div>
       {value !== undefined && <div className="text-2xl font-semibold text-kumo-default tabular-nums">{value}</div>}
       {note && <div className="text-sm text-kumo-subtle">{note}</div>}
@@ -331,7 +354,7 @@ export function KeyValue({ items }: { items: [ReactNode, ReactNode][] }) {
       {items.map(([k, v], i) => (
         <div key={i} className="contents">
           <dt className="text-kumo-subtle">{k}</dt>
-          <dd className="min-w-0 text-kumo-default">{v}</dd>
+          <dd className="min-w-0 text-kumo-default [overflow-wrap:anywhere]">{v}</dd>
         </div>
       ))}
     </dl>
@@ -533,7 +556,7 @@ export function PlatformMark({
 export function AccountName({ name, provider, showProvider = true }: { name: ReactNode; provider: ProviderId; showProvider?: boolean }) {
   if (!showProvider) return <>{name}</>;
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5" title={`${PROVIDER_INFO[provider].label} ${PROVIDER_INFO[provider].account}`}>
+    <span className="inline-flex max-w-full min-w-0 items-center gap-1.5" title={`${PROVIDER_INFO[provider].label} ${PROVIDER_INFO[provider].account}`}>
       <ProviderIcon provider={provider} className="h-3.5 w-3.5" />
       <span className="truncate">{name}</span>
     </span>

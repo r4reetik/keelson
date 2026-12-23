@@ -306,7 +306,7 @@ describe("the projectors of code, dependencies, images and workloads", () => {
       const id = accountOn(repo, provider).id;
       for (const t of tables) assert.deepEqual(statusOf(projected, t, id), status, `${provider} ${t}`);
     };
-    expect("aws", IMAGE_TABLES, { state: "partial", reason: "2 images not read yet, 5 couldn't be read" });
+    expect("aws", IMAGE_TABLES, { state: "partial", reason: "2 images not read yet; 5 images couldn't be read" });
     for (const p of ["alibaba", "gcp", "gitlab"] as const) expect(p, IMAGE_TABLES, null);
     for (const p of ["aws", "alibaba", "gcp"] as const) expect(p, WORKLOAD_TABLES, null);
     for (const p of CODE) expect(p, REPOSITORY_TABLES, null);

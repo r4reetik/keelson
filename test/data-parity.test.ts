@@ -103,6 +103,30 @@ const pages: ParitySuite = (ctx) => {
     }
   });
 
+  test("the numbers the posture and triage starters open with are the Overview's", async () => {
+    const tile = async (slug: string, id: string, scope: string) => {
+      const sql = starterOf(`builtin:${slug}`)!.definition.widgets.find((w) => w.id === id)!.sql!;
+      const result = await rows(app, sql, scope);
+      assert.equal(result.rows.length, 1, `${slug}/${id} is one number`);
+      return Object.fromEntries(result.columns.map((c, i) => [c.name, result.rows[0][i]]));
+    };
+    for (const scope of scopes) {
+      const overview = await app.json(scoped("/api/overview", scope));
+      const score = (await tile("posture", "score", scope)).score;
+      if (overview.score === null) assert.equal(score, null, scope);
+      else assert.equal(Math.round(Number(score) * 10) / 10, overview.score, scope);
+      const worst = await tile("posture", "critical-high", scope);
+      assert.equal(Number(worst.findings), overview.counts.critical + overview.counts.high, scope);
+      assert.equal(worst.note, `${overview.counts.critical} critical, ${overview.counts.high} high`, scope);
+      for (const slug of ["posture", "triage"]) {
+        assert.equal(Number((await tile(slug, "overdue", scope)).findings), overview.triage.overdue, `${scope}: ${slug} overdue`);
+        assert.equal(Number((await tile(slug, "unowned", scope)).findings), overview.triage.unowned, `${scope}: ${slug} without an owner`);
+      }
+      assert.equal(Number((await tile("triage", "in-progress", scope)).findings), overview.triage.inProgress, scope);
+      assert.equal(Number((await tile("triage", "accepted", scope)).findings), overview.triage.accepted, scope);
+    }
+  });
+
   test("the posture starter's trend counts what the Overview's trend counts, from the same scans", async () => {
     const trend = starterOf("builtin:posture")!.definition.widgets.find((w) => w.id === "trend")!.sql!;
     const sla = app.repo.settings.get().slaDays;

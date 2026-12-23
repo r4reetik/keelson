@@ -320,8 +320,10 @@ describe("widgetShape", () => {
     });
   });
 
-  test("table: every column", () => {
+  test("table: every column but one that is only there to sort by", () => {
     assert.deepEqual(shape("table", [col("a"), col("b")]), { kind: "table", columns: [0, 1] });
+    assert.deepEqual(shape("table", [col("severity"), col("title"), col("severity_order", "integer")]), { kind: "table", columns: [0, 1] });
+    assert.deepEqual(shape("table", [col("work_order"), col("title")]), { kind: "table", columns: [0, 1] }, "a column of its own stays");
   });
 
   test("bar and line: long with three columns (x, series, value), wide otherwise, and options override", () => {

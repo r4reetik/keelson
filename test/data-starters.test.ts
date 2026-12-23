@@ -93,6 +93,25 @@ describe("the starters and the docs' examples, as text", () => {
     assert.equal(starterOf("builtin:nope"), null);
   });
 
+  test("every starter fills its rows, and opens with a row of numbers that each say what they count", () => {
+    for (const s of STARTERS) {
+      const ws = s.definition.widgets;
+      const rows = Math.max(...ws.map((w) => w.y + w.h));
+      for (let y = 0; y < rows; y++)
+        for (let x = 0; x < 12; x++)
+          assert.equal(
+            ws.filter((w) => x >= w.x && x < w.x + w.w && y >= w.y && y < w.y + w.h).length,
+            1,
+            `${s.slug}: a hole or an overlap at column ${x}, row ${y}`,
+          );
+      // Entities side by side is the one that compares, and starts with its chart.
+      if (s.slug === "entities") continue;
+      const first = ws.filter((w) => w.y === 0);
+      assert.ok(first.length >= 3 && first.every((w) => w.kind === "number" && w.h === 2), `${s.slug} opens with numbers`);
+      for (const w of first) assert.match(w.sql ?? "", /\bAS note\b/, `${s.slug}/${w.id} has a line under its number`);
+    }
+  });
+
   test("every query is portable, names only current catalog tables, and counts open findings with is_open", () => {
     for (const q of QUERIES) {
       assert.equal(sqlProblem(q.sql), null, q.name);

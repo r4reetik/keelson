@@ -114,14 +114,14 @@ export function AddAccountsPage() {
         groups
           .filter((g) => g.list.length)
           .map((g) => (
-            <section key={g.key} className="flex flex-col gap-3">
+            <section key={g.key} className="@container flex flex-col gap-3">
               {g.label && (
                 <div>
                   <h2 className="m-0 text-base font-semibold text-kumo-default">{PLATFORM_CATEGORIES[g.label as PlatformCategory].label}</h2>
                   <p className="m-0 text-sm text-kumo-subtle">{PLATFORM_CATEGORIES[g.label as PlatformCategory].description}</p>
                 </div>
               )}
-              <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 sm:grid-cols-2 xl:grid-cols-3">
+              <ul className="m-0 grid list-none grid-cols-1 gap-3 p-0 @xl:grid-cols-2 @4xl:grid-cols-3">
                 {g.list.map((p) => (
                   <li key={p} className="flex">
                     <PlatformCard provider={p} connected={connected(p)} href={withEntity(`/accounts/add/${p}`, entity)} />

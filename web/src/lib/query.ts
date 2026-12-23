@@ -19,7 +19,7 @@ import type {
   SavedItemMeta,
   SavedQueryDto,
 } from "../../../src/shared/data/api.ts";
-import { dashboardEntity, type SqlFrom, type Widget, type WidgetKind, type WidgetShape } from "../../../src/shared/data/dashboard.ts";
+import { columnTypes, dashboardEntity, widgetShape, type SqlFrom, type Widget, type WidgetKind, type WidgetShape } from "../../../src/shared/data/dashboard.ts";
 // The narrowing rule is shared with the server, which keeps it when a dashboard's sharing changes (resharedDefinition).
 export { copiedDefinition, dashboardEntity, draftSqlFrom } from "../../../src/shared/data/dashboard.ts";
 import type { LogicalType } from "../../../src/shared/data/types.ts";
@@ -28,7 +28,7 @@ import { keyForAccounts, type ScopeAccount, type ScopeEntity } from "../../../sr
 import { FRAMEWORK_IDS } from "../../../src/shared/compliance.ts";
 import { isProvider, PROVIDER_INFO, PROVIDERS } from "../../../src/shared/providers.ts";
 import { SEVERITIES, SEVERITY_LABEL } from "../../../src/shared/severity.ts";
-import { TRIAGE_STATUSES } from "../../../src/shared/triage.ts";
+import { STATUS_LABEL, TRIAGE_STATUSES } from "../../../src/shared/triage.ts";
 import { errorOf, HttpError } from "./api.ts";
 import { num, pct, plural } from "./format.ts";
 
@@ -577,6 +577,43 @@ export function distinctNotes(results: readonly Pick<QueryResult, "notes">[]): Q
   return [...seen.values()];
 }
 
+/** One account or entity a dashboard's results leave something out for, why, and the SQL tables that lack it. */
+export interface Limit {
+  name: string;
+  kind: "Account" | "Entity" | "View";
+  why: string;
+  tables: string[];
+  /** The entity Sonar doesn't watch, which adding Sonar fixes. */
+  watch: number | null;
+}
+
+/** What limits a dashboard's results, one row per account or entity and reason, however many tables lack it. */
+export function limitsOf(notes: readonly QueryNote[]): Limit[] {
+  const seen = new Map<string, Limit>();
+  const put = (l: Omit<Limit, "tables">, table: string) => {
+    const key = JSON.stringify([l.kind, l.name, l.why]);
+    const known = seen.get(key);
+    if (!known) seen.set(key, { ...l, tables: [table] });
+    else if (!known.tables.includes(table)) known.tables.push(table);
+  };
+  for (const n of notes) {
+    for (const a of n.accounts) put({ name: a.name, kind: "Account", why: n.text, watch: null }, n.table);
+    for (const e of n.entities) put({ name: e.name, kind: "Entity", why: n.text, watch: n.kind === "sonar_off" ? e.id : null }, n.table);
+    if (!n.accounts.length && !n.entities.length) put({ name: "Every account in view", kind: "View", why: n.text, watch: null }, n.table);
+  }
+  return [...seen.values()];
+}
+
+/** The limits in one sentence: the one there is, else how many accounts and entities weren't read in full. */
+export function limitsText(limits: readonly Limit[]): string {
+  if (limits.length === 1 && limits[0].kind !== "View") return `${limits[0].name}: ${limits[0].why.replace(/\.$/, "")}.`;
+  const count = (kind: Limit["kind"]) => new Set(limits.filter((l) => l.kind === kind).map((l) => l.name)).size;
+  const [accounts, entities] = [count("Account"), count("Entity")];
+  if (!accounts && !entities) return "Some of what this dashboard asks about doesn't apply to the accounts in view.";
+  const who = [accounts && plural(accounts, "account"), entities && plural(entities, "entity", "entities")].filter(Boolean).join(" and ");
+  return `${who} ${accounts + entities === 1 ? "wasn't" : "weren't"} read in full, so some widgets leave something out.`;
+}
+
 // ── Numbers and names ───────────────────────────────────────────────────────────
 
 const UNITS = ["bytes", "KB", "MB", "GB", "TB", "PB"];
@@ -937,6 +974,17 @@ export function labelOf(name: string): string {
   return (words ? words[0].toUpperCase() + words.slice(1) : name).slice(0, 60);
 }
 
+const ACRONYMS = new Set("api arn cidr cve cvss dns ecs eks epss http https iam id ip kev mfa os rds sla sql ssh tls url vpc waf".split(" "));
+
+/** "http_status" → "HTTP status": a result's column as a dashboard heads it. A name someone wrote as words stays as it is. */
+export function columnLabel(name: string): string {
+  if (!/^[a-z][a-z0-9_]*$/.test(name)) return name;
+  return labelOf(name)
+    .split(" ")
+    .map((w) => (ACRONYMS.has(w.toLowerCase()) ? w.toUpperCase() : w))
+    .join(" ");
+}
+
 /** One step of a widget's Layout menu. */
 export type LayoutStep = "left" | "right" | "up" | "down" | "wider" | "narrower" | "taller" | "shorter";
 export const LAYOUT_STEPS: Record<LayoutStep, string> = {
@@ -995,6 +1043,98 @@ export function keyStep(key: string, shift: boolean): LayoutStep | null {
 /** The order widgets are read in, and stacked in on a phone: by row, then by column. */
 export const readingOrder = (widgets: readonly Widget[]): Widget[] => [...widgets].sort((a, b) => a.y - b.y || a.x - b.x);
 
+/** The grid: 80 px rows with 16 px between them. */
+export const ROW_PX = 80;
+export const GAP_PX = 16;
+export const widgetHeight = (h: number): number => h * ROW_PX + (h - 1) * GAP_PX;
+
+/** Whether a widget is as tall as what it holds: a number, a table, text, or bars that run across. A chart fills its height. */
+export const flows = (w: Pick<Widget, "kind" | "options">): boolean =>
+  w.kind === "number" || w.kind === "table" || w.kind === "text" || (w.kind === "bar" && !!w.options?.horizontal);
+
+export interface PlacedWidget {
+  /** Its first line on the drawn grid, from 1, and how many rows it takes. */
+  row: number;
+  span: number;
+  /** It takes the height of what it holds, and at most the height it was given. */
+  fits: boolean;
+}
+
+/** A widget with only a sentence to show: nothing matched, or a line over time has one point, as every new installation's has. */
+export function nothingToDraw(w: Widget, result: QueryResult): boolean {
+  if (!result.rows.length) return true;
+  if (w.kind !== "line") return false;
+  const shape = widgetShape(w.kind, result.columns, columnTypes(result.columns, result.rows, w.options?.types), w.options);
+  if ("problem" in shape || shape.kind !== "line" || !shape.time) return false;
+  return result.rows.every((row) => row[shape.x] === result.rows[0][shape.x]);
+}
+
+/**
+ * Where widgets are drawn. A dashboard is kept on fixed rows, but a table of two rows in a space for ten, or a number in
+ * a space for a chart, leaves a hole in the page. So widgets that share a row exactly and are all as tall as what they
+ * hold get one row that fits them, and rows nothing sits in take no space. A chart with nothing to draw (`empty`) has
+ * only that to say, so it is as tall as the sentence. While the dashboard is edited every widget has the size it was
+ * given (`fixed`), so what Taller and Move down do shows.
+ */
+export function viewLayout(
+  widgets: readonly Widget[],
+  fixed: boolean,
+  empty: ReadonlySet<string> = new Set(),
+): { rows: string[]; at: Map<string, PlacedWidget> } {
+  const rows: string[] = [];
+  const at = new Map<string, PlacedWidget>();
+  const px = `${ROW_PX}px`;
+  if (fixed) {
+    for (const w of widgets) {
+      at.set(w.id, { row: w.y + 1, span: w.h, fits: false });
+      while (rows.length < w.y + w.h) rows.push(px);
+    }
+    return { rows, at };
+  }
+  const draw = (band: Widget[], from: number, to: number) => {
+    const one = band.every((w) => w.y === from && w.y + w.h === to && (flows(w) || empty.has(w.id)));
+    const first = rows.length + 1;
+    for (const w of band) at.set(w.id, one ? { row: first, span: 1, fits: true } : { row: first + w.y - from, span: w.h, fits: false });
+    if (one) rows.push("auto");
+    else for (let i = from; i < to; i++) rows.push(px);
+  };
+  let band: Widget[] = [];
+  let end = 0;
+  for (const w of readingOrder(widgets)) {
+    if (band.length && w.y >= end) {
+      draw(band, band[0].y, end);
+      band = [];
+    }
+    end = band.length ? Math.max(end, w.y + w.h) : w.y + w.h;
+    band.push(w);
+  }
+  if (band.length) draw(band, band[0].y, end);
+  return { rows, at };
+}
+
+/** How much room the grid has: for its twelve columns, for two widgets side by side, or for one. */
+export type GridRoom = "wide" | "pair" | "one";
+/** From the grid's own width, not the window's: the open sidebar takes a quarter of a tablet's. */
+export const gridRoom = (width: number): GridRoom => (width >= 760 ? "wide" : width >= 480 ? "pair" : "one");
+
+/**
+ * The widgets that take a whole row where only two fit side by side, in reading order: the ones wider than half the
+ * grid, and one that would otherwise sit alone beside a hole.
+ */
+export function wholeRows(widgets: readonly Widget[]): Set<string> {
+  const whole = new Set<string>();
+  let waiting: string | null = null;
+  for (const w of readingOrder(widgets)) {
+    if (w.w > 6) {
+      whole.add(w.id);
+      if (waiting) whole.add(waiting);
+      waiting = null;
+    } else waiting = waiting ? null : w.id;
+  }
+  if (waiting) whole.add(waiting);
+  return whole;
+}
+
 /** A copy's title, within the 120 characters a title may have. */
 export const copyTitle = (title: string): string => `Copy of ${title}`.slice(0, 120);
 
@@ -1046,7 +1186,8 @@ export function formatValue(v: QueryValue, format?: "number" | "percent" | "byte
   if (n == null) return v == null ? "Unknown" : String(v);
   if (format === "percent") return pct(n);
   if (format === "bytes") return formatBytes(n);
-  return num(n);
+  // A mean of 49.26667 reads as 49.3; below 1 the decimals are what the number says.
+  return num(Math.abs(n) >= 1 ? Math.round(n * 10) / 10 : n);
 }
 
 /** A time axis value in milliseconds: a date at local midnight (so it is drawn on its own day), a timestamp as the instant it is. */
@@ -1074,10 +1215,15 @@ export const MAX_COLOURED = 6;
 const SEVERITY_KEYS: readonly string[] = [...SEVERITIES, "unknown"];
 export const OTHER_KEY = "\u0000other";
 
-/** What a series or slice is called: a severity's or platform's own label, else its key. */
+/** The fields a triage change can be of (triage_events.field), as the Triaged page names them. */
+const TRIAGE_FIELDS: Record<string, string> = { status: "Status", owner: "Owner", note: "Note", due_date: "Due date", accept_until: "Accepted until" };
+
+/** What a series, slice or bar is called: a severity's, status's, platform's or triage field's own label, else its key. */
 export function seriesName(key: string): string {
   if (key === OTHER_KEY) return "Other";
   if (key === "unknown") return "Unknown";
+  if ((TRIAGE_STATUSES as readonly string[]).includes(key)) return STATUS_LABEL[key as keyof typeof STATUS_LABEL];
+  if (Object.hasOwn(TRIAGE_FIELDS, key)) return TRIAGE_FIELDS[key];
   if ((SEVERITIES as readonly string[]).includes(key)) return SEVERITY_LABEL[key as keyof typeof SEVERITY_LABEL];
   if (isProvider(key)) return PROVIDER_INFO[key].label;
   return key;
@@ -1169,7 +1315,12 @@ export function chartData(
   const totals = [...raw].map(([key, m]) => ({ key, total: [...m.values()].reduce<number>((t, v) => t + Math.abs(v ?? 0), 0) }));
   const { coloured, folded } = colourOrder(totals, palette);
   const line = (key: string) => order.map((i) => raw.get(key)?.get(i) ?? null);
-  const series: ChartSeries[] = coloured.map(({ key, color }) => ({ key, name: wideKeys.get(key) ?? seriesName(key), color, values: line(key) }));
+  const series: ChartSeries[] = coloured.map(({ key, color }) => ({
+    key,
+    name: wideKeys.has(key) ? columnLabel(wideKeys.get(key)!) : seriesName(key),
+    color,
+    values: line(key),
+  }));
   if (folded.length)
     series.push({
       key: OTHER_KEY,

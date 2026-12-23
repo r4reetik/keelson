@@ -1979,7 +1979,7 @@ describe("the writer's edge cases: a stop mid-move, a failing projector, a start
       );
     const first = status();
     for (const table of ["image_runtimes", "image_components", "image_vulnerabilities", "image_secrets"])
-      assert.equal(first[table], "partial: 2 images not read yet, 0 couldn't be read", `${table} after the first scan`);
+      assert.equal(first[table], "partial: 2 images not read yet", `${table} after the first scan`);
     // The next scan lists the same image, read before: its unit isn't projected again, and its tables still say what is missing.
     scan(w, "161600001616", [], { images: [image], waiting: 2, cached: true });
     h.change({ kind: "scan", accountId: "161600001616" });

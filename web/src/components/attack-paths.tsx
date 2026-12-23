@@ -157,6 +157,9 @@ function FootholdCard({ id, holds, box }: { id: string; holds: Foothold[]; box: 
   );
 }
 
+/** Kumo's badge keeps to one line however narrow its place is, and runs out of it; in a step's box a long label wraps. */
+const FITS = "max-w-full whitespace-normal";
+
 /**
  * The chain, one box per step, with arrows between: wraps on a narrow screen. With the path's ways in, each badge is a
  * link to what it stands for and shows it on hover and on focus; one card for the chain, drawn only while it shows.
@@ -175,11 +178,12 @@ export function AttackChainSteps({ steps, footholds }: { steps: AttackStep[]; fo
   return (
     <ol className="m-0 flex list-none flex-wrap items-stretch gap-y-2 p-0" aria-label="The path, step by step">
       {steps.map((s, i) => (
-        <li key={`${s.role}${i}`} className="flex items-center">
+        <li key={`${s.role}${i}`} className="flex max-w-full min-w-0 items-center">
           {i > 0 && <ArrowRightIcon size={14} className="mx-1.5 shrink-0 text-kumo-subtle" aria-hidden />}
           <span
             className={cn(
-              "flex max-w-64 flex-col rounded-md px-2.5 py-1.5 ring ring-kumo-hairline",
+              // The surface and edge "How it is reached" gives its boxes, so a step keeps its outline on a row that is pointed at.
+              "flex max-w-72 min-w-0 flex-col rounded-md bg-kumo-base px-2.5 py-1.5 ring ring-kumo-line",
               s.role === "thing" && "ring-kumo-danger",
               s.role === "impact" && "bg-kumo-tint",
             )}
@@ -194,12 +198,12 @@ export function AttackChainSteps({ steps, footholds }: { steps: AttackStep[]; fo
               </span>
             )}
             {s.footholds.length > 0 && (
-              <span className="mt-1 flex flex-wrap gap-1">
+              <span className="mt-1 flex min-w-0 flex-wrap gap-1">
                 {s.footholds.map((b) => {
                   const holds = holdsOf(b);
                   if (!holds.length)
                     return (
-                      <Badge key={b.kind} variant="error">
+                      <Badge key={b.kind} variant="error" className={FITS}>
                         {b.label}
                       </Badge>
                     );
@@ -211,14 +215,16 @@ export function AttackChainSteps({ steps, footholds }: { steps: AttackStep[]; fo
                       variant="plain"
                       href={footholdHref(holds[0])}
                       // Above a row that is a link of its own (the Overview's), so the badge takes its own click.
-                      className="relative z-[1] inline-flex rounded-full hover:ring-2 hover:ring-kumo-danger focus-visible:ring-2 focus-visible:ring-kumo-danger"
+                      className="relative z-[1] inline-flex max-w-full rounded-full hover:ring-2 hover:ring-kumo-danger focus-visible:ring-2 focus-visible:ring-kumo-danger"
                       aria-describedby={shown?.badge === badge ? id : undefined}
                       onPointerEnter={(e) => e.pointerType !== "touch" && show(e)}
                       onPointerLeave={() => setShown(null)}
                       onFocus={show}
                       onBlur={() => setShown(null)}
                     >
-                      <Badge variant="error">{b.label}</Badge>
+                      <Badge variant="error" className={FITS}>
+                        {b.label}
+                      </Badge>
                     </Link>
                   );
                 })}

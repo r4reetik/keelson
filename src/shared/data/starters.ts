@@ -1,8 +1,9 @@
 // The built-in dashboards: examples every user sees, served as `builtin:<slug>`
 // and copied to make one's own. They use only SQL both backends read the same way and
 // the portable helpers (helpers.ts), leave out `info` wherever the Overview does, count "open"
-// with `is_open`, and select every column they sort by. Each stays small: an example to
-// copy, not a page. test/data-starters.test.ts runs every widget on both backends.
+// with `is_open`, and select every column they sort by. Each opens with a row of numbers,
+// as the Overview does, and stays small: an example to copy, not a page.
+// test/data-starters.test.ts runs every widget on both backends.
 
 import type { DashboardDefinition, Widget } from "./dashboard.ts";
 
@@ -17,6 +18,10 @@ export interface StarterDashboard {
 const sql = (...lines: string[]): string => lines.join("\n");
 const dashboard = (widgets: Widget[]): DashboardDefinition => ({ format: 1, params: [], widgets });
 
+/** The numbers a dashboard opens with, side by side. A column called note is the line under the number, and href where it leads. */
+const numbers = (...tiles: { id: string; title: string; sql: string }[]): Widget[] =>
+  tiles.map((t, i) => ({ id: t.id, kind: "number", title: t.title, x: (12 / tiles.length) * i, y: 0, w: 12 / tiles.length, h: 2, sql: t.sql }));
+
 /** Not scanned in two days: the same test the entities starter and the coverage starter use. */
 const NOT_SCANNED_LATELY = "(a.latest_scan_at IS NULL OR utc_day(a.latest_scan_at) < days_ago(2))";
 
@@ -26,12 +31,54 @@ export const STARTERS: readonly StarterDashboard[] = [
     title: "Posture",
     description: "Scores, open findings by severity and category, and critical and high findings over the last 90 days.",
     definition: dashboard([
+      // The Overview's own numbers: test/data-parity.test.ts checks that they stay the same.
+      ...numbers(
+        {
+          id: "score",
+          title: "Mean score",
+          sql: sql(
+            "SELECT avg(a.score) AS score,",
+            "  CASE count(*) WHEN 1 THEN '1 account' ELSE count(*) || ' accounts' END AS note",
+            "FROM accounts a",
+            "WHERE a.score IS NOT NULL",
+          ),
+        },
+        {
+          id: "critical-high",
+          title: "Critical and high",
+          sql: sql(
+            "SELECT count(*) AS findings,",
+            "  count(CASE WHEN f.severity = 'critical' THEN 1 END) || ' critical, ' || count(CASE WHEN f.severity = 'high' THEN 1 END) || ' high' AS note,",
+            "  '/findings?severity=critical,high' AS href",
+            "FROM findings f",
+            "WHERE f.is_open AND f.severity IN ('critical', 'high')",
+          ),
+        },
+        {
+          id: "overdue",
+          title: "Overdue",
+          sql: sql(
+            "SELECT count(*) AS findings, 'Past their due date or SLA' AS note, '/findings?status=overdue' AS href",
+            "FROM findings f",
+            "WHERE f.overdue",
+          ),
+        },
+        {
+          id: "unowned",
+          title: "Without an owner",
+          sql: sql(
+            "SELECT count(*) AS findings, 'Critical and high findings' AS note, '/findings?status=unowned&severity=critical,high' AS href",
+            "FROM findings f",
+            "WHERE f.is_open AND f.severity IN ('critical', 'high') AND f.owner IS NULL",
+          ),
+        },
+      ),
       {
         id: "scores",
         kind: "bar",
         title: "Score by account",
         x: 0,
-        y: 0,
+        y: 2,
         w: 6,
         h: 4,
         options: { horizontal: true },
@@ -42,7 +89,7 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "donut",
         title: "Open findings by severity",
         x: 6,
-        y: 0,
+        y: 2,
         w: 6,
         h: 4,
         sql: sql(
@@ -58,7 +105,7 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "line",
         title: "Critical and high findings over time",
         x: 0,
-        y: 4,
+        y: 6,
         w: 12,
         h: 4,
         // Each account's standing scan for the day (account_days carries the last scan forward), on days every account
@@ -83,7 +130,7 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "bar",
         title: "Open findings by category and platform",
         x: 0,
-        y: 8,
+        y: 10,
         w: 12,
         h: 5,
         options: { stacked: true, horizontal: true },
@@ -103,36 +150,33 @@ export const STARTERS: readonly StarterDashboard[] = [
     description:
       "What the internet reaches: the attack paths into it, workloads running exploited vulnerabilities, open findings on what anyone can reach, rules open to unnamed ranges, and sign-ins a direct request skips.",
     definition: dashboard([
-      {
-        id: "public-resources",
-        kind: "number",
-        title: "Internet-facing resources",
-        x: 0,
-        y: 0,
-        w: 4,
-        h: 2,
-        sql: sql("SELECT count(*) AS resources", "FROM resources r", "WHERE r.internet_facing"),
-      },
-      {
-        id: "public-workloads",
-        kind: "number",
-        title: "Internet-facing workloads",
-        x: 4,
-        y: 0,
-        w: 4,
-        h: 2,
-        sql: sql("SELECT count(*) AS workloads", "FROM workloads w", "WHERE w.internet_facing"),
-      },
-      {
-        id: "things-reached",
-        kind: "number",
-        title: "Things the internet reaches",
-        x: 8,
-        y: 0,
-        w: 4,
-        h: 2,
-        sql: sql("SELECT count(*) AS things", "FROM thing_reach t", "WHERE t.verdict = 'internet'"),
-      },
+      ...numbers(
+        {
+          id: "attack-path-count",
+          title: "Attack paths",
+          sql: sql(
+            "SELECT count(*) AS paths,",
+            "  count(CASE WHEN p.rating IN ('critical', 'high') THEN 1 END) || ' critical or high' AS note,",
+            "  '/attack-paths' AS href",
+            "FROM attack_paths p",
+          ),
+        },
+        {
+          id: "things-reached",
+          title: "Reached from the internet",
+          sql: sql("SELECT count(*) AS things, 'Everything on the map' AS note, '/map' AS href", "FROM thing_reach t", "WHERE t.verdict = 'internet'"),
+        },
+        {
+          id: "public-resources",
+          title: "Internet-facing resources",
+          sql: sql("SELECT count(*) AS resources, 'Cloud resources' AS note, '/resources' AS href", "FROM resources r", "WHERE r.internet_facing"),
+        },
+        {
+          id: "public-workloads",
+          title: "Internet-facing workloads",
+          sql: sql("SELECT count(*) AS workloads, 'Services, functions and containers' AS note", "FROM workloads w", "WHERE w.internet_facing"),
+        },
+      ),
       {
         id: "attack-paths",
         kind: "table",
@@ -140,13 +184,13 @@ export const STARTERS: readonly StarterDashboard[] = [
         x: 0,
         y: 2,
         w: 12,
-        h: 4,
+        h: 5,
         sql: sql(
-          "SELECT p.rating, t.name AS thing, p.title, p.route, w.check_id, w.title AS way_in, severity_rank(p.rating) AS rating_order",
+          "SELECT p.rating, p.title AS attack_path, p.route,",
+          "  (SELECT count(*) FROM attack_path_ways_in w WHERE w.account_id = p.account_id AND w.thing_key = p.thing_key) AS ways_in,",
+          "  severity_rank(p.rating) AS rating_order",
           "FROM attack_paths p",
-          "JOIN thing_reach t ON t.account_id = p.account_id AND t.thing_key = p.thing_key",
-          "LEFT JOIN attack_path_ways_in w ON w.account_id = p.account_id AND w.thing_key = p.thing_key",
-          "ORDER BY rating_order DESC, thing, way_in",
+          "ORDER BY rating_order DESC, attack_path, p.route",
         ),
       },
       {
@@ -154,18 +198,18 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "table",
         title: "Internet-facing workloads running an image with a known exploited vulnerability",
         x: 0,
-        y: 6,
+        y: 7,
         w: 12,
         h: 4,
         sql: sql(
-          "SELECT DISTINCT w.name AS workload, w.kind, h.hostname, v.vuln_id, i.image_repository",
+          "SELECT DISTINCT w.name AS workload, w.kind, h.hostname, v.vuln_id AS vulnerability, i.image_repository",
           "FROM workloads w",
           "JOIN workload_containers c ON c.account_id = w.account_id AND c.workload_key = w.workload_key",
           "JOIN images i ON i.account_id = c.image_account_id AND i.image_key = c.image_key AND i.entity_id = w.entity_id",
           "JOIN image_vulnerabilities v ON v.account_id = i.account_id AND v.image_key = i.image_key",
           "LEFT JOIN workload_hosts h ON h.account_id = w.account_id AND h.workload_key = w.workload_key",
           "WHERE w.internet_facing AND v.kev",
-          "ORDER BY w.name, h.hostname",
+          "ORDER BY workload, h.hostname, vulnerability, i.image_repository",
         ),
       },
       {
@@ -173,7 +217,7 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "table",
         title: "Open findings on what the internet reaches",
         x: 0,
-        y: 10,
+        y: 11,
         w: 12,
         h: 4,
         sql: sql(
@@ -191,7 +235,7 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "table",
         title: "Rules that let in public ranges nobody named",
         x: 0,
-        y: 14,
+        y: 15,
         w: 12,
         h: 4,
         sql: sql(
@@ -207,7 +251,7 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "table",
         title: "Hostnames whose targets can be reached directly, skipping a load balancer's sign-in",
         x: 0,
-        y: 18,
+        y: 19,
         w: 12,
         h: 4,
         sql: sql(
@@ -224,12 +268,51 @@ export const STARTERS: readonly StarterDashboard[] = [
     title: "Supply chain",
     description: "Exploited vulnerabilities in both code and images, the repositories behind vulnerable images in use, and vulnerable packages by ecosystem.",
     definition: dashboard([
+      ...numbers(
+        {
+          id: "vulnerable-packages",
+          title: "Vulnerable packages",
+          sql: sql(
+            "SELECT count(DISTINCT d.package_key) AS packages, 'In your repositories' AS note, '/dependencies' AS href",
+            "FROM dependencies d",
+            "WHERE d.vulns > 0",
+          ),
+        },
+        {
+          id: "exploited-in-code",
+          title: "Exploited in code",
+          sql: sql(
+            "SELECT count(DISTINCT COALESCE(dv.cve, dv.vuln_id)) AS vulnerabilities, 'Known exploited vulnerabilities' AS note",
+            "FROM dependency_vulnerabilities dv",
+            "WHERE dv.kev",
+          ),
+        },
+        {
+          id: "exploited-in-images",
+          title: "Exploited in images in use",
+          sql: sql(
+            "SELECT count(DISTINCT COALESCE(iv.cve, iv.vuln_id)) AS vulnerabilities, 'Known exploited vulnerabilities' AS note",
+            "FROM image_vulnerabilities iv",
+            "JOIN images i ON i.account_id = iv.account_id AND i.image_key = iv.image_key",
+            "WHERE iv.kev AND i.use <> 'stored'",
+          ),
+        },
+        {
+          id: "images-past-support",
+          title: "Images past support",
+          sql: sql(
+            "SELECT count(*) AS images, 'In use, with no more fixes coming' AS note, '/images' AS href",
+            "FROM images i",
+            "WHERE i.os_eol AND i.use <> 'stored'",
+          ),
+        },
+      ),
       {
         id: "by-ecosystem",
         kind: "bar",
         title: "Vulnerable packages by ecosystem",
         x: 0,
-        y: 0,
+        y: 2,
         w: 12,
         h: 4,
         options: { stacked: true },
@@ -246,7 +329,7 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "table",
         title: "Packages with a known exploited vulnerability in both code and images",
         x: 0,
-        y: 4,
+        y: 6,
         w: 12,
         h: 4,
         sql: sql(
@@ -264,7 +347,7 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "table",
         title: "Repositories that build images in use with fixable critical vulnerabilities",
         x: 0,
-        y: 8,
+        y: 10,
         w: 12,
         h: 4,
         sql: sql(
@@ -283,16 +366,44 @@ export const STARTERS: readonly StarterDashboard[] = [
     title: "Triage",
     description: "Overdue findings and who owns them, open findings by status, and what changed in triage over the last 30 days.",
     definition: dashboard([
-      {
-        id: "overdue",
-        kind: "number",
-        title: "Overdue findings",
-        x: 0,
-        y: 0,
-        w: 3,
-        h: 2,
-        sql: sql("SELECT count(*) AS findings", "FROM findings f", "WHERE f.overdue"),
-      },
+      ...numbers(
+        {
+          id: "overdue",
+          title: "Overdue",
+          sql: sql(
+            "SELECT count(*) AS findings, 'Past their due date or SLA' AS note, '/findings?status=overdue' AS href",
+            "FROM findings f",
+            "WHERE f.overdue",
+          ),
+        },
+        {
+          id: "unowned",
+          title: "Without an owner",
+          sql: sql(
+            "SELECT count(*) AS findings, 'Critical and high findings' AS note, '/findings?status=unowned&severity=critical,high' AS href",
+            "FROM findings f",
+            "WHERE f.is_open AND f.severity IN ('critical', 'high') AND f.owner IS NULL",
+          ),
+        },
+        {
+          id: "in-progress",
+          title: "In progress",
+          sql: sql(
+            "SELECT count(*) AS findings, 'Someone is working on them' AS note, '/findings?status=in_progress' AS href",
+            "FROM findings f",
+            "WHERE f.status = 'in_progress'",
+          ),
+        },
+        {
+          id: "accepted",
+          title: "Accepted risk",
+          sql: sql(
+            "SELECT count(*) AS findings, 'Not fixed, by decision' AS note, '/findings?status=accepted' AS href",
+            "FROM findings f",
+            "WHERE f.status = 'accepted'",
+          ),
+        },
+      ),
       {
         id: "by-owner",
         kind: "bar",
@@ -351,28 +462,39 @@ export const STARTERS: readonly StarterDashboard[] = [
     description:
       "Accounts that haven't been scanned lately, data sources the latest scans couldn't read, and the tables that are partial or unknown because of them.",
     definition: dashboard([
-      {
-        id: "stale",
-        kind: "number",
-        title: "Scheduled accounts without a scan in two days",
-        x: 0,
-        y: 0,
-        w: 4,
-        h: 2,
+      ...numbers(
         // Only scheduled accounts: the others are scanned when someone asks. The note says when the daily scan is off.
-        sql: sql(
-          "SELECT",
-          `  (SELECT count(*) FROM accounts a WHERE a.scheduled AND ${NOT_SCANNED_LATELY}) AS accounts,`,
-          "  (SELECT CASE WHEN s.schedule_enabled THEN NULL ELSE 'The daily scan is turned off in Settings.' END FROM settings s) AS note",
-        ),
-      },
+        {
+          id: "stale",
+          title: "Not scanned in two days",
+          sql: sql(
+            "SELECT",
+            `  (SELECT count(*) FROM accounts a WHERE a.scheduled AND ${NOT_SCANNED_LATELY}) AS accounts,`,
+            "  (SELECT CASE WHEN s.schedule_enabled THEN 'Accounts on the daily scan' ELSE 'The daily scan is turned off in Settings.' END FROM settings s) AS note",
+          ),
+        },
+        {
+          id: "unread-count",
+          title: "Data sources not read",
+          sql: sql("SELECT count(*) AS data_sources, 'By the latest scan of each account' AS note", "FROM coverage c", "WHERE NOT c.ok"),
+        },
+        {
+          id: "limited-accounts",
+          title: "Accounts with something missing",
+          sql: sql(
+            "SELECT count(DISTINCT t.account_id) AS accounts, 'At least one table is partial or unknown' AS note",
+            "FROM table_status t",
+            "WHERE t.state <> 'read'",
+          ),
+        },
+      ),
       {
         id: "stale-list",
         kind: "table",
-        title: "Which ones",
-        x: 4,
-        y: 0,
-        w: 8,
+        title: "Scheduled accounts without a scan in two days",
+        x: 0,
+        y: 2,
+        w: 12,
         h: 3,
         sql: sql(
           "SELECT a.display_name AS account, a.platform, a.latest_scan_at",
@@ -386,15 +508,15 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "table",
         title: "Data sources the latest scans couldn't read",
         x: 0,
-        y: 3,
+        y: 5,
         w: 12,
         h: 4,
         sql: sql(
-          "SELECT a.display_name AS account, c.platform, c.label, c.http_status, c.message",
+          "SELECT a.display_name AS account, c.platform, c.label AS data_source, c.message AS why",
           "FROM coverage c",
           "JOIN accounts a ON a.account_id = c.account_id",
           "WHERE NOT c.ok",
-          "ORDER BY account, c.label",
+          "ORDER BY account, data_source, why",
         ),
       },
       {
@@ -402,11 +524,11 @@ export const STARTERS: readonly StarterDashboard[] = [
         kind: "table",
         title: "Tables that are partial or unknown, by account",
         x: 0,
-        y: 7,
+        y: 9,
         w: 12,
         h: 4,
         sql: sql(
-          "SELECT a.display_name AS account, t.platform, t.table_name, t.state, t.reason",
+          "SELECT a.display_name AS account, t.platform, t.table_name, t.state, t.reason AS why",
           "FROM table_status t",
           "JOIN accounts a ON a.account_id = t.account_id",
           "WHERE t.state <> 'read'",

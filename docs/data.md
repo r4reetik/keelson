@@ -2342,7 +2342,7 @@ Functions that read the same on SQLite and PostgreSQL. Booleans come back as 0 o
 
 - **NULL means Keelson couldn't tell**, unless the column says otherwise: every nullable column's meaning says what its NULL is. Columns whose NULL means there is none (an alias nobody set, a triage never made) say so. Keelson never stores an unknown as false, 0 or empty: `false` and `0` mean the platform said so.
 - **A list a scan couldn't read in full isn't empty.** The table then has no rows for that account, and `table_status` says `unknown` with the reason, so `count(*) = 0` and "couldn't read" can be told apart. `partial` means some of it was read (a region that refused the credential, images not read yet).
-- **Every result says what it read**: for each table, how many accounts in view it applies to and how many were unknown or partial, with a note naming them, and which accounts' latest scans aren't in the data store yet. Dashboards show the same on every widget.
+- **Every result says what it read**: for each table, how many accounts in view it applies to and how many were unknown or partial, with a note naming them, and which accounts' latest scans aren't in the data store yet. A dashboard says it once above its widgets, with a list of the accounts, reasons and tables, and a widget that leaves accounts out says how many it covers.
 - **JSON columns hold small lists that are shown**, always an array (`[]` when the platform said there were none) or NULL when unknown. What you join or filter on is in a child table instead.
 - **Empty text is a value**, used only where a column's meaning says so.
 

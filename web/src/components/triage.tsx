@@ -88,7 +88,7 @@ export function FindingHeader({ f, actions, hideTitle }: { f: Finding; actions?:
           {f.zone && f.zone !== f.resource ? ` · ${f.zone}` : ""}
         </p>
         {(session.accounts?.length || 0) > 1 && (
-          <p className="mt-0.5 text-sm text-kumo-subtle">
+          <p className="mt-0.5 text-sm text-kumo-subtle [overflow-wrap:anywhere]">
             <AccountName name={f.account} provider={f.provider} />
             {f.entity ? ` · ${f.entity}` : ""}
           </p>

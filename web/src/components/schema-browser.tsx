@@ -209,7 +209,7 @@ export function SchemaBrowser({
   const groups = GROUP_ORDER.map((g) => ({ g, rows: shown.filter((t) => t.group === g) })).filter((x) => x.rows.length);
   return (
     <div className={cn("flex min-h-0 flex-col gap-3", className)}>
-      <SearchBox placeholder="Search tables and columns" value={q} onChange={setQ} className="sm:w-full" />
+      <SearchBox placeholder="Search tables and columns" value={q} onChange={setQ} className="shrink-0 sm:w-full" />
       {error ? (
         <p className="m-0 text-sm text-kumo-danger">{error.message}</p>
       ) : !schema ? (

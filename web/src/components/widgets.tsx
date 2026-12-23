@@ -5,11 +5,13 @@
 // drawn here; charts come from widget-charts.tsx, loaded only when a dashboard has one.
 // A widget says what limits its result: an account table that doesn't apply to the
 // view, one that couldn't be read, a parameter to fill in, or a result that fits no chart.
+// A card's parts fill it by flex, and a chart measures the room it is left, so nothing
+// here knows how tall a title strip is.
 
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Dialog, DropdownMenu, Link, SkeletonLine, cn, useKumoToastManager } from "@cloudflare/kumo";
 import { ArrowSquareOutIcon, CodeIcon, CopyIcon, DotsThreeIcon, DownloadSimpleIcon, WarningIcon } from "@phosphor-icons/react";
-import type { ParamDef, QueryParamValue, QueryResult } from "../../../src/shared/data/api.ts";
+import type { ParamDef, QueryNote, QueryParamValue, QueryResult } from "../../../src/shared/data/api.ts";
 import { columnTypes, widgetShape, type Widget, type WidgetShape } from "../../../src/shared/data/dashboard.ts";
 import { safeHref } from "../../../src/shared/data/links.ts";
 import { type HttpError, navigate, num } from "../lib.ts";
@@ -22,9 +24,9 @@ import {
   formatValue,
   handOff,
   isAbort,
+  limitsOf,
   messageOf,
   missingText,
-  noteKey,
   numberOf,
   paramsToUrl,
   parseMarkup,
@@ -34,23 +36,18 @@ import {
   widgetFileName,
   widgetLimit,
   type Inline,
+  type Limit,
   type widgetQueue,
 } from "../lib/query.ts";
+import { useShell } from "../shell.tsx";
+import { MoreLink, type FullList } from "./full-list.tsx";
 import { Card, DialogHeader, Stat } from "./ui.tsx";
-import { NoteLine, ResultTable, type ShownError } from "./query-results.tsx";
+import { ResultTable, type ShownError } from "./query-results.tsx";
 import { ProblemsBanner, usedParams } from "./saved-dialogs.tsx";
 import { copyText } from "./selection.tsx";
 import { SqlEditor } from "./sql-editor.tsx";
 
 const WidgetChart = lazy(() => import("./widget-charts.tsx").then((m) => ({ default: m.WidgetChart })));
-
-/** The grid: 80 px rows with 16 px between them. */
-export const ROW_PX = 80;
-export const GAP_PX = 16;
-export const widgetHeight = (h: number): number => h * ROW_PX + (h - 1) * GAP_PX;
-/** A card's title strip, and the padding around a card's body. */
-const STRIP_PX = 48;
-const PAD_PX = 32;
 
 export type Queue = ReturnType<typeof widgetQueue>;
 
@@ -66,8 +63,6 @@ export interface WidgetEnv {
   values: Record<string, QueryParamValue>;
   /** Changes on Refresh and when the data store moves on: every widget runs again. */
   runKey: number;
-  /** The notes the dashboard shows once, under its parameters. */
-  shared: ReadonlySet<string>;
   /** The dashboard's title, for file names. */
   dashboard: string;
   onResult: (id: string, result: QueryResult | null) => void;
@@ -224,7 +219,7 @@ export function TextBody({ text }: { text: string }) {
 function Quiet({ children, tone = "subtle" }: { children: ReactNode; tone?: "subtle" | "danger" }) {
   return (
     <div
-      className={cn("flex h-full min-h-12 items-center justify-center px-3 text-center text-sm", tone === "danger" ? "text-kumo-danger" : "text-kumo-subtle")}
+      className={cn("flex min-h-12 flex-1 items-center justify-center px-3 text-center text-sm", tone === "danger" ? "text-kumo-danger" : "text-kumo-subtle")}
     >
       <div className="max-w-md">{children}</div>
     </div>
@@ -263,11 +258,65 @@ function Skeleton() {
   );
 }
 
-/** "Partial: 3 of 5 accounts", when some of the accounts a widget reads weren't fully read. */
-function partialText(result: QueryResult | null): string | null {
+/** Every account and entity some results leave something out for, with why. */
+function limitsList(title: string, notes: readonly QueryNote[], canWatch: boolean): FullList<Limit> {
+  return {
+    title,
+    description: "The accounts and entities these results leave something out for, and the tables of the SQL data that lack it.",
+    noun: ["limit", "limits"],
+    columns: [
+      { label: "Name", value: (l) => l.name, copy: { label: "Names", what: ["name", "names"] } },
+      { label: "Kind", value: (l) => l.kind, csvOnly: true },
+      {
+        label: "Why",
+        value: (l) => l.why,
+        cell: (l) =>
+          l.watch != null && canWatch ? (
+            <>
+              {l.why} <Link href={`/accounts/add/internet?entity=${l.watch}`}>Watch from the internet</Link>
+            </>
+          ) : (
+            l.why
+          ),
+      },
+      { label: "Tables", value: (l) => l.tables, className: "align-top text-sm text-kumo-subtle" },
+    ],
+    rows: limitsOf(notes),
+    keyOf: (l) => `${l.kind}:${l.name}:${l.why}`,
+    file: "keelson-dashboard-limits",
+  };
+}
+
+/** Opens what limits some results, in full: a widget's, or the whole dashboard's. */
+export function LimitsLink({ notes, title, children, className }: { notes: readonly QueryNote[]; title: string; children: ReactNode; className?: string }) {
+  const { can } = useShell();
+  return (
+    <MoreLink className={className} list={() => limitsList(title, notes, can("accounts"))}>
+      {children}
+    </MoreLink>
+  );
+}
+
+/** "3 of 5 accounts" in a widget's title line, when the rest weren't fully read: it opens which, and why. */
+function PartialMark({ widget, result }: { widget: Widget; result: QueryResult | null }) {
   if (!result) return null;
   const cov = coverageOf(result);
-  return cov.partial && !cov.notRead && !cov.notApplicable ? `Partial: ${num(cov.partial.read)} of ${num(cov.partial.of)} accounts` : null;
+  if (!cov.partial || cov.notRead || cov.notApplicable) return null;
+  const text = `${num(cov.partial.read)} of ${num(cov.partial.of)} accounts`;
+  const mark = (
+    <span className="inline-flex items-center gap-1 text-xs font-normal whitespace-nowrap text-kumo-subtle">
+      <WarningIcon className="shrink-0 text-kumo-warning" aria-hidden />
+      <span className="sr-only">Read in full for </span>
+      {text}
+    </span>
+  );
+  // A table read in part without a note to say why has nothing to open.
+  if (!result.notes.length) return mark;
+  return (
+    <LimitsLink notes={result.notes} title={`What limits ${widget.title || "this widget"}`} className="no-underline hover:underline">
+      {mark}
+    </LimitsLink>
+  );
 }
 
 // ── The widget's body ───────────────────────────────────────────────────────────
@@ -275,8 +324,8 @@ function partialText(result: QueryResult | null): string | null {
 /** A table widget's rows start over with each new result. */
 const runKeyOf = (widget: Widget, result: QueryResult) => `${widget.id}:${result.freshness.version}:${result.elapsedMs}`;
 
-/** A widget's result, drawn as its kind and shape say; shared by the dashboard and the Edit widget preview. */
-export function WidgetBody({ widget, run, height }: { widget: Widget; run: WidgetRun; height: number }) {
+/** A widget's result, drawn as its kind and shape say, in a column that gives it its height; shared by the dashboard and the Edit widget preview. */
+export function WidgetBody({ widget, run }: { widget: Widget; run: WidgetRun }) {
   const sql = widget.sql ?? "";
   const result = run.result;
   const types = useMemo(() => (result ? columnTypes(result.columns, result.rows, widget.options?.types) : []), [result, widget.options?.types]);
@@ -290,19 +339,25 @@ export function WidgetBody({ widget, run, height }: { widget: Widget; run: Widge
   if (!result) return <Skeleton />;
   if (!shape) return null;
   if ("problem" in shape) return <Quiet>{shape.problem}</Quiet>;
-  const dim = run.running ? "opacity-60 transition-opacity" : "transition-opacity";
+  const dim = cn("transition-opacity", run.running && "opacity-60");
   if (shape.kind === "table")
     return (
-      <div className={cn("h-full overflow-auto", dim)}>
-        <ResultTable result={result} runKey={runKeyOf(widget, result)} name={widget.title || "widget"} scope={run.scope ?? undefined} />
-      </div>
+      <ResultTable
+        result={result}
+        runKey={runKeyOf(widget, result)}
+        name={widget.title || "widget"}
+        scope={run.scope ?? undefined}
+        embedded
+        columns={shape.columns}
+        className={dim}
+      />
     );
   // A number is a Stat of its own, with its title and menu in it: NumberStat.
   if (shape.kind === "number") return null;
   return (
-    <div className={dim}>
-      <Suspense fallback={<div style={{ height }} />}>
-        <WidgetChart title={widget.title} result={result} shape={shape} types={types} options={widget.options} height={height} />
+    <div className={cn("flex min-h-0 flex-1 flex-col", dim)}>
+      <Suspense fallback={<Skeleton />}>
+        <WidgetChart title={widget.title} result={result} shape={shape} types={types} options={widget.options} />
       </Suspense>
     </div>
   );
@@ -310,21 +365,28 @@ export function WidgetBody({ widget, run, height }: { widget: Widget; run: Widge
 
 /** A number's value as its format says, linked when its row says where it leads, and its caption and note for under it. */
 function numberParts(
+  title: string,
   result: QueryResult,
   shape: Extract<WidgetShape, { kind: "number" }>,
   format: "number" | "percent" | "bytes" | undefined,
   running: boolean,
-): { value: ReactNode; note: ReactNode } {
+): { value: ReactNode; note: ReactNode; leads: boolean } {
   const row = result.rows[0];
   const text = formatValue(row[shape.value], format);
   const caption = shape.label != null && row[shape.label] != null ? String(row[shape.label]) : null;
   const note = shape.note != null && row[shape.note] != null ? String(row[shape.note]) : null;
   const href = shape.href != null ? safeHref(row[shape.href]) : null;
+  // The number is the tile's link, stretched over it, so the whole tile leads there as the Overview's tiles do.
+  const name = `${title}: ${text}`;
+  const over =
+    "no-underline! after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-kumo-brand focus-visible:after:ring-inset";
   const linked =
     href?.kind === "app" ? (
-      <Link href={href.path}>{text}</Link>
+      <Link variant="current" href={href.path} aria-label={name} className={over}>
+        {text}
+      </Link>
     ) : href?.kind === "external" ? (
-      <Link href={href.url} target="_blank" rel="noopener noreferrer">
+      <Link variant="current" href={href.url} target="_blank" rel="noopener noreferrer" aria-label={name} className={over}>
         {text}
       </Link>
     ) : (
@@ -334,6 +396,7 @@ function numberParts(
   // built from what the query read, and the dashboard's author may not be the one who clicks it.
   const away = href?.kind === "external" ? href.host : null;
   return {
+    leads: href != null,
     value: (
       <span className={cn("transition-opacity", running && "opacity-60")} title={numberOf(row[shape.value]) == null ? undefined : String(row[shape.value])}>
         {linked}
@@ -369,6 +432,7 @@ export function NumberStat({ widget, run, actions, markers }: { widget: Widget; 
   let value: ReactNode;
   let note: ReactNode;
   let body: ReactNode = null;
+  let leads = false;
   if (cov?.notRead && !cov.notApplicable)
     value = (
       <span className="text-kumo-subtle" title="Keelson couldn't read what this number counts for the accounts in view.">
@@ -380,11 +444,17 @@ export function NumberStat({ widget, run, actions, markers }: { widget: Widget; 
     if (stop) body = stop;
     else if (!result || !shape) body = <Skeleton />;
     else if ("problem" in shape) body = <Quiet>{shape.problem}</Quiet>;
-    else if (shape.kind === "number") ({ value, note } = numberParts(result, shape, widget.options?.format, run.running));
+    else if (shape.kind === "number") ({ value, note, leads } = numberParts(widget.title, result, shape, widget.options?.format, run.running));
   }
   return (
-    <Stat label={widget.title} value={value} note={note} actions={actions} className="overflow-hidden">
-      <div className="min-h-0 flex-1">{body}</div>
+    <Stat
+      label={widget.title}
+      value={value}
+      note={note}
+      actions={actions}
+      className={cn("relative overflow-hidden", leads && "transition-shadow hover:ring-kumo-line")}
+    >
+      {body && <div className="flex min-h-0 flex-1 flex-col">{body}</div>}
       {markers}
     </Stat>
   );
@@ -507,47 +577,20 @@ function WidgetMenu({ widget, env, run, problems }: { widget: Widget; env: Widge
   );
 }
 
-/** Notes a widget's result has that the dashboard's line doesn't already say, and its stale names, as one marker. */
-function Markers({
-  result,
-  shared,
-  problems,
-  partial,
-}: {
-  result: QueryResult | null;
-  shared: ReadonlySet<string>;
-  problems: string[];
-  partial: string | null;
-}) {
-  const own = (result?.notes ?? []).filter((n) => !shared.has(noteKey(n)));
-  if (!own.length && !problems.length && !partial) return null;
+/** The widget's SQL uses names the catalog no longer has: said under what it still draws. */
+function StaleNames({ problems, className }: { problems: string[]; className?: string }) {
+  if (!problems.length) return null;
   return (
-    <div className="flex flex-col gap-1 text-xs text-kumo-subtle">
-      {partial && (
-        <span className="inline-flex items-center gap-1.5">
-          <WarningIcon className="shrink-0 text-kumo-warning" aria-hidden />
-          {partial}
-        </span>
-      )}
-      {problems.length > 0 && (
-        <span className="inline-flex items-center gap-1.5" title={problems.join("\n")}>
-          <WarningIcon className="shrink-0 text-kumo-warning" aria-hidden />
-          Uses names this Keelson no longer has: see View SQL.
-        </span>
-      )}
-      {own.map((n) => (
-        <span key={noteKey(n)} className="inline-flex items-start gap-1.5">
-          <WarningIcon className="mt-0.5 shrink-0 text-kumo-warning" aria-hidden />
-          <NoteLine note={n} />
-        </span>
-      ))}
+    <div className={cn("flex items-center gap-1.5 text-xs text-kumo-subtle", className)} title={problems.join("\n")}>
+      <WarningIcon className="shrink-0 text-kumo-warning" aria-hidden />
+      Uses names this Keelson no longer has: see View SQL.
     </div>
   );
 }
 
 /**
- * One widget on the grid, `h` rows tall. A number is a Stat; the rest a Card with the widget's menu in its title strip.
- * `actions` holds the edit controls while the dashboard is being edited.
+ * One widget, as tall as the column it is put in. A number is a Stat; the rest a Card with the widget's menu in its
+ * title strip. `actions` holds the edit controls while the dashboard is being edited.
  */
 export const WidgetCard = memo(function WidgetCard({
   widget,
@@ -567,11 +610,14 @@ export const WidgetCard = memo(function WidgetCard({
 }) {
   const sql = widget.kind === "text" ? null : (widget.sql ?? null);
   const run = useWidgetRun(widget.id, widget.kind, sql, env);
-  const total = widgetHeight(widget.h);
-  const partial = partialText(run.result);
   // While the dashboard is edited, a widget has its edit controls and no menu: Open in SQL would leave the page and its changes.
   const menu = sql && !actions ? <WidgetMenu widget={widget} env={env} run={run} problems={problems} /> : null;
-  const frame = cn("h-full min-w-0", onKeyDown && "rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-kumo-focus", className);
+  const mark = <PartialMark widget={widget} result={run.result} />;
+  const frame = cn(
+    "flex min-h-0 min-w-0 flex-1 flex-col",
+    onKeyDown && "rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-kumo-focus",
+    className,
+  );
 
   if (widget.kind === "number")
     return (
@@ -587,39 +633,39 @@ export const WidgetCard = memo(function WidgetCard({
               </>
             ) : undefined
           }
-          markers={<Markers result={run.result} shared={env.shared} problems={problems} partial={partial} />}
+          markers={
+            <>
+              <div className="relative z-1 empty:hidden">{mark}</div>
+              <StaleNames problems={problems} />
+            </>
+          }
         />
       </Frame>
     );
 
   const flush = widget.kind === "table" && !!run.result && !blocker(run, widget.sql ?? "");
   const hasStrip = !!(widget.title || menu || actions);
-  const markers = <Markers result={run.result} shared={env.shared} problems={problems} partial={partial} />;
-  const marked = !!partial || problems.length > 0 || (run.result?.notes ?? []).some((n) => !env.shared.has(noteKey(n)));
-  // The body fills what the strip and the card's padding leave; a chart needs its height in pixels.
-  const bodyHeight = Math.max(48, total - (hasStrip ? STRIP_PX : 0) - (flush ? 0 : PAD_PX));
-  const chartHeight = Math.max(60, bodyHeight - (marked ? 28 : 0));
   return (
     <Frame className={frame} onKeyDown={onKeyDown} name={widget.title || "Widget"}>
       <Card
-        className="h-full"
+        className="min-h-0 flex-1"
+        fill
         flush={flush}
         title={hasStrip ? widget.title || " " : undefined}
         actions={
           hasStrip ? (
             <>
+              {mark}
               {actions}
               {menu}
             </>
           ) : undefined
         }
       >
-        <div className="flex flex-col overflow-hidden" style={{ height: bodyHeight }}>
-          <div className={cn("min-h-0 flex-1", widget.kind === "text" || flush ? "overflow-auto" : "overflow-hidden")}>
-            <WidgetBody widget={widget} run={run} height={chartHeight} />
-          </div>
-          {marked && <div className={flush ? "border-t border-kumo-hairline px-3 py-2" : "pt-2"}>{markers}</div>}
+        <div className={cn("flex min-h-0 flex-1 flex-col", widget.kind === "text" && "overflow-y-auto")}>
+          <WidgetBody widget={widget} run={run} />
         </div>
+        <StaleNames problems={problems} className={flush ? "border-t border-kumo-hairline px-3 py-2" : undefined} />
       </Card>
     </Frame>
   );

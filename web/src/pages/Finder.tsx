@@ -419,7 +419,7 @@ function Relation({ r }: { r: FinderRelation }) {
           {r.provider && <ProviderIcon provider={r.provider} className="h-3.5 w-3.5" />}
           <span className="break-words text-kumo-default">{r.text}</span>
           {r.account && <span className="text-xs text-kumo-subtle">{r.account}</span>}
-          {row && totalScored(row.findings) > 0 && <Counts row={row} />}
+          {row && totalScored(row.findings) > 0 && <Counts row={row} wrap />}
         </span>
         {row && (row.reach || row.link || row.page) && (
           <span className="inline-flex flex-wrap items-center gap-x-4 gap-y-1">
@@ -447,9 +447,9 @@ function ConsoleLink({ link, name }: { link: string; name: string }) {
   );
 }
 
-function Counts({ row }: { row: FinderRow }) {
+function Counts({ row, wrap }: { row: FinderRow; wrap?: boolean }) {
   return (
-    <Link variant="plain" href={findingsOf(row)} className="inline-flex items-center gap-3 whitespace-nowrap">
+    <Link variant="plain" href={findingsOf(row)} className={cn("inline-flex items-center gap-x-3 gap-y-1 whitespace-nowrap", wrap && "flex-wrap")}>
       {SCORED_SEVERITIES.filter((s) => row.findings[s]).map((s) => (
         <span key={s} className="inline-flex items-center gap-1.5">
           <SeverityBadge severity={s} />

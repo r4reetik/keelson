@@ -11,7 +11,7 @@ import { ArrowsClockwiseIcon, ClockIcon, WarningCircleIcon, WarningIcon } from "
 import type { DataStatus, FindingsTriageResponse, QueryColumn, QueryNote, QueryResult, QueryValue } from "../../../src/shared/data/api.ts";
 import type { ColumnRole, LogicalType } from "../../../src/shared/data/types.ts";
 import { TABLE_BY_NAME } from "../../../src/shared/data/catalog.ts";
-import { widgetRoles } from "../../../src/shared/data/dashboard.ts";
+import { columnTypes, widgetRoles } from "../../../src/shared/data/dashboard.ts";
 import { FINGERPRINT_RE, safeHref } from "../../../src/shared/data/links.ts";
 import {
   api,
@@ -33,7 +33,18 @@ import {
   type TriageStatus,
 } from "../lib.ts";
 import { useShell } from "../shell.tsx";
-import { afterStatus, atText, freshnessText, messageOf, refusedWait, STATUS_POLL_MS, statusText, type StoreWait } from "../lib/query.ts";
+import {
+  afterStatus,
+  atText,
+  columnLabel,
+  formatValue,
+  freshnessText,
+  messageOf,
+  refusedWait,
+  STATUS_POLL_MS,
+  statusText,
+  type StoreWait,
+} from "../lib/query.ts";
 import { AccountName, DialogHeader, NoRows, PlatformMark, ProviderIcon, SeverityBadge, StatusBadge } from "./ui.tsx";
 import { MoreNames } from "./full-list.tsx";
 import { usePaged } from "./paging.tsx";
@@ -295,6 +306,8 @@ interface RowContext {
   account: number;
   platform: number;
   hasEntity: boolean;
+  /** Long text goes on to a second line, so a dashboard's card shows its columns side by side; the SQL page keeps one line a row. */
+  wrap: boolean;
   accounts: Map<string, { display: string; provider: ProviderId; entityId: number }>;
   entities: Map<number, string>;
   showJson: (text: string) => void;
@@ -402,7 +415,14 @@ function Value({ v, col, row, ctx }: { v: QueryValue; col: Col; row: QueryValue[
   }
   if (typeof v === "boolean" || (col.type === "boolean" && (v === 0 || v === 1))) return isTrue(v) ? "Yes" : "No";
   if (col.name === "href" && typeof v === "string") return <Linked value={v} />;
-  if (typeof v === "number") return <span className="tabular-nums">{col.stored ? s : num(v)}</span>;
+  if (typeof v === "number") {
+    const text = col.stored ? s : ctx.wrap ? formatValue(v) : num(v);
+    return (
+      <span className="tabular-nums" title={text === s ? undefined : s}>
+        {text}
+      </span>
+    );
+  }
   if (col.type === "timestamp" && !Number.isNaN(Date.parse(s)))
     return (
       <span className="whitespace-nowrap" title={s}>
@@ -421,7 +441,11 @@ function Value({ v, col, row, ctx }: { v: QueryValue; col: Col; row: QueryValue[
       );
   }
   return (
-    <span className="block max-w-md truncate" title={s.length > 40 ? s : undefined}>
+    <span
+      // A short name (a region, a hostname) stays whole; the room goes to the text that needs it.
+      className={!ctx.wrap ? "block max-w-md truncate" : s.length <= 28 ? "whitespace-nowrap" : "line-clamp-2 max-w-md break-words"}
+      title={s.length > 40 ? s : undefined}
+    >
       {s}
     </span>
   );
@@ -461,6 +485,10 @@ function JsonDialog({ text, onClose }: { text: string; onClose: () => void }) {
 /**
  * A result's rows: fifty a page, picked rows copied a column at a time or downloaded as CSV, and findings among them
  * triaged in bulk. `runKey` changes with each run, so the selection and the page start over with new rows.
+ *
+ * On the SQL page its columns are headed by the names people type. In a dashboard's card (`embedded`) it reads like the
+ * app's other lists: headings in words, rows that scroll under them, and a footer that counts the rows and holds what
+ * can be done with the picked ones.
  */
 export const ResultTable = memo(function ResultTable({
   result,
@@ -468,6 +496,8 @@ export const ResultTable = memo(function ResultTable({
   name,
   onTriaged,
   scope,
+  embedded = false,
+  columns,
   className,
 }: {
   result: QueryResult;
@@ -478,6 +508,10 @@ export const ResultTable = memo(function ResultTable({
   scope?: string;
   /** Picked findings were triaged: the result no longer shows their current state. */
   onTriaged?: () => void;
+  /** In a dashboard's card, whose height it keeps to. */
+  embedded?: boolean;
+  /** The columns drawn, by position; every one of them without it. The CSV keeps them all. */
+  columns?: readonly number[];
   className?: string;
 }) {
   const { session, view, can } = useShell();
@@ -502,19 +536,28 @@ export const ResultTable = memo(function ResultTable({
       account: index("account"),
       platform: index("platform"),
       hasEntity: cols.some((c) => c.name === "entity_id"),
+      wrap: embedded,
       accounts: new Map((session.accounts ?? []).map((a) => [a.id, { display: a.display, provider: a.provider, entityId: a.entityId }])),
       entities: new Map((session.entities ?? []).map((e) => [e.id, e.name])),
       showJson: setJson,
     };
-  }, [cols, session.accounts, session.entities]);
+  }, [cols, embedded, session.accounts, session.entities]);
 
   const fingerprint = cols.findIndex((c) => c.role === "fingerprint");
   const picked = useCallback(() => rows.filter((_, i) => selection.has(String(i))), [rows, selection]);
-  const copyItems = useCallback(
-    (from: () => QueryValue[][]): CopyItem[] =>
-      cols.map((c, i) => ({ label: c.name, run: () => ({ lines: from().map((r) => rawText(r[i])), what: ["value", "values"] as [string, string] }) })),
-    [cols],
-  );
+  // In a card, numbers line up on their last digit, as in the app's other lists. Names that are numbers (an entity's ID) don't.
+  const numeric = useMemo(() => {
+    if (!embedded) return new Set<number>();
+    const types = columnTypes(result.columns, rows);
+    return new Set(result.columns.flatMap((c, i) => ((types[i] === "integer" || types[i] === "real") && !c.name.endsWith("_id") ? [i] : [])));
+  }, [embedded, result.columns, rows]);
+  const drawn = useMemo(() => (columns ?? cols.map((_, i) => i)).filter((i) => i < cols.length), [columns, cols]);
+  const heading = (c: Col) => (embedded ? columnLabel(c.name) : c.name);
+  const copyItems = (from: () => QueryValue[][]): CopyItem[] =>
+    drawn.map((i) => ({
+      label: heading(cols[i]),
+      run: () => ({ lines: from().map((r) => rawText(r[i])), what: ["value", "values"] as [string, string] }),
+    }));
   const csv = (from: QueryValue[][]) => downloadCsv(name, [cols.map((c) => c.name), ...from.map((r) => r.map(rawText))]);
 
   const openTriage = async () => {
@@ -550,36 +593,41 @@ export const ResultTable = memo(function ResultTable({
   if (!cols.length) return <NoRows>The query returned no columns.</NoRows>;
   const pageKeys = page;
   const triageable = fingerprint >= 0 && can("triage");
+  const bar = (selection.keys.size > 0 || selection.all) && (
+    <SelectionBar selection={selection} noun={["row", "rows"]} total={rows.length} pageKeys={pageKeys}>
+      <CopyMenu items={copyItems(picked)} />
+      <DownloadCsvButton onClick={() => csv(picked())} />
+      {triageable && (
+        <Button variant="secondary" loading={loadingTriage} onClick={() => void openTriage()}>
+          Triage {plural(new Set(picked().map((r) => r[fingerprint])).size, "finding")}
+        </Button>
+      )}
+    </SelectionBar>
+  );
   return (
-    <div className={cn("flex min-w-0 flex-col", className)}>
-      <div className="flex flex-wrap items-center gap-2 border-b border-kumo-hairline bg-kumo-base p-3">
-        {selection.keys.size > 0 || selection.all ? (
-          <SelectionBar selection={selection} noun={["row", "rows"]} total={rows.length} pageKeys={pageKeys}>
-            <CopyMenu items={copyItems(picked)} />
-            <DownloadCsvButton onClick={() => csv(picked())} />
-            {triageable && (
-              <Button variant="secondary" loading={loadingTriage} onClick={() => void openTriage()}>
-                Triage {plural(new Set(picked().map((r) => r[fingerprint])).size, "finding")}
-              </Button>
-            )}
-          </SelectionBar>
-        ) : (
-          rows.length > 0 && <CopyMenu label="Copy shown" items={copyItems(() => rows)} />
-        )}
-      </div>
-      <div className="overflow-x-auto bg-kumo-base">
+    <div className={cn("flex min-w-0 flex-col", embedded && "min-h-0 flex-1", className)}>
+      {!embedded && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-kumo-hairline bg-kumo-base p-3">
+          {bar || (rows.length > 0 && <CopyMenu label="Copy shown" items={copyItems(() => rows)} />)}
+        </div>
+      )}
+      <div className={cn("bg-kumo-base", embedded ? "min-h-0 flex-1 overflow-auto" : "overflow-x-auto")}>
         {!rows.length ? (
           <NoRows>No rows.</NoRows>
         ) : (
           <Table layout="auto">
-            <Table.Header variant="compact">
+            <Table.Header variant="compact" sticky={embedded}>
               <Table.Row>
                 <Table.Head className="w-10">
                   <SelectPage selection={selection} keys={pageKeys} />
                 </Table.Head>
-                {cols.map((c, i) => (
-                  <Table.Head key={i} className="whitespace-nowrap" title={c.type === "unknown" ? undefined : c.type}>
-                    {c.name}
+                {drawn.map((i) => (
+                  <Table.Head
+                    key={i}
+                    className={cn("whitespace-nowrap", numeric.has(i) && "text-right")}
+                    title={embedded ? `The column ${cols[i].name} in this widget's SQL` : cols[i].type === "unknown" ? undefined : cols[i].type}
+                  >
+                    {heading(cols[i])}
                   </Table.Head>
                 ))}
               </Table.Row>
@@ -592,9 +640,9 @@ export const ResultTable = memo(function ResultTable({
                     <Table.Cell>
                       <SelectRow selection={selection} id={k} label={`Select row ${Number(k) + 1}`} />
                     </Table.Cell>
-                    {cols.map((c, i) => (
-                      <Table.Cell key={i} className="align-top text-sm">
-                        <Value v={row[i]} col={c} row={row} ctx={ctx} />
+                    {drawn.map((i) => (
+                      <Table.Cell key={i} className={cn("text-sm", !embedded && "align-top", numeric.has(i) && "text-right")}>
+                        <Value v={row[i]} col={cols[i]} row={row} ctx={ctx} />
                       </Table.Cell>
                     ))}
                   </Table.Row>
@@ -604,9 +652,18 @@ export const ResultTable = memo(function ResultTable({
           </Table>
         )}
       </div>
-      {pager && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-kumo-hairline bg-kumo-base px-3 py-2.5 text-sm text-kumo-subtle">
-          <span>{plural(rows.length, "row")}</span>
+      {(pager || embedded) && (
+        <div
+          className={cn(
+            "flex shrink-0 flex-wrap items-center gap-3 border-t border-kumo-hairline bg-kumo-base px-3 py-2.5 text-sm text-kumo-subtle",
+            !(embedded && bar) && "justify-between",
+          )}
+        >
+          {embedded && bar}
+          {/* A card's pager counts the rows itself, and has little room beside it. */}
+          {!(embedded && (bar || (pager && !result.truncated))) && (
+            <span>{result.truncated && embedded ? `The first ${plural(rows.length, "row")}: Download CSV has more` : plural(rows.length, "row")}</span>
+          )}
           {pager}
         </div>
       )}
