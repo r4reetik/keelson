@@ -108,6 +108,8 @@ test("the mock organization's problems are found, across IAM, network, storage, 
     "GCC-004 web-1",
     "GCD-001 orders-db",
     "GCD-007 public_stats",
+    "GCD-010 us-central1",
+    "GCV-001 support-assistant (1001)",
     "GCG-001 prod",
     "GCW-001 function stripe-webhook",
     "GCW-004 function stripe-webhook",
@@ -168,6 +170,30 @@ test("an API the project hasn't enabled reads as empty, not as a gap", async () 
   assert.equal(cov.get("redis")?.ok, true);
   assert.equal(cov.get("sql")?.ok, true);
   assert.ok(!failed(out).has("GCD-001 orders-db"));
+});
+
+test("Vertex AI endpoints are judged where a model runs, keep only their name, and a location that refuses is a gap", async () => {
+  mock();
+  const out = await scan();
+  assert.deepEqual(
+    out.evaluation.results.filter((r) => r.checkId === "GCV-001").map((r) => [r.resource, r.pass]),
+    [
+      ["support-assistant (1001)", false],
+      ["fraud-score (1002)", true],
+    ],
+    "an endpoint without a model isn't judged",
+  );
+  assert.ok(!/Mock endpoint description|mock-label|mock-model/.test(JSON.stringify([out.snapshot, out.evaluation])));
+
+  mock({ deny: [/\/locations\/europe-west4\/endpoints$/] });
+  const denied = await scan();
+  const gap = denied.coverage.find((c) => c.key === "vertexAi")!;
+  assert.equal(gap.ok, false);
+  assert.deepEqual(gap.skippedChecks, ["GCV-001"]);
+
+  mock({ disabled: ["aiplatform"] });
+  const off = await scan();
+  assert.ok(off.coverage.find((c) => c.key === "vertexAi")?.ok, "an API that isn't enabled has nothing to read");
 });
 
 test("a permission the role lacks is a coverage gap, and its checks are skipped", async () => {

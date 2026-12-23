@@ -12,6 +12,8 @@ import { installMockVercel } from "../dev/mock/vercel.ts";
 import {
   installMockAws,
   MOCK_AWS_ACCOUNT,
+  MOCK_AWS_AGENT_PROMPT,
+  MOCK_AWS_CONTACT,
   MOCK_AWS_BUILD_PASSWORD,
   MOCK_AWS_STACK_KEY,
   MOCK_AWS_TEMPLATE_PASSWORD,
@@ -590,6 +592,46 @@ describe("AWS scan against the mocked API", () => {
     assert.ok(rows.Global.findings.critical > 0);
     assert.deepEqual(snap.ownedDomains, ["mock-aws.example"]);
     assert.ok(snap.coverage.every((c: { ok: boolean }) => c.ok));
+  });
+
+  test("Bedrock, log retention, the security contact and single-zone databases are judged from what the scan reads", async () => {
+    const { repo, scanner } = setup();
+    posts.length = 0;
+    await scanner.start("test").done;
+    const findings = findingsOf(repo);
+    const of = (id: string) => findings.filter((f) => f.checkId === id).map((f) => `${f.zone} ${f.resource}: ${f.detail}`);
+    assert.deepEqual(of("AAI-001"), ["eu-west-1 eu-west-1: Model invocation logging is off, with 2 agents, 1 guardrail in the region"]);
+    assert.deepEqual(of("AAI-002"), ["eu-west-1 support-bot (MOCKAGENT1): The agent names no guardrail, and the account enforces none in this region"]);
+    assert.deepEqual(of("AMO-009"), ["eu-west-1 ops: A lifecycle rule of the bucket mock-logs deletes its logs after 90 days"]);
+    assert.deepEqual(of("AMO-010"), ["Global Security contact: No alternate contact for security is set"]);
+    assert.deepEqual(of("ADB-015"), ["eu-west-1 eu-west-1: In one Availability Zone: orders-db"]);
+    for (const p of ["bedrock-agent ListAgents", "bedrock-agent ListKnowledgeBases", "account GetAlternateContact"]) assert.ok(posts.includes(p), p);
+    const { checks } = snapshotOf(repo);
+    for (const id of ["AAI-001", "AAI-002", "AMO-009"]) assert.deepEqual(checks[id], { evaluated: 2, failed: 1 }, `${id} passes where it is set up well`);
+    assert.ok(!JSON.stringify(repo.scans.latest(MOCK_AWS_ACCOUNT)).includes(MOCK_AWS_AGENT_PROMPT), "an agent's instructions are dropped as they are read");
+  });
+
+  test("a security contact passes and nothing of it is kept; a refused read skips only its own checks", async () => {
+    restore();
+    install({
+      securityContact: true,
+      deny: [/^bedrock\..*enforcedGuardrailsConfiguration/, /mock-(logs|backups)\?lifecycle/],
+    });
+    try {
+      const { repo, scanner } = setup();
+      await scanner.start("test").done;
+      const snap = snapshotOf(repo);
+      assert.deepEqual(snap.checks["AMO-010"], { evaluated: 1, failed: 0 });
+      const stored = JSON.stringify(repo.scans.latest(MOCK_AWS_ACCOUNT));
+      for (const v of Object.values(MOCK_AWS_CONTACT)) assert.ok(!stored.includes(v), v);
+      const gaps = snap.coverage.filter((c: { ok: boolean }) => !c.ok).map((c: { key: string }) => c.key);
+      assert.deepEqual(gaps.sort(), ["bedrockGuardrails", "logRetention"]);
+      for (const id of ["AAI-002", "AMO-009"]) assert.equal(snap.checks[id], undefined, `${id} is skipped`);
+      assert.ok(snap.checks["AAI-001"] && snap.checks["AMO-005"], "the checks beside them still run");
+    } finally {
+      restore();
+      install();
+    }
   });
 
   test("a subnet's network ACL and route table narrow what a security group lets in, everywhere reachability is judged", async () => {

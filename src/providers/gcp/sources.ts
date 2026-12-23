@@ -128,6 +128,10 @@ const LABELS: Record<Key, { label: string; probe?: GcpSource["probe"]; absent?: 
     label: "Artifact Registry repositories and their Docker images",
     probe: (c) => c.get(`https://artifactregistry.googleapis.com/v1/projects/${c.project}/locations?pageSize=1`),
   },
+  vertexAi: {
+    label: "Vertex AI endpoints and whether they log requests and answers (never the log itself)",
+    probe: (c) => c.get(`https://us-central1-aiplatform.googleapis.com/v1/projects/${c.project}/locations/us-central1/endpoints?pageSize=1`),
+  },
   securityCommandCenter: {
     label: "Security Command Center's active findings about the project (none where it isn't activated)",
     probe: (c) =>

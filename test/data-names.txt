@@ -233,8 +233,10 @@ compliance_controls.title
 compliance_controls.control_group
 compliance_controls.position
 compliance_controls.in_scope
+compliance_controls.by_configuration
 compliance_controls.refs
 compliance_controls.note
+compliance_controls.evidence
 compliance_topics.topic_id
 compliance_topics.label
 compliance_topics.about

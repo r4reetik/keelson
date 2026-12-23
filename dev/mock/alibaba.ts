@@ -240,7 +240,7 @@ const KEYS: Record<string, { id: string; age: number; used: number }[]> = {
 };
 const nameOf = (upn: string | null) => (upn ?? "").split("@")[0];
 
-const BUCKETS: Record<string, { acl: string; block: boolean; policy?: object }> = {
+const BUCKETS: Record<string, { acl: string; block: boolean; policy?: object; keepDays?: number }> = {
   // Public, and served through the mock CDN domain, which could read it privately.
   "mock-assets": { acl: "public-read", block: false },
   "mock-uploads": { acl: "public-read-write", block: false },
@@ -250,6 +250,7 @@ const BUCKETS: Record<string, { acl: string; block: boolean; policy?: object }> 
   "mock-trail-logs": {
     acl: "private",
     block: false,
+    keepDays: 90,
     policy: { Version: "1", Statement: [{ Effect: "Allow", Principal: ["*"], Action: ["oss:GetObject"], Resource: ["acs:oss:*:*:mock-trail-logs/*"] }] },
   },
   "mock-private": {
@@ -288,6 +289,7 @@ const instance = (
 /** RPC answers by product and action, for the working region; null is "not found". */
 function rpc(product: string, action: string, q: URLSearchParams, region: string): unknown | null | undefined {
   const work = region === WORK;
+  const ledger = q.get("DBInstanceId") === "rm-mockledger";
   const page = <T>(list: T[], key: string, wrap?: string) => ({ [key]: wrap ? { [wrap]: list } : list, TotalCount: list.length, PageNumber: 1 });
   switch (`${product}:${action}`) {
     case "sts:GetCallerIdentity":
@@ -672,10 +674,40 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
 
     case "rds:DescribeDBInstances":
       return {
-        Items: { DBInstance: work ? [{ DBInstanceId: "rm-mockorders", DBInstanceDescription: "orders", Engine: "MySQL", DBInstanceNetType: "Internet" }] : [] },
-        TotalRecordCount: work ? 1 : 0,
+        Items: {
+          DBInstance: work
+            ? [
+                { DBInstanceId: "rm-mockorders", DBInstanceDescription: "orders", DBInstanceType: "Primary", Engine: "MySQL", DBInstanceNetType: "Internet" },
+                {
+                  DBInstanceId: "rm-mockledger",
+                  DBInstanceDescription: "ledger",
+                  DBInstanceType: "Primary",
+                  Engine: "PostgreSQL",
+                  DBInstanceNetType: "Intranet",
+                },
+              ]
+            : [],
+        },
+        TotalRecordCount: work ? 2 : 0,
+      };
+    // "orders" is Basic Edition without log backup; "ledger", private and encrypted, has both and a standby in another zone.
+    case "rds:DescribeBackupPolicy":
+      return { BackupLog: ledger ? "Enable" : "Disabled", EnableBackupLog: ledger ? "1" : "0", LogBackupRetentionPeriod: 7 };
+    case "rds:DescribeDBInstanceAttribute":
+      return {
+        Items: {
+          DBInstanceAttribute: [
+            {
+              DBInstanceId: q.get("DBInstanceId"),
+              Category: ledger ? "HighAvailability" : "Basic",
+              ZoneId: `${WORK}-h`,
+              SlaveZones: { SlaveZone: ledger ? [{ ZoneId: `${WORK}-i` }] : [] },
+            },
+          ],
+        },
       };
     case "rds:DescribeDBInstanceIPArrayList":
+      if (ledger) return { Items: { DBInstanceIPArray: [{ DBInstanceIPArrayName: "default", SecurityIPList: "10.0.0.0/8", SecurityIPType: "IPv4" }] } };
       return {
         Items: {
           DBInstanceIPArray: [
@@ -688,11 +720,12 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
         },
       };
     case "rds:DescribeDBInstanceNetInfo":
+      if (ledger) return { DBInstanceNetInfos: { DBInstanceNetInfo: [{ ConnectionString: "rm-mockledger.pg.rds.aliyuncs.com", IPType: "Private" }] } };
       return { DBInstanceNetInfos: { DBInstanceNetInfo: [{ ConnectionString: "rm-mockorders.mysql.rds.aliyuncs.com", IPType: "Public" }] } };
     case "rds:DescribeDBInstanceSSL":
-      return { SSLEnabled: "No", RequireUpdate: "No", ServerKey: "-----BEGIN PRIVATE KEY-----mock-server-key" };
+      return { SSLEnabled: ledger ? "on" : "No", RequireUpdate: "No", ServerKey: "-----BEGIN PRIVATE KEY-----mock-server-key" };
     case "rds:DescribeDBInstanceTDE":
-      return { TDEStatus: "Disabled" };
+      return { TDEStatus: ledger ? "Enabled" : "Disabled" };
 
     // Tair: a session cache that lets the VPC in without a password ("Close" on Tair), whitelisted for everyone.
     case "kvstore:DescribeInstances":
@@ -856,7 +889,18 @@ function rpc(product: string, action: string, q: URLSearchParams, region: string
     case "actiontrail:DescribeTrails":
       return {
         TrailList: work
-          ? [{ Name: "mock-trail", HomeRegion: WORK, TrailRegion: WORK, EventRW: "Write", OssBucketName: "mock-trail-logs", Status: "Enable" }]
+          ? [
+              { Name: "mock-trail", HomeRegion: WORK, TrailRegion: WORK, EventRW: "Write", OssBucketName: "mock-trail-logs", Status: "Enable" },
+              {
+                Name: "mock-trail-archive",
+                HomeRegion: WORK,
+                TrailRegion: WORK,
+                EventRW: "Write",
+                OssBucketName: "mock-private",
+                OssKeyPrefix: "audit-logs",
+                Status: "Enable",
+              },
+            ]
           : [],
       };
     case "sas:DescribeCloudCenterInstances":
@@ -1007,6 +1051,13 @@ function oss(host: string, q: URLSearchParams): { status: number; body: string; 
   if (q.has("acl")) return { status: 200, body: x("AccessControlPolicy", x("AccessControlList", x("Grant", b.acl))) };
   if (q.has("publicAccessBlock")) return { status: 200, body: x("PublicAccessBlockConfiguration", x("BlockPublicAccess", String(b.block))) };
   if (q.has("policy")) return b.policy ? { status: 200, body: JSON.stringify(b.policy), json: true } : err(404, "NoSuchBucketPolicy");
+  if (q.has("lifecycle"))
+    return b.keepDays
+      ? {
+          status: 200,
+          body: x("LifecycleConfiguration", x("Rule", x("ID", "tidy"), x("Prefix"), x("Status", "Enabled"), x("Expiration", x("Days", String(b.keepDays))))),
+        }
+      : err(404, "NoSuchLifecycle");
   return err(400, "InvalidRequest");
 }
 

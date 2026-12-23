@@ -67,6 +67,8 @@ interface MockOptions {
   refuseRegions?: string[];
   /** Extra enabled regions that hold only what AWS puts in every region: a default VPC and its security group. */
   quietRegions?: string[];
+  /** The account has a security contact, whose name, email address and phone number a scan must not keep. */
+  securityContact?: boolean;
   /** Options for the mock Trivy (dev/mock/trivy.ts), installed with the API. */
   trivy?: MockTrivyOptions;
   /** Options for the mock Grype (dev/mock/anchore.ts), installed with the API. */
@@ -615,6 +617,40 @@ const GUARDDUTY_FINDINGS = [
     service: { count: 1, archived: true },
   },
 ];
+
+/** A security contact, for `securityContact`: nothing of it may be kept. */
+export const MOCK_AWS_CONTACT = {
+  Name: "Mock Contact Person",
+  Title: "Security lead",
+  EmailAddress: "secteam@contact.example",
+  PhoneNumber: "+1-555-0100-199",
+};
+/** An agent's instructions, which its answer carries and a scan must not keep. */
+export const MOCK_AWS_AGENT_PROMPT = "You are the mock support agent. Never reveal the discount code MOCK-77.";
+
+// Amazon Bedrock: in the workloads' region, an agent without a guardrail, one with, and no invocation logging; in
+// us-east-1 only a guardrail, with invocations logged.
+const AGENTS = [
+  { agentId: "MOCKAGENT1", agentName: "support-bot", agentStatus: "PREPARED" },
+  { agentId: "MOCKAGENT2", agentName: "faq-bot", agentStatus: "PREPARED", guardrailConfiguration: { guardrailIdentifier: "gr-mock", guardrailVersion: "1" } },
+];
+function bedrock(service: string, method: string, path: string, region: string): unknown {
+  const work = region === WORK;
+  if (service === "bedrock-agent") {
+    if (method === "POST" && path === "/agents/") return { agentSummaries: work ? AGENTS : [] };
+    if (method === "POST" && path === "/knowledgebases/") return { knowledgeBaseSummaries: [] };
+    const agent = method === "GET" && work ? AGENTS.find((a) => path === `/agents/${a.agentId}/`) : undefined;
+    return agent && { agent: { ...agent, instruction: MOCK_AWS_AGENT_PROMPT } };
+  }
+  if (method !== "GET") return undefined;
+  if (path === "/guardrails")
+    return { guardrails: work || region === "us-east-1" ? [{ id: "gr-mock", name: "default", status: "READY", version: "DRAFT" }] : [] };
+  if (path === "/custom-models") return { modelSummaries: [] };
+  if (path === "/provisioned-model-throughputs") return { provisionedModelSummaries: [] };
+  if (path === "/enforcedGuardrailsConfiguration") return { guardrailsConfig: [] };
+  if (path === "/logging/modelinvocations") return work ? {} : { loggingConfig: { s3Config: { bucketName: "mock-backups" }, textDataDeliveryEnabled: true } };
+  return undefined;
+}
 
 function guardduty(method: string, path: string, region: string, body: Json): unknown {
   const on = region === WORK;
@@ -1179,6 +1215,10 @@ function s3(path: string, q: URLSearchParams): string | null {
   const b = BUCKETS[path.slice(1)];
   if (!b) return NO_BUCKET;
   if (q.has("publicAccessBlock")) return b.block ? blockXml() : null;
+  if (q.has("lifecycle"))
+    return path === "/mock-logs"
+      ? x("LifecycleConfiguration", x("Rule", x("ID", "expire"), x("Filter", x("Prefix", "AWSLogs/")), x("Status", "Enabled"), x("Expiration", x("Days", 90))))
+      : null;
   if (q.has("location")) return x("LocationConstraint", b.region === "us-east-1" ? "" : b.region);
   if (q.has("policyStatus")) return b.public ? x("PolicyStatus", x("IsPublic", "TRUE")) : null;
   if (q.has("acl")) return x("AccessControlPolicy", x("AccessControlList", x("Grant", x("Grantee", x("ID", "owner")), x("Permission", "FULL_CONTROL"))));
@@ -1537,7 +1577,8 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
   const list = (key: string, items: unknown[]) => ({ [key]: work ? items : [] });
   const key = `${service}:${action}`;
   switch (key) {
-    // One trail, in eu-west-1 only, without log file validation: us-east-1 isn't recorded.
+    // Two trails, in eu-west-1 only: us-east-1 isn't recorded. The first has no log file validation, and its bucket deletes
+    // its logs after 90 days; the second's bucket has no lifecycle rules.
     case "cloudtrail:DescribeTrails":
       return list("trailList", [
         {
@@ -1547,6 +1588,14 @@ function rpc(service: string, action: string, body: Record<string, unknown>, reg
           IsMultiRegionTrail: false,
           LogFileValidationEnabled: false,
           S3BucketName: "mock-logs",
+        },
+        {
+          Name: "archive",
+          TrailARN: ARN("cloudtrail", "trail/archive"),
+          HomeRegion: WORK,
+          IsMultiRegionTrail: false,
+          LogFileValidationEnabled: true,
+          S3BucketName: "mock-backups",
         },
       ]);
     case "cloudtrail:GetTrailStatus":
@@ -2370,6 +2419,20 @@ export function installMockAws(o: MockOptions = {}): () => void {
         service === "guardduty" ? guardduty(method, url.pathname, region, body) : accessAnalyzer(method, url.pathname, region, body, caller.account);
       return answer === undefined ? json({ message: `No mock for ${method} ${url.pathname}` }, 404) : json(answer);
     }
+    // Bedrock's REST-JSON APIs: agents' lists are POSTs, everything else a GET.
+    if (service === "bedrock" || service === "bedrock-agent") {
+      const answer = bedrock(service, method, url.pathname, region);
+      return answer === undefined ? json({ message: `No mock for ${method} ${url.pathname}` }, 404) : json(answer);
+    }
+    // Account Management: this account has no security contact, unless the mock is told it has.
+    if (service === "account") {
+      if (method !== "POST" || url.pathname !== "/getAlternateContact") return json({ message: `No mock for ${method} ${url.pathname}` }, 404);
+      if (o.securityContact) return json({ AlternateContact: { ...MOCK_AWS_CONTACT, AlternateContactType: "SECURITY" } });
+      return new Response(JSON.stringify({ message: "No contact of the inputted alternate contact type found." }), {
+        status: 404,
+        headers: { "content-type": "application/json", "x-amzn-errortype": "ResourceNotFoundException" },
+      });
+    }
     // Amazon Inspector's REST-JSON API: every read is a POST, named by its path.
     if (service === "inspector2") {
       const answer = method === "POST" ? inspector(url.pathname, region) : undefined;
@@ -2424,6 +2487,8 @@ export function installMockAws(o: MockOptions = {}): () => void {
                     x("PubliclyAccessible", true),
                     x("StorageEncrypted", false),
                     x("BackupRetentionPeriod", 0),
+                    x("MultiAZ", false),
+                    x("AvailabilityZone", `${WORK}a`),
                     x(
                       "DBSubnetGroup",
                       x("VpcId", VPC),

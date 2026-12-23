@@ -246,6 +246,19 @@ const routes: [RegExp, Handler][] = [
   ],
   [/\/mtls_certificates$/, (u) => ok(isMain(u) ? [{ id: "mt1", name: "device CA", expires_on: ahead(10) }] : [])],
   [/\/load_balancers\/pools$/, () => ok([{ id: "pool1", name: "web", origins: [{ name: "web-1", address: "198.51.100.7", enabled: true }] }])],
+  [
+    /\/ai-gateway\/gateways$/,
+    (u) =>
+      list(
+        isMain(u)
+          ? [
+              // Made before gateways had to require a token.
+              { id: "support-bot", authentication: false, collect_logs: false, logpush: false, logpush_public_key: "mock-logpush-public-key" },
+              { id: "assistant", authentication: true, collect_logs: true, logpush: false },
+            ]
+          : [],
+      ),
+  ],
   [/^\/accounts\/[^/]+\/rulesets\/phases\/[^/]+\/entrypoint$/, () => NOT_FOUND],
   [
     /\/security-center\/insights$/,

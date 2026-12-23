@@ -44,7 +44,15 @@ export const PARAM_TYPES: Record<ParamType, string> = {
 /** Types that take one value only. */
 export const SINGLE_ONLY: ReadonlySet<ParamType> = new Set<ParamType>(["text", "number", "date", "entity"]);
 
-const FRAMEWORK_LABEL: Record<FrameworkId, string> = { iso27001: "ISO/IEC 27001:2022", "pci-dss": "PCI DSS v4.0.1" };
+const FRAMEWORK_LABEL: Record<FrameworkId, string> = {
+  iso27001: "ISO/IEC 27001:2022",
+  "pci-dss": "PCI DSS v4.0.1",
+  soc2: "SOC 2",
+  iso42001: "ISO/IEC 42001:2023",
+  "nist-csf": "NIST CSF 2.0",
+  cis: "CIS Controls v8.1",
+  hipaa: "HIPAA Security Rule",
+};
 const ANY = "\u0000any";
 
 interface FieldProps {

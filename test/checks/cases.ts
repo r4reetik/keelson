@@ -224,6 +224,9 @@ export const CASES: Record<CheckId, () => Inventory> = {
   "PLT-004": () => inventory({ pages: [{ name: "site", subdomain: "site.pages.dev", source: { config: { preview_deployment_setting: "all" } } }] }),
   "PLT-005": () => inventory({ r2: [{ name: "b", managed: null, cors: [{ allowed: { origins: ["*"], methods: ["PUT"] } }] }] }),
 
+  "CAI-001": () => inventory({ aiGateways: [{ id: "chat", authentication: false, collectLogs: true, logpush: false }] }),
+  "CAI-002": () => inventory({ aiGateways: [{ id: "chat", authentication: true, collectLogs: false, logpush: false }] }),
+
   "MON-001": () => inventory({ alertPolicies: [] }),
   "MON-002": () => withAnalytics({ logpushFailures: [{ jobId: "1", error: "denied", count: 5 }] }),
   "MON-003": () => inventory({ webhooks: [{ id: "w", name: "hook", url: "http://hooks.example.net" }] }),

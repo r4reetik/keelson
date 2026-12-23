@@ -127,6 +127,8 @@ export interface GithubRepo {
   releases: boolean | null;
   /** Where it publishes releases: whether they're immutable once published; null when not read. */
   immutableReleases: boolean | null;
+  /** Public repositories that aren't forks: whether people can report a vulnerability to it privately; null when not read. */
+  privateReporting: boolean | null;
 }
 
 export interface GithubActions {

@@ -6,7 +6,7 @@
 // a password ("password-free access"), which turns any foothold in the VPC into the
 // data. Then TLS, judged by where its traffic travels, and encryption at rest.
 
-import { defineChecks } from "./define.ts";
+import { defineChecks, list } from "./define.ts";
 import { withAdmits } from "../../../core/admits.ts";
 
 export default defineChecks(
@@ -47,9 +47,38 @@ export default defineChecks(
       why: "Password-free access is on: any client in the VPC whose address the whitelist admits can read and change every key or document without credentials. One compromised instance, container or function in the VPC is then the whole data store, with nothing in its logs to tell an attacker from the application.",
       fix: "In the instance's console → Instance Information (Tair) or Database Connections (MongoDB), turn password-free access off and give each application its own account with only the permissions it needs. Narrow the whitelist to the applications' addresses.",
     },
+    "LDB-005": {
+      category: "Platform",
+      severity: "low",
+      docs: "https://www.alibabacloud.com/help/en/rds/apsaradb-rds-for-mysql/use-the-log-backup-feature",
+      requires: ["databases", "databaseBackups"],
+      title: "RDS database can't be restored to a point in time",
+      why: "Log backup is off, so the database can only go back to its last data backup. Everything written between that backup and a deleted table, a bad migration or ransomware is lost.",
+      fix: "In the RDS console → the instance → Backup and Restoration → Backup Strategy, turn on log backup, and keep the logs at least as long as it takes to notice a mistake (7 days or more).",
+    },
+    "LDB-006": {
+      category: "Platform",
+      severity: "low",
+      docs: "https://www.alibabacloud.com/help/en/rds/product-overview/overview-of-apsaradb-rds-editions",
+      requires: ["databases", "databaseZones"],
+      title: "RDS databases run on a single node or in a single zone",
+      why: "A Basic Edition instance has no standby, so a failed host takes the database down until a new one is built. An instance whose standby is in the same zone goes down with that zone. Everything that depends on the database stops with it.",
+      fix: "1. For the databases that have to stay up, change Basic Edition to High-availability or Cluster Edition. 2. Move the standby to another zone (Migrate Instance Across Zones). 3. Accept the risk for development and test databases.",
+    },
   },
   ({ inv, d }, report) => {
-    for (const r of inv.regions)
+    for (const r of inv.regions) {
+      // One finding per region: primary instances only. One whose zones are unknown never makes a pass.
+      const placed = (r.databases ?? []).filter((db) => db.placement !== undefined);
+      const weak = placed.filter((db) => db.placement === "one node" || db.placement === "one zone");
+      if (weak.length || (placed.length && placed.every((db) => db.placement)))
+        report("LDB-006", {
+          zone: r.name,
+          resource: r.name,
+          pass: !weak.length,
+          detail: weak.length ? list(weak.map((db) => `${db.name || db.id} (${db.placement})`)) : "",
+          link: d.databases(r.name),
+        });
       for (const db of r.databases ?? []) {
         const resource = db.name && db.name !== db.id ? `${db.name} (${db.id})` : db.id;
         const link = d.database(r.name, db.id, db.service);
@@ -89,6 +118,8 @@ export default defineChecks(
             link,
           });
         if (db.tde != null) report("LDB-003", { zone: r.name, resource, pass: db.tde, detail: db.tde ? "" : `TDE is off (${what})`, link });
+        if (db.logBackup != null)
+          report("LDB-005", { zone: r.name, resource, pass: db.logBackup, detail: db.logBackup ? "" : `Log backup is off (${what})`, link });
         if (db.passwordFree != null)
           report("LDB-004", {
             zone: r.name,
@@ -112,5 +143,6 @@ export default defineChecks(
             link,
           });
       }
+    }
   },
 );

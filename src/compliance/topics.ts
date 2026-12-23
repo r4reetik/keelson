@@ -13,6 +13,11 @@ export interface Topic {
   about: string;
   /** Check IDs; Cloudflare Security Center insights are "SC:<class>". */
   checks: string[];
+  /**
+   * The checks that answer what the topic asks. The others add to it (bot protection, a webhook's certificate, the root user's own MFA) but
+   * holding on their own don't show the topic is met. Left out when any of its checks does.
+   */
+  settles?: string[];
 }
 
 export const TOPICS: Record<TopicId, Topic> = {
@@ -42,6 +47,7 @@ export const TOPICS: Record<TopicId, Topic> = {
       "TEI-001",
       "GLG-001",
     ],
+    settles: ["GWA-001", "GWA-003", "GWU-001", "GWU-002", "GWU-003", "IAM-001", "IAM-005", "VID-008", "AID-003", "LID-002", "GID-001", "TEI-001", "GLG-001"],
   },
   sso: {
     label: "Single sign-on",
@@ -360,6 +366,24 @@ export const TOPICS: Record<TopicId, Topic> = {
       "GLH-001",
       "GLH-002",
     ],
+    settles: [
+      "AAG-004",
+      "GCD-002",
+      "GCE-001",
+      "GCE-003",
+      "TLS-001",
+      "TLS-002",
+      "TLS-003",
+      "ADB-005",
+      "AED-001",
+      "AED-002",
+      "AED-005",
+      "AED-006",
+      "LDB-002",
+      "LLB-001",
+      "LLB-002",
+      "LLB-003",
+    ],
   },
   "encryption-at-rest": {
     label: "Encryption at rest",
@@ -421,6 +445,7 @@ export const TOPICS: Record<TopicId, Topic> = {
       "ATS-009",
       "PLT-001",
     ],
+    settles: ["GCN-001", "GCN-002", "GCN-003", "GCN-004", "ANW-001", "ANW-002", "ANW-003", "LNW-001", "LNW-002", "LNW-003"],
   },
   segmentation: {
     label: "Network segmentation and origin protection",
@@ -512,6 +537,7 @@ export const TOPICS: Record<TopicId, Topic> = {
       "TER-002",
       "GLG-003",
     ],
+    settles: ["GCS-001", "GCD-007", "GWF-001", "AS3-002", "LOS-002", "PLT-002"],
   },
   "web-protection": {
     label: "Web application firewall and bots",
@@ -559,6 +585,7 @@ export const TOPICS: Record<TopicId, Topic> = {
       "SC:standard_super_bot_fight_mode",
       "SC:skip_above_threshold",
     ],
+    settles: ["WAF-001", "WAF-002", "VFW-004", "AED-003", "AED-007", "AAG-005", "GCE-002"],
   },
   availability: {
     label: "DDoS protection and rate limiting",
@@ -568,7 +595,7 @@ export const TOPICS: Record<TopicId, Topic> = {
   backups: {
     label: "Backups",
     about: "Automated database backups and point-in-time recovery.",
-    checks: ["GCD-003", "ADB-003", "ADB-013"],
+    checks: ["GCD-003", "ADB-003", "ADB-013", "LDB-005"],
   },
   "page-scripts": {
     label: "Scripts on web and payment pages",
@@ -595,6 +622,7 @@ export const TOPICS: Record<TopicId, Topic> = {
       "VMN-003",
       "VMN-004",
     ],
+    settles: ["AMO-004", "LMO-001", "VMN-001"],
   },
   monitoring: {
     label: "Threat detection and alerting",
@@ -877,6 +905,7 @@ export const TOPICS: Record<TopicId, Topic> = {
       "GLH-003",
       "GLH-004",
     ],
+    settles: ["GID-002", "TEI-003"],
   },
   "supply-chain": {
     label: "Third-party code",
@@ -1101,6 +1130,26 @@ export const TOPICS: Record<TopicId, Topic> = {
     label: "Web filtering",
     about: "Gateway's HTTP policies and the activity log they rely on.",
     checks: ["ZT-016", "ZT-017"],
+  },
+  resilience: {
+    label: "Redundancy",
+    about: "Databases that keep running when the zone they are in fails.",
+    checks: ["ADB-015", "GCD-010", "LDB-006"],
+  },
+  "log-retention": {
+    label: "How long audit logs are kept",
+    about: "Audit trails whose stored logs are deleted before a year has passed.",
+    checks: ["AMO-009", "LMO-005"],
+  },
+  "security-contacts": {
+    label: "Security contacts",
+    about: "Who a cloud provider or an outside researcher reaches about a security problem.",
+    checks: ["AMO-010", "GCI-014", "GSC-009", "SC:security_txt_not_enabled"],
+  },
+  "ai-systems": {
+    label: "AI services",
+    about: "Models and agents on Amazon Bedrock, Vertex AI and Cloudflare AI Gateway: whether requests are logged, guarded and need a sign-in.",
+    checks: ["AAI-001", "AAI-002", "GCV-001", "CAI-001", "CAI-002"],
   },
 };
 

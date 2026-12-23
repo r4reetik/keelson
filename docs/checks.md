@@ -26,8 +26,8 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Cloudflare | [WAF & bots](#cloudflare-waf--bots) | 23 |
 | Cloudflare | [DNS](#cloudflare-dns) | 19 |
 | Cloudflare | [Email](#cloudflare-email) | 11 |
-| Cloudflare | [Platform](#cloudflare-platform) | 6 |
-| Cloudflare | [Monitoring](#cloudflare-monitoring) | 4 |
+| Cloudflare | [Platform](#cloudflare-platform) | 7 |
+| Cloudflare | [Monitoring](#cloudflare-monitoring) | 5 |
 | Cloudflare | [Change risk](#cloudflare-change-risk) | 3 |
 | Cloudflare | [Cost & usage](#cloudflare-cost--usage) | 1 |
 | Vercel | [Identity & access](#vercel-identity--access) | 10 |
@@ -45,9 +45,9 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | AWS | [TLS & HTTPS](#aws-tls--https) | 12 |
 | AWS | [WAF & bots](#aws-waf--bots) | 7 |
 | AWS | [DNS](#aws-dns) | 9 |
-| AWS | [Platform](#aws-platform) | 16 |
+| AWS | [Platform](#aws-platform) | 18 |
 | AWS | [Supply chain](#aws-supply-chain) | 3 |
-| AWS | [Monitoring](#aws-monitoring) | 9 |
+| AWS | [Monitoring](#aws-monitoring) | 12 |
 | AWS | [Change risk](#aws-change-risk) | 3 |
 | Alibaba Cloud | [Attack surface](#alibaba-cloud-attack-surface) | 13 |
 | Alibaba Cloud | [Identity & access](#alibaba-cloud-identity--access) | 24 |
@@ -55,9 +55,9 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Alibaba Cloud | [TLS & HTTPS](#alibaba-cloud-tls--https) | 4 |
 | Alibaba Cloud | [WAF & bots](#alibaba-cloud-waf--bots) | 1 |
 | Alibaba Cloud | [DNS](#alibaba-cloud-dns) | 9 |
-| Alibaba Cloud | [Platform](#alibaba-cloud-platform) | 4 |
+| Alibaba Cloud | [Platform](#alibaba-cloud-platform) | 6 |
 | Alibaba Cloud | [Supply chain](#alibaba-cloud-supply-chain) | 3 |
-| Alibaba Cloud | [Monitoring](#alibaba-cloud-monitoring) | 4 |
+| Alibaba Cloud | [Monitoring](#alibaba-cloud-monitoring) | 5 |
 | Alibaba Cloud | [Change risk](#alibaba-cloud-change-risk) | 1 |
 | Google Cloud | [Attack surface](#google-cloud-attack-surface) | 18 |
 | Google Cloud | [Identity & access](#google-cloud-identity--access) | 42 |
@@ -65,9 +65,9 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | Google Cloud | [TLS & HTTPS](#google-cloud-tls--https) | 4 |
 | Google Cloud | [WAF & bots](#google-cloud-waf--bots) | 2 |
 | Google Cloud | [DNS](#google-cloud-dns) | 11 |
-| Google Cloud | [Platform](#google-cloud-platform) | 8 |
+| Google Cloud | [Platform](#google-cloud-platform) | 9 |
 | Google Cloud | [Supply chain](#google-cloud-supply-chain) | 3 |
-| Google Cloud | [Monitoring](#google-cloud-monitoring) | 3 |
+| Google Cloud | [Monitoring](#google-cloud-monitoring) | 4 |
 | Google Workspace | [Attack surface](#google-workspace-attack-surface) | 2 |
 | Google Workspace | [Identity & access](#google-workspace-identity--access) | 33 |
 | Google Workspace | [Email](#google-workspace-email) | 9 |
@@ -77,7 +77,7 @@ of those accounts, and are skipped when the entity has no scanned account on the
 | GitHub | [Deployments](#github-deployments) | 11 |
 | GitHub | [Secrets](#github-secrets) | 6 |
 | GitHub | [TLS & HTTPS](#github-tls--https) | 3 |
-| GitHub | [Platform](#github-platform) | 4 |
+| GitHub | [Platform](#github-platform) | 5 |
 | GitHub | [Supply chain](#github-supply-chain) | 10 |
 | GitHub | [Change risk](#github-change-risk) | 5 |
 | GitLab | [Identity & access](#gitlab-identity--access) | 4 |
@@ -1378,6 +1378,18 @@ A CORS rule that allows any origin with PUT, POST or DELETE lets scripts on any 
 
 Under the bucket's Settings → CORS policy, list your own origins instead of *, and only allow the methods your app uses.
 
+#### CAI-001: AI Gateway accepts requests without authentication
+
+**Severity:** Medium · **Reads:** AI Gateway settings · [Cloudflare docs](https://developers.cloudflare.com/ai-gateway/configuration/authentication/)
+
+Anyone who learns the gateway's address can send requests through it without a Cloudflare token. That fills its logs, uses up its rate limits, and hides your own traffic among theirs.
+
+**How to fix**
+
+1. Under AI → AI Gateway, open the gateway's Settings and create a token for it.
+2. Send that token with every request your applications make, in the cf-aig-authorization header.
+3. Turn on Authenticated Gateway. It can't be turned off again, and requests without a token are refused from then on.
+
 #### XP-002: Vercel site is proxied through Cloudflare
 
 **Severity:** Low · **Spans providers** · **Reads:** DNS records · [Vercel docs](https://vercel.com/guides/cloudflare-with-vercel)
@@ -1389,6 +1401,16 @@ With Cloudflare's proxy in front, Vercel's firewall, bot protection and rate lim
 Set the record to DNS only (grey cloud) and use Vercel's firewall, or, if you keep Cloudflare in front on purpose, mark this as accepted and protect the *.vercel.app URLs with Standard Protection in Vercel.
 
 ### Cloudflare: Monitoring
+
+#### CAI-002: AI Gateway keeps no logs of its requests
+
+**Severity:** Low · **Reads:** AI Gateway settings · [Cloudflare docs](https://developers.cloudflare.com/ai-gateway/observability/logging/)
+
+Without logs there is no record of which prompts were sent, to which model, or what came back, so misuse, a leaked prompt or a sudden cost can't be looked into afterwards.
+
+**How to fix**
+
+Under AI → AI Gateway, open the gateway's Settings and turn on Logs. Logs hold prompts and answers, so if they are off on purpose to keep personal data out, accept the risk with that reason.
 
 #### MON-001: Recommended notification not configured
 
@@ -3376,6 +3398,26 @@ Its files and backups are stored in the clear.
 
 Encryption can't be turned on in place: create an encrypted file system, copy the data with AWS DataSync, and move the mount targets over.
 
+#### AAI-002: Bedrock agent runs without a guardrail
+
+**Severity:** Medium · **Reads:** Amazon Bedrock: model invocation logging, and which agents, knowledge bases, guardrails and models are set up, Bedrock agents' guardrails, and the guardrail the account enforces · [AWS docs](https://docs.aws.amazon.com/bedrock/latest/userguide/agents-guardrail.html)
+
+Nothing filters what people send the agent or what it answers. A crafted prompt can turn it against its instructions, and it can return personal data or harmful content.
+
+**How to fix**
+
+In Amazon Bedrock → Agents → the agent → Edit in Agent builder → Guardrail details, choose a guardrail, then prepare the agent and point its alias at the new version. To cover every model at once, add an account-level enforcement under Guardrails. If your organization enforces a guardrail with an Amazon Bedrock policy, accept this finding: Keelson doesn't read those policies.
+
+#### ADB-015: Databases run in a single Availability Zone
+
+**Severity:** Low · **Reads:** RDS databases · [AWS docs](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.html)
+
+When that zone or the database's host fails, the database is down until AWS recovers it or you restore a backup, and everything that depends on it is down too.
+
+**How to fix**
+
+In RDS → the database → Modify → Availability & durability, create a standby instance. For Aurora, add a reader in another Availability Zone. If a database can be down for a while, such as one for development, accept the finding with a note.
+
 ### AWS: Supply chain
 
 #### AIM-001: Image in use has a vulnerability attackers are exploiting
@@ -3503,6 +3545,36 @@ There is no record of which requests the web ACL blocked or let through, so an a
 **How to fix**
 
 In WAF & Shield → Web ACLs → the web ACL → Logging and metrics, enable logging to CloudWatch Logs, S3 or Firehose. Redact headers that carry credentials.
+
+#### AAI-001: Amazon Bedrock doesn't log model invocations
+
+**Severity:** Low · **Reads:** Amazon Bedrock: model invocation logging, and which agents, knowledge bases, guardrails and models are set up · [AWS docs](https://docs.aws.amazon.com/bedrock/latest/userguide/model-invocation-logging.html)
+
+There is no record of what the region's models were asked and what they answered. After a leaked prompt, an abused agent or a harmful answer, you can't tell what happened or who was affected.
+
+**How to fix**
+
+In Amazon Bedrock → Settings, turn on Model invocation logging and choose an S3 bucket or a CloudWatch Logs group. The logs hold prompts and answers, so limit who can read them and how long they are kept.
+
+#### AMO-009: CloudTrail logs are deleted before a year
+
+**Severity:** Low · **Reads:** CloudTrail trails, S3 buckets, Lifecycle rules of the buckets CloudTrail logs to (how long logs are kept) · [AWS docs](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lifecycle-mgmt.html)
+
+Break-ins are often found months after they start. Once the logs are gone, you can't tell when someone got in or what they did, and standards such as PCI DSS ask for a year of audit logs.
+
+**How to fix**
+
+In S3 → the trail's bucket → Management → Lifecycle rules, raise the rule's expiration to at least 365 days, or limit the rule to a prefix that doesn't hold the trail's logs. Move older logs to a Glacier storage class to keep the cost down.
+
+#### AMO-010: AWS account has no security contact
+
+**Severity:** Low · **Reads:** Whether the account has a security contact (never who it is) · [AWS docs](https://docs.aws.amazon.com/accounts/latest/reference/manage-acct-update-contact-alternate.html)
+
+AWS writes to the security contact when it sees a leaked key, abuse or a compromised resource. Without one the message goes only to the root user's email address, which often nobody reads.
+
+**How to fix**
+
+In the AWS console, open the account menu → Account → Alternate contacts → Edit, and add a security contact: a mailbox and phone number the security team shares.
 
 ### AWS: Change risk
 
@@ -4216,6 +4288,28 @@ Transparent data encryption is off, so the database's files and backups are stor
 
 In the RDS console → the instance → Data Security → TDE, turn on TDE with a KMS key. It can't be turned off again, so check the engine version's notes first.
 
+#### LDB-005: RDS database can't be restored to a point in time
+
+**Severity:** Low · **Reads:** ApsaraDB RDS instances, their whitelists, TLS and encryption, ApsaraDB RDS instances' log backup settings · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/rds/apsaradb-rds-for-mysql/use-the-log-backup-feature)
+
+Log backup is off, so the database can only go back to its last data backup. Everything written between that backup and a deleted table, a bad migration or ransomware is lost.
+
+**How to fix**
+
+In the RDS console → the instance → Backup and Restoration → Backup Strategy, turn on log backup, and keep the logs at least as long as it takes to notice a mistake (7 days or more).
+
+#### LDB-006: RDS databases run on a single node or in a single zone
+
+**Severity:** Low · **Reads:** ApsaraDB RDS instances, their whitelists, TLS and encryption, ApsaraDB RDS instances' editions and the zones they run in · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/rds/product-overview/overview-of-apsaradb-rds-editions)
+
+A Basic Edition instance has no standby, so a failed host takes the database down until a new one is built. An instance whose standby is in the same zone goes down with that zone. Everything that depends on the database stops with it.
+
+**How to fix**
+
+1. For the databases that have to stay up, change Basic Edition to High-availability or Cluster Edition.
+2. Move the standby to another zone (Migrate Instance Across Zones).
+3. Accept the risk for development and test databases.
+
 ### Alibaba Cloud: Supply chain
 
 #### LIM-001: Image in use has a vulnerability attackers are exploiting
@@ -4283,6 +4377,16 @@ Security Center's agent, included for free, detects brute-force logins, web shel
 **How to fix**
 
 In the Security Center console → Assets → Servers, install the agent on the instance (one click for ECS), or with Cloud Assistant across many instances.
+
+#### LMO-005: ActionTrail's logs are deleted before a year
+
+**Severity:** Low · **Reads:** ActionTrail trails, OSS buckets, Lifecycle rules of the OSS buckets ActionTrail delivers to · [Alibaba Cloud docs](https://www.alibabacloud.com/help/en/oss/user-guide/overview-54)
+
+A lifecycle rule on the bucket the trail delivers to deletes its files in under a year. Break-ins are often found months later, and by then the record of how they started is gone. Several standards ask for a year of audit logs.
+
+**How to fix**
+
+In the OSS console → the bucket → Data Management → Lifecycle, change the rule that covers the trail's files to expire them after 365 days or more, or leave their prefix out of it. Move older files to Infrequent Access or Archive to save cost.
 
 #### LMO-004: Security Center reports an alert
 
@@ -5257,6 +5361,16 @@ MySQL's local_infile lets a client make the server read local files into a table
 
 Set the listed flags to off under the instance's Edit → Flags, unless an application needs them, and restart when Cloud SQL asks.
 
+#### GCD-010: Cloud SQL databases run in a single zone
+
+**Severity:** Low · **Reads:** Cloud SQL instances, authorized networks, TLS and flags · [Google Cloud docs](https://cloud.google.com/sql/docs/mysql/high-availability)
+
+A Cloud SQL instance without high availability runs in one zone. When that zone has an outage, the database and everything that depends on it are down until the zone is back or somebody restores a backup elsewhere.
+
+**How to fix**
+
+For the databases that have to stay up, edit the instance and set its availability to Multiple zones (highly available). It restarts the instance and roughly doubles its cost, so accept the risk for development and test databases.
+
 #### GCG-006: GKE cluster runs a version GKE no longer offers
 
 **Severity:** Medium · **Reads:** GKE clusters and node pools · [Google Cloud docs](https://cloud.google.com/kubernetes-engine/versioning)
@@ -5364,6 +5478,17 @@ Without flow logs there is no record of which addresses an instance talked to, w
 **How to fix**
 
 Turn on flow logs for the subnetwork in VPC network → the network → the subnetwork → Edit. A sample rate of 0.5 with 5-second aggregation keeps the cost down.
+
+#### GCV-001: Vertex AI endpoint keeps no log of its requests and answers
+
+**Severity:** Low · **Reads:** Vertex AI endpoints and whether they log requests and answers (never the log itself) · [Google Cloud docs](https://cloud.google.com/vertex-ai/docs/predictions/online-prediction-logging)
+
+Request-response logging is off, so nobody can look back at what the model was asked and what it answered. A wrong or harmful answer, misuse by a caller, or a model whose quality is drifting can't be investigated afterwards.
+
+**How to fix**
+
+1. Turn on request-response logging for the endpoint, with a sampling rate and a BigQuery table to write to (predictRequestResponseLoggingConfig in the API).
+2. The table holds what people sent to the model, so limit who can read it and set how long its rows are kept.
 
 ## Google Workspace
 
@@ -6199,6 +6324,16 @@ Anyone can read this code and look for injections and other weaknesses in it. Co
 **How to fix**
 
 In the repository's Settings → Code security, choose Set up → Default under Code scanning, or turn it on for every public repository in the organization's security configuration.
+
+#### GSC-009: Public repository doesn't take private vulnerability reports
+
+**Severity:** Low · **Reads:** Whether public repositories take private vulnerability reports · [GitHub docs](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository)
+
+Someone who finds a vulnerability in this code has no private way to report it on GitHub. They may open a public issue, which tells everyone before there is a fix, or not report it at all.
+
+**How to fix**
+
+In the repository's Settings → Advanced Security, enable Private vulnerability reporting, or turn it on for every public repository in the organization's security configuration. If reports arrive another way, such as an address in SECURITY.md, accept the risk with that reason.
 
 ### GitHub: Supply chain
 

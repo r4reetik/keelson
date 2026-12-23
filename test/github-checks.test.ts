@@ -184,3 +184,17 @@ test("fork pull requests that need approval are rated lower; a fresh approval co
     !evaluateGithub(githubInventory({ repos: [repo({ releases: false, immutableReleases: null })] }), opts()).results.some((r) => r.checkId === "GRL-001"),
   );
 });
+
+test("private vulnerability reporting is judged on public repositories that aren't forks or archived, and only when GitHub said", () => {
+  const judged = (extra: Parameters<typeof repo>[0]) =>
+    evaluateGithub(githubInventory({ repos: [repo({ privateReporting: false, ...extra })] }), opts())
+      .results.filter((r) => r.checkId === "GSC-009")
+      .map((r) => r.pass);
+  assert.deepEqual(judged({}), [false]);
+  assert.deepEqual(judged({ privateReporting: true }), [true]);
+  assert.deepEqual(judged({ privateReporting: null }), []);
+  assert.deepEqual(judged({ fork: true }), []);
+  assert.deepEqual(judged({ archived: true }), []);
+  assert.deepEqual(judged({ private: true, visibility: "private" }), []);
+  assert.deepEqual(judged({ private: true, visibility: "internal" }), []);
+});

@@ -34,7 +34,10 @@ import { MOCK_KNOWN } from "../dev/mock/addresses.ts";
 import { seedAccount, seedAlibaba, seedAws, seedGithub, seedInternet, seedVercel, testRepo } from "../dev/mock/accounts.ts";
 import { pacing } from "../src/providers/internet/client.ts";
 import { ALIBABA_CHECKS } from "../src/providers/alibaba/catalog.ts";
-import { AlibabaError, isReadAction, parseCredentials, productOfHost, PRODUCTS, READ_ACTION, retry } from "../src/providers/alibaba/client.ts";
+import { collectAlibaba } from "../src/providers/alibaba/inventory.ts";
+import { evaluateAlibaba } from "../src/providers/alibaba/engine.ts";
+import { opts } from "./fixtures/inventory.ts";
+import { AlibabaClient, AlibabaError, isReadAction, parseCredentials, productOfHost, PRODUCTS, READ_ACTION, retry } from "../src/providers/alibaba/client.ts";
 import { signAcs3, signOss4 } from "../src/providers/alibaba/sign.ts";
 import { ALIBABA_ACTIONS, ALIBABA_DATA_ACTIONS, ALIBABA_POLICY_ACTIONS, alibabaPolicy } from "../src/shared/alibaba.ts";
 import { PROVIDER } from "../src/providers/index.ts";
@@ -98,7 +101,6 @@ test("the policy Keelson asks for only reads, and the client refuses anything el
   assert.ok(!isReadAction("ecs", "DescribeCloudAssistantStatus"), "a read the policy doesn't name is refused too");
   const client = PROVIDER.alibaba;
   assert.ok(client);
-  const { AlibabaClient } = await import("../src/providers/alibaba/client.ts");
   const c = new AlibabaClient(parseCredentials(MOCK_ALIBABA_TOKEN)!);
   await assert.rejects(c.rpc("ecs", "cn-hangzhou", "StopInstance"), /isn't a read action/);
   await assert.rejects(c.rpc("kms", "cn-hangzhou", "GetSecretValue"), /isn't a read action/);
@@ -234,6 +236,44 @@ describe("Alibaba Cloud scan against the mocked API", () => {
     const stored = JSON.stringify([scan.snapshot, findings]);
     assert.ok(!stored.includes("198.51.100.66") && !stored.includes("/dev/tcp"), "an alert's details aren't kept");
     assert.equal(JSON.parse(scan.snapshot as string).securityCenter.total, 2);
+  });
+
+  test("databases' backups and zones and the trail logs' retention are read, and each missing permission skips only its own check", async () => {
+    const wanted = ["LDB-005", "LDB-006", "LMO-005"];
+    const client = () => new AlibabaClient(parseCredentials(MOCK_ALIBABA_TOKEN)!);
+    const at = async (c: AlibabaClient) =>
+      evaluateAlibaba(await collectAlibaba(c), opts())
+        .results.filter((r) => wanted.includes(r.checkId))
+        .map((r) => `${r.checkId} ${r.resource} ${r.pass}`)
+        .sort();
+    const all = [
+      "LDB-005 ledger (rm-mockledger) true",
+      "LDB-005 orders (rm-mockorders) false",
+      "LDB-006 cn-hangzhou false",
+      "LMO-005 mock-trail false",
+      "LMO-005 mock-trail-archive true",
+    ];
+    assert.deepEqual(await at(client()), all);
+    for (const [deny, check, source] of [
+      [/DescribeBackupPolicy/, "LDB-005", "databaseBackups"],
+      [/DescribeDBInstanceAttribute/, "LDB-006", "databaseZones"],
+      [/\?.*lifecycle/, "LMO-005", "trailRetention"],
+    ] as const) {
+      const restore = installMockAlibaba({ deny: [deny] });
+      try {
+        const c = client();
+        assert.deepEqual(
+          await at(c),
+          all.filter((x) => !x.startsWith(check)),
+        );
+        assert.deepEqual(
+          [...c.coverage.values()].filter((x) => !x.ok).map((x) => x.key),
+          [source],
+        );
+      } finally {
+        restore();
+      }
+    }
   });
 
   test("an EIP released between scans makes the DNS record that still points at it dangling", async () => {

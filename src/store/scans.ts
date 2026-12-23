@@ -41,6 +41,7 @@ export class ScanRepo {
   /** Each account's latest snapshot as it was last read, the one used longest ago first. */
   readonly #latest = new Map<string, { id: number; text: string | null; snap: Partial<ScanSnapshot>; size: number }>();
   #kept = 0;
+  readonly #checks = new Map<number, Set<string>>();
   constructor(store: Store, emit: (c: Change) => void = () => {}) {
     this.#s = store;
     this.#emit = emit;
@@ -186,6 +187,7 @@ export class ScanRepo {
   /** Drops the snapshots kept in memory: for whoever rewrites a done scan's snapshot behind the store, as a test does. */
   forget(): void {
     this.#latest.clear();
+    this.#checks.clear();
     this.#kept = 0;
     forgetOwnAddresses(this.#s);
   }
@@ -212,6 +214,36 @@ export class ScanRepo {
         beforeId,
       ) ?? null
     );
+  }
+
+  /**
+   * The scan the account's latest one is compared with: its last completed scan at or before `from`, or the first it has
+   * when it was first scanned later. `from` null is the scan before the latest. Null when the latest is the only scan
+   * there is to compare; when nothing was scanned since `from`, it is the latest itself, and nothing changed.
+   */
+  baseline(accountId: string, latestId: number, from: string | null): { id: number; finished_at: string; category_totals: string | null } | null {
+    type Row = { id: number; finished_at: string; category_totals: string | null };
+    const one = (where: string, ...args: (string | number)[]) =>
+      this.#s.get<Row>(
+        `SELECT id, finished_at, category_totals FROM scans WHERE account_id = ? AND status = 'done' AND ${where} LIMIT 1`,
+        accountId,
+        ...args,
+      ) ?? null;
+    if (from == null) return one("id < ? ORDER BY id DESC", latestId);
+    return one("id <= ? AND finished_at <= ? ORDER BY id DESC", latestId, from) ?? one("id < ? ORDER BY id", latestId);
+  }
+
+  /** The checks a completed scan had a result for. Its snapshot never changes, so the answer is kept for the last few hundred scans asked about. */
+  checksWithResults(scanId: number): Set<string> {
+    let ids = this.#checks.get(scanId);
+    if (!ids) {
+      ids = new Set(
+        this.#s.all<{ key: string }>("SELECT j.key FROM scans, json_each(scans.snapshot, '$.checks') j WHERE scans.id = ?", scanId).map((r) => r.key),
+      );
+      this.#checks.set(scanId, ids);
+      if (this.#checks.size > 300) this.#checks.delete(this.#checks.keys().next().value!);
+    }
+    return ids;
   }
 
   lastFailed(accountId: string): Pick<ScanRecord, "id" | "finished_at" | "error"> | null {
@@ -253,6 +285,7 @@ export class ScanRepo {
   fingerprints(scanId: number): {
     fingerprint: string;
     check_id: string;
+    source: string;
     title: string;
     resource: string;
     severity: string;
@@ -260,7 +293,7 @@ export class ScanRepo {
     category: string;
     confidence: string | null;
   }[] {
-    return this.#s.all("SELECT fingerprint, check_id, title, resource, severity, zone, category, confidence FROM findings WHERE scan_id = ?", scanId);
+    return this.#s.all("SELECT fingerprint, check_id, source, title, resource, severity, zone, category, confidence FROM findings WHERE scan_id = ?", scanId);
   }
 
   /**

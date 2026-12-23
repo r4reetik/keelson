@@ -1,7 +1,8 @@
 // What GitHub's own code security finds and whether it's switched on: leaked
 // secrets still open, secret scanning and push protection on public repositories,
 // Dependabot alerts and code scanning, their open critical and high alerts, and
-// Dependabot security updates. A secret's value is never read; GitHub's name for
+// Dependabot security updates, and whether people outside can report a
+// vulnerability to a public repository privately. A secret's value is never read; GitHub's name for
 // its kind is.
 //
 // A repository only passes an alert check when the feature runs there: no alerts
@@ -107,6 +108,15 @@ export default defineChecks(
       why: "Anyone can read this code and look for injections and other weaknesses in it. Code scanning is free on public repositories and finds many of them first.",
       fix: "In the repository's Settings → Code security, choose Set up → Default under Code scanning, or turn it on for every public repository in the organization's security configuration.",
     },
+    "GSC-009": {
+      category: "Platform",
+      severity: "low",
+      docs: "https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository",
+      requires: ["privateReporting"],
+      title: "Public repository doesn't take private vulnerability reports",
+      why: "Someone who finds a vulnerability in this code has no private way to report it on GitHub. They may open a public issue, which tells everyone before there is a fix, or not report it at all.",
+      fix: "In the repository's Settings → Advanced Security, enable Private vulnerability reporting, or turn it on for every public repository in the organization's security configuration. If reports arrive another way, such as an address in SECURITY.md, accept the risk with that reason.",
+    },
   },
   (ctx, report) => {
     const { inv, d } = ctx;
@@ -141,6 +151,14 @@ export default defineChecks(
         report("GSC-007", { zone: r.name, resource: r.name, pass: r.dependabotAlerts, detail: r.dependabotAlerts ? "" : "Dependabot alerts are off", link });
       if (!r.private && r.codeScanning != null)
         report("GSC-008", { zone: r.name, resource: r.name, pass: r.codeScanning, detail: r.codeScanning ? "" : "Code scanning has never run", link });
+      if (r.visibility === "public" && !r.fork && r.privateReporting != null)
+        report("GSC-009", {
+          zone: r.name,
+          resource: r.name,
+          pass: r.privateReporting,
+          detail: r.privateReporting ? "" : "Private vulnerability reporting is off",
+          link,
+        });
     }
 
     if (inv.secretScanning) {

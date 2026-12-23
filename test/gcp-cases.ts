@@ -123,6 +123,7 @@ const sql = (extra: Partial<GcpSqlInstance> = {}): GcpSqlInstance => ({
   backups: true,
   flags: {},
   replica: false,
+  regional: true,
   ...extra,
 });
 
@@ -244,6 +245,7 @@ export function gcpInventory(extra: Partial<GcpInventory> = {}): GcpInventory {
     hmacKeys: [],
     sql: [sql(), sql({ name: "legacy", engine: "mysql", version: "MYSQL_8_0", flags: { local_infile: "off" } })],
     redis: [{ name: "cache", region: R, authEnabled: true, transitEncryption: true, network: "prod", connectMode: "PRIVATE_SERVICE_ACCESS" }],
+    aiEndpoints: [{ id: "1", name: "fraud", region: R, serving: true, logging: true }],
     datasets: [{ id: "analytics", location: "us", publicAccess: [], outsiders: ["user:bob@example.com"] }],
     topics: [{ name: "orders", publicRoles: [] }],
     kmsKeys: [{ name: "app", ring: "main", location: R, purpose: "ENCRYPT_DECRYPT", rotationSeconds: 90 * 86_400, publicRoles: [], primaryState: "ENABLED" }],
@@ -435,6 +437,8 @@ export const GCP_CASES: Record<GcpCheckId, () => GcpInventory> = {
   "GCD-007": () => gcpInventory({ datasets: [{ id: "analytics", location: "us", publicAccess: ["allAuthenticatedUsers reader"], outsiders: [] }] }),
   "GCD-008": () => gcpInventory({ datasets: [{ id: "analytics", location: "us", publicAccess: [], outsiders: ["domain:partner.example.net"] }] }),
   "GCD-009": () => gcpInventory({ topics: [{ name: "orders", publicRoles: [{ member: "allUsers", role: "roles/pubsub.publisher" }] }] }),
+  "GCD-010": () => gcpInventory({ sql: [sql({ regional: false })] }),
+  "GCV-001": () => gcpInventory({ aiEndpoints: [{ id: "1", name: "fraud", region: R, serving: true, logging: false }] }),
   "GCK-001": () =>
     gcpInventory({ kmsKeys: [{ ...gcpInventory().kmsKeys![0], publicRoles: [{ member: "allUsers", role: "roles/cloudkms.cryptoKeyDecrypter" }] }] }),
   "GCK-002": () => gcpInventory({ kmsKeys: [{ ...gcpInventory().kmsKeys![0], rotationSeconds: null }] }),

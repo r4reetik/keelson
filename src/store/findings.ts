@@ -123,6 +123,13 @@ export class FindingRepo {
     return new Map(this.#s.all<TriageRecord>("SELECT * FROM triage").map((r) => [r.fingerprint, toTriage(r)]));
   }
 
+  /** Every triage change made after a time, oldest first, for reading triage as it was then. */
+  triageChangesSince(at: string): { fingerprint: string; at: string; changes: NonNullable<FindingEvent["changes"]> }[] {
+    return this.#s
+      .all<EventRow>("SELECT fingerprint, at, by, changes FROM triage_events WHERE at > ? ORDER BY id", at)
+      .map((r) => ({ fingerprint: r.fingerprint, at: r.at, changes: JSON.parse(r.changes) }));
+  }
+
   /** Fingerprints whose triage takes them out of the score (accepted and unexpired, or false positive). */
   settled(): Set<string> {
     const today = isoDate();

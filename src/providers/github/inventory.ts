@@ -153,7 +153,7 @@ async function readRepo(client: GithubClient, listed: Json): Promise<GithubRepo>
   if (base.archived) return base;
   const branch = encodeURIComponent(base.defaultBranch);
   const isPublic = base.visibility === "public";
-  const [detail, protection, rules, keys, hooks, pages, dependabotAlerts, codeScanning, runners, releases] = await Promise.all([
+  const [detail, protection, rules, keys, hooks, pages, dependabotAlerts, codeScanning, runners, releases, reporting] = await Promise.all([
     client.raw(path).catch(() => null),
     base.empty ? Promise.resolve(null) : client.getOptional("protection", `${path}/branches/${branch}/protection`),
     base.empty ? Promise.resolve([]) : client.get<Json[]>("rules", `${path}/rules/branches/${branch}`),
@@ -164,6 +164,7 @@ async function readRepo(client: GithubClient, listed: Json): Promise<GithubRepo>
     base.empty ? Promise.resolve(null) : codeScanningRan(client, path),
     client.list<Json>(isPublic ? "repoRunners" : "privateRunners", `${path}/actions/runners`, { key: "runners" }),
     isPublic && !base.empty && !base.fork ? client.get<Json[]>("releases", `${path}/releases?per_page=1`) : Promise.resolve(null),
+    isPublic && !base.empty && !base.fork ? client.get<Json>("privateReporting", `${path}/private-vulnerability-reporting`) : Promise.resolve(null),
   ]);
   const published = Array.isArray(releases) ? releases.length > 0 : null;
   // GitHub answers 404 when releases aren't immutable.
@@ -191,6 +192,7 @@ async function readRepo(client: GithubClient, listed: Json): Promise<GithubRepo>
     runners: runners ? runners.map(toRunner) : null,
     releases: published,
     immutableReleases: !published || immutable === undefined ? null : immutable?.enabled === true,
+    privateReporting: bool(reporting?.enabled),
   };
 }
 
@@ -326,6 +328,7 @@ function toRepo(r: Json): GithubRepo {
     runners: null,
     releases: null,
     immutableReleases: null,
+    privateReporting: null,
   };
 }
 

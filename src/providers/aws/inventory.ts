@@ -46,6 +46,7 @@ import type {
 import type { ProgressEvent } from "../../core/types.ts";
 import { fetchEc2Prefixes } from "../../core/aws-ranges.ts";
 import { inCloudflare, isInternal } from "../../core/cloudflare-ranges.ts";
+import { readBedrock, readGuardrails, readLogExpiry, readSecurityContact } from "./governance.ts";
 import { readAccessAnalysis, readThreats } from "./detectors.ts";
 import { secretInVariables, secretKindIn } from "../../core/secret-patterns.ts";
 import {
@@ -99,7 +100,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
     .catch(() => null);
 
   onProgress({ phase: "Reading IAM" });
-  const [root, passwordPolicy, users, details, serverCertificates, organization] = await Promise.all([
+  const [root, passwordPolicy, users, details, serverCertificates, organization, securityContact] = await Promise.all([
     client.read("iamSummary", () => client.query("iam", HOME_REGION, "GetAccountSummary")).then((d) => (d ? toRoot(d) : null)),
     client.readOptional("passwordPolicy", () => client.query("iam", HOME_REGION, "GetAccountPasswordPolicy")).then((d) => (d ? toPasswordPolicy(d) : d)),
     readUsers(client),
@@ -111,6 +112,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
       })),
     ),
     client.readOptional("organization", () => readOrganization(client, accountId, cache)),
+    client.read("securityContact", () => readSecurityContact(client)),
   ]);
 
   onProgress({ phase: "Reading S3" });
@@ -139,6 +141,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
   // Every region refused: that is a permission problem, not a quiet account.
   if (!regions.length && refusal) for (const k of AWS_SOURCE_KEYS) if (AWS_SOURCES[k].regional) client.note(k, false, refusal);
   noteKubernetes(client, regions, identityArn);
+  await readLogExpiry(client, regions, buckets);
 
   onProgress({ phase: "Reading CloudFront and Route 53" });
   const [distributions, hostedZones, ec2Prefixes, accelerators] = await Promise.all([
@@ -166,6 +169,7 @@ export async function collectAws(client: AwsClient, onProgress: (p: ProgressEven
     limited: details?.limited ?? null,
     iamPowers: details?.powers,
     organization,
+    securityContact,
     serverCertificates,
     s3Block,
     buckets,
@@ -832,6 +836,8 @@ function toDatabase(d: XmlNode): AwsDatabase {
     vpcId: text(d, "DBSubnetGroup", "VpcId"),
     securityGroups: items(d, "VpcSecurityGroups").flatMap((g) => text(g, "VpcSecurityGroupId") ?? []),
     port: port(text(d, "Endpoint", "Port")),
+    multiAz: bool(d, "MultiAZ"),
+    zone: text(d, "AvailabilityZone"),
     subnets: items(d, "DBSubnetGroup", "Subnets").flatMap((x) => text(x, "SubnetIdentifier") ?? []),
   };
 }
@@ -927,13 +933,16 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
     );
 
   const logged = flowLogs ? new Set(flowLogs.filter((f) => text(f, "flowLogStatus") === "ACTIVE").flatMap((f) => text(f, "resourceId") ?? [])) : null;
-  const [services, stored, threats, accessAnalysis] = await Promise.all([
+  const [services, stored, threats, accessAnalysis, bedrock] = await Promise.all([
     readServices(client, region, databases),
     readStored(client, region),
     // What GuardDuty found: nothing where there is no detector, unknown where the detectors couldn't be read.
     detectors?.ids.length ? client.read("threats", () => readThreats(client, region, detectors.ids)) : Promise.resolve(detectors ? [] : null),
     client.readIn("accessAnalyzer", { analyzers: [], findings: [] }, () => readAccessAnalysis(client, region)),
+    client.readIn("bedrock", { uses: [], logging: null, agents: [] }, () => readBedrock(client, region)),
   ]);
+  // The account's enforced guardrail matters only where an agent runs.
+  const guardrails = bedrock?.agents.length ? await client.readIn("bedrockGuardrails", null, () => readGuardrails(client, region, bedrock.agents)) : null;
   return {
     ...services,
     ...stored,
@@ -964,6 +973,8 @@ async function readRegion(client: AwsClient, region: string): Promise<AwsRegion>
     guardDuty: detectors ? detectors.on : null,
     threats,
     accessAnalysis,
+    bedrock,
+    guardrails,
   };
 }
 

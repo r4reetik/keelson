@@ -48,6 +48,7 @@ skipped rather than passed. Add accounts tests a token against each source befor
 | Worker custom domains | Account · Workers Scripts · Read | Supporting data for other checks |
 | Pages projects | Account · Cloudflare Pages · Read | PLT-003, PLT-004 |
 | R2 | Account · Workers R2 Storage · Read | PLT-002, PLT-005 |
+| AI Gateway settings | Account · AI Gateway · Read | CAI-001, CAI-002 |
 | Account rulesets | Account · Account Rulesets · Read | WAF-001, WAF-002, WAF-003 |
 | Account IP access rules | Account · Account Firewall Access Rules · Read | WAF-020 |
 | Lists | Account · Account Filter Lists · Read | Supporting data for other checks |
@@ -154,7 +155,8 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | AWS managed policies' documents, for what identities and boundaries allow | `iam:ListPolicies`, `iam:GetPolicy`, `iam:GetPolicyVersion` | Supporting data for other checks |
 | The organization's service control and resource control policies | `organizations:DescribeOrganization`, `organizations:ListRoots`, `organizations:ListPolicies`, `organizations:DescribePolicy`, `organizations:ListTargetsForPolicy`, `organizations:ListOrganizationalUnitsForParent`, `organizations:ListAccountsForParent` | Supporting data for other checks |
 | S3 Block Public Access for the account | `s3:GetAccountPublicAccessBlock` | AS3-001, AS3-002, AS3-003 |
-| S3 buckets | `s3:ListAllMyBuckets`, `s3:GetBucketLocation` | AS3-001, AS3-002, AS3-003, ADN-001 |
+| Whether the account has a security contact (never who it is) | `account:GetAlternateContact` | AMO-010 |
+| S3 buckets | `s3:ListAllMyBuckets`, `s3:GetBucketLocation` | AS3-001, AS3-002, AS3-003, ADN-001, AMO-009 |
 | S3 bucket access settings | `s3:GetBucketPublicAccessBlock`, `s3:GetBucketPolicyStatus`, `s3:GetBucketAcl` | AS3-002, AS3-003 |
 | Enabled regions | `ec2:DescribeRegions` | Supporting data for other checks |
 | Security groups (every enabled region) | `ec2:DescribeSecurityGroups` | ANW-001, ANW-002, ANW-003, AEC-007, ADB-001, XP-006 |
@@ -167,7 +169,7 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | EBS encryption, public snapshots and public images (every enabled region) | `ec2:GetEbsEncryptionByDefault`, `ec2:DescribeSnapshots`, `ec2:DescribeImages` | AEC-002, AEC-003, AEC-004 |
 | VPCs and flow logs (every enabled region) | `ec2:DescribeVpcs`, `ec2:DescribeFlowLogs` | AMO-002 |
 | Network ACLs and route tables (what reaches a subnet) (every enabled region) | `ec2:DescribeNetworkAcls`, `ec2:DescribeRouteTables` | Supporting data for other checks |
-| RDS databases (every enabled region) | `rds:DescribeDBInstances` | ADB-001, ADB-002, ADB-003, ADB-005, AMO-001, AMO-002, AMO-006 |
+| RDS databases (every enabled region) | `rds:DescribeDBInstances` | ADB-001, ADB-002, ADB-003, ADB-005, AMO-001, AMO-002, AMO-006, ADB-015 |
 | Load balancers and listeners (every enabled region) | `elasticloadbalancing:DescribeLoadBalancers`, `elasticloadbalancing:DescribeListeners`, `elasticloadbalancing:DescribeLoadBalancerAttributes` | AED-005, AED-006, AED-007, AED-009, ADN-001, AMO-001, AMO-002, AMO-003, AMO-006, XP-006 |
 | Load balancer rules, target groups and their targets (every enabled region) | `elasticloadbalancing:DescribeRules`, `elasticloadbalancing:DescribeTargetGroups`, `elasticloadbalancing:DescribeTargetHealth` | Supporting data for other checks |
 | Lambda functions and function URLs (every enabled region) | `lambda:ListFunctions`, `lambda:ListFunctionUrlConfigs` | AEC-005, AEC-006, AEC-013, AEC-014, AMO-001, AMO-006 |
@@ -190,7 +192,8 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | Transit gateways (every enabled region) | `ec2:DescribeTransitGateways` | ANW-004 |
 | RDS manual snapshots and who may restore them (every enabled region) | `rds:DescribeDBSnapshots`, `rds:DescribeDBSnapshotAttributes`, `rds:DescribeDBClusterSnapshots`, `rds:DescribeDBClusterSnapshotAttributes` | ADB-004 |
 | RDS parameters that require TLS (every enabled region) | `rds:DescribeDBParameters`, `rds:DescribeDBClusters`, `rds:DescribeDBClusterParameters` | ADB-005 |
-| CloudTrail trails (every enabled region) | `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus` | AMO-004, AMO-005 |
+| CloudTrail trails (every enabled region) | `cloudtrail:DescribeTrails`, `cloudtrail:GetTrailStatus` | AMO-004, AMO-005, AMO-009 |
+| Lifecycle rules of the buckets CloudTrail logs to (how long logs are kept) | `s3:GetLifecycleConfiguration` | AMO-009 |
 | AWS Config recorders (every enabled region) | `config:DescribeConfigurationRecorderStatus` | AMO-006 |
 | KMS keys, their rotation and key policies (every enabled region) | `kms:ListKeys`, `kms:DescribeKey`, `kms:GetKeyRotationStatus`, `kms:GetKeyPolicy` | ASC-004, ASC-005, ASC-006 |
 | ACM certificates (every enabled region) | `acm:ListCertificates` | AED-011 |
@@ -224,6 +227,8 @@ for example) is skipped and shown as not readable on the Regions page: nothing t
 | Glue jobs' arguments (scanned for credentials, never stored) (every enabled region) | `glue:GetJobs` | ASC-015 |
 | Amplify apps' and branches' environment variables (scanned for credentials, never stored) (every enabled region) | amplify:ListApps, amplify:ListBranches. SecurityAudit doesn't grant them: add them to the key's user or the role in an inline policy (both only read) | ASC-016 |
 | App Runner services' environment variables and commands (scanned for credentials, never stored) (every enabled region) | `apprunner:ListServices`, `apprunner:DescribeService` | ASC-017 |
+| Amazon Bedrock: model invocation logging, and which agents, knowledge bases, guardrails and models are set up (every enabled region) | `bedrock:GetModelInvocationLoggingConfiguration`, `bedrock:ListAgents`, `bedrock:ListKnowledgeBases`, `bedrock:ListGuardrails`, `bedrock:ListCustomModels`, `bedrock:ListProvisionedModelThroughputs` | AAI-001, AAI-002 |
+| Bedrock agents' guardrails, and the guardrail the account enforces (every enabled region) | `bedrock:GetAgent`, `bedrock:ListEnforcedGuardrailsConfiguration` | AAI-002 |
 | EventBridge event buses (every enabled region) | `events:ListEventBuses` | AMQ-006 |
 | SageMaker notebook instances (every enabled region) | `sagemaker:ListNotebookInstances`, `sagemaker:DescribeNotebookInstance` | AEC-015 |
 | OpenSearch domains (every enabled region) | `es:ListDomainNames`, `es:DescribeDomain` | ADB-006, ADB-007, ADB-008 |
@@ -265,8 +270,9 @@ Keelson's policy grows when a check needs a new read. A policy made from an earl
 | RAM policies and who they're attached to (documents reduced to what they allow, never stored) | `ram:ListPolicies`, `ram:GetPolicy`, `ram:ListEntitiesForPolicy`, `ram:ListUsersForGroup` | LID-007, LID-009, LID-011, LEC-007 |
 | RAM roles and their trust policies | `ram:ListRoles`, `ram:GetRole`, `ram:ListOIDCProviders` | LID-008, LID-010, LID-012, XP-022, XP-023, XP-053, LEC-007, LID-016, XP-031, XP-032 |
 | OSS Block Public Access for the account | `oss:GetPublicAccessBlock` | LOS-001, LOS-002, LOS-003 |
-| OSS buckets | `oss:ListBuckets` | LOS-001, LOS-002, LOS-003, LDN-001 |
+| OSS buckets | `oss:ListBuckets` | LOS-001, LOS-002, LOS-003, LDN-001, LMO-005 |
 | OSS bucket ACLs and Block Public Access | `oss:GetBucketAcl`, `oss:GetBucketPublicAccessBlock` | LOS-002, LOS-003 |
+| Lifecycle rules of the OSS buckets ActionTrail delivers to | `oss:GetBucketLifecycle` | LMO-005 |
 | OSS bucket policies (reduced to who they allow, never stored) | `oss:GetBucketPolicy` | LOS-002, LOS-004 |
 | Enabled regions | `ecs:DescribeRegions` | Supporting data for other checks |
 | Security groups and their rules (every available region) | `ecs:DescribeSecurityGroups`, `ecs:DescribeSecurityGroupAttribute` | LNW-001, LNW-002, LNW-003, LEC-007, LEC-009, XP-018 |
@@ -281,7 +287,9 @@ Keelson's policy grows when a check needs a new read. A policy made from an earl
 | Load balancers (ALB, NLB, CLB) and listeners (every available region) | `slb:DescribeLoadBalancers`, `slb:DescribeLoadBalancerAttribute`, `slb:DescribeLoadBalancerHTTPListenerAttribute`, `slb:DescribeLoadBalancerHTTPSListenerAttribute`, `alb:ListLoadBalancers`, `alb:ListListeners`, `alb:ListRules`, `nlb:ListLoadBalancers`, `nlb:ListListeners` | LNW-005, LLB-001, LLB-002, LDN-001, LMO-002, XP-018 |
 | CLB listeners' ports and access control lists (every available region) | `slb:DescribeLoadBalancerListeners` | Supporting data for other checks |
 | Load balancer rules, server groups and their servers (every available region) | `alb:ListServerGroups`, `alb:ListServerGroupServers`, `slb:DescribeVServerGroupAttribute` | Supporting data for other checks |
-| ApsaraDB RDS instances, their whitelists, TLS and encryption (every available region) | `rds:DescribeDBInstances`, `rds:DescribeDBInstanceIPArrayList`, `rds:DescribeDBInstanceNetInfo`, `rds:DescribeDBInstanceSSL`, `rds:DescribeDBInstanceTDE` | LDB-001, LDB-002, LDB-003, LMO-002 |
+| ApsaraDB RDS instances, their whitelists, TLS and encryption (every available region) | `rds:DescribeDBInstances`, `rds:DescribeDBInstanceIPArrayList`, `rds:DescribeDBInstanceNetInfo`, `rds:DescribeDBInstanceSSL`, `rds:DescribeDBInstanceTDE` | LDB-001, LDB-002, LDB-003, LDB-005, LDB-006, LMO-002 |
+| ApsaraDB RDS instances' log backup settings (every available region) | `rds:DescribeBackupPolicy` | LDB-005 |
+| ApsaraDB RDS instances' editions and the zones they run in (every available region) | `rds:DescribeDBInstanceAttribute` | LDB-006 |
 | Tair (Redis) instances: endpoints, whitelists, password-free access and TLS (every available region) | `kvstore:DescribeInstances`, `kvstore:DescribeInstanceAttribute`, `kvstore:DescribeSecurityIps`, `kvstore:DescribeDBInstanceNetInfo`, `kvstore:DescribeInstanceSSL` | LDB-004 |
 | ApsaraDB for MongoDB instances: endpoints, whitelists, password-free access and TLS (every available region) | `dds:DescribeDBInstances`, `dds:DescribeSecurityIps`, `dds:DescribeShardingNetworkAddress`, `dds:DescribeDBInstanceSSL` | LDB-004 |
 | Function Compute functions and triggers (environment variables scanned for credentials, never stored) (every available region) | `fc:ListFunctions`, `fc:ListTriggers` | LCN-002, LCN-003 |
@@ -294,7 +302,7 @@ Keelson's policy grows when a check needs a new read. A policy made from an earl
 | Public DNS lookups of Alibaba Cloud DNS's CNAME targets and delegated subdomains (cloudflare-dns.com) | None: public DNS queries, sent without the AccessKey | LDN-003, LDN-004 |
 | KMS keys and secrets (names and dates, never values) (every available region) | `kms:ListKeys`, `kms:DescribeKey`, `kms:ListSecrets`, `kms:DescribeSecret` | LKM-001, LKM-002, LKM-003 |
 | Container Service (ACK) clusters | `cs:GetClusters` | LCN-001 |
-| ActionTrail trails | `actiontrail:DescribeTrails` | LMO-001 |
+| ActionTrail trails | `actiontrail:DescribeTrails` | LMO-001, LMO-005 |
 | Security Center agents | `yundun-sas:DescribeCloudCenterInstances` | LMO-003 |
 | Security Center's alerts nobody has handled | `yundun-sas:DescribeSuspEvents` | LMO-004 |
 | Cloud Firewall's internet border: which public addresses it protects and its inbound policies | `yundun-cloudfirewall:DescribeUserBuyVersion`, `yundun-cloudfirewall:DescribeControlPolicy`, `yundun-cloudfirewall:DescribeAssetList` | Supporting data for other checks |
@@ -342,7 +350,7 @@ gets an access token Keelson asks for with read-only scopes only, valid for an h
 | Cloud Storage buckets and their settings | storage.buckets.list (storage.googleapis.com) | GCS-001, GCS-002, GCS-003, GCZ-003 |
 | Cloud Storage buckets' IAM policies | storage.buckets.getIamPolicy (storage.googleapis.com) | GCS-001 |
 | Cloud Storage HMAC keys (never their secrets) | storage.hmacKeys.list (storage.googleapis.com) | GCI-018 |
-| Cloud SQL instances, authorized networks, TLS and flags | cloudsql.instances.list (sqladmin.googleapis.com) | GCD-001, GCD-002, GCD-003, GCD-004 |
+| Cloud SQL instances, authorized networks, TLS and flags | cloudsql.instances.list (sqladmin.googleapis.com) | GCD-001, GCD-002, GCD-003, GCD-004, GCD-010 |
 | Memorystore for Redis instances | redis.instances.list (redis.googleapis.com) | GCD-005, GCD-006 |
 | BigQuery datasets and who they're shared with (never their data) | bigquery.datasets.get (bigquery.googleapis.com) | GCD-007, GCD-008 |
 | Pub/Sub topics and their IAM policies | pubsub.topics.list, pubsub.topics.getIamPolicy (pubsub.googleapis.com) | GCD-009 |
@@ -353,6 +361,7 @@ gets an access token Keelson asks for with read-only scopes only, valid for an h
 | Cloud Run services (environment variables scanned for credentials, never stored) | run.services.list, run.services.getIamPolicy (run.googleapis.com) | GCW-001, GCW-002, GCW-003, GCW-005 |
 | Cloud DNS zones and records | dns.managedZones.list, dns.resourceRecordSets.list (dns.googleapis.com) | GCZ-001, GCZ-002, GCZ-003, GCZ-004, XP-040, XP-041, XP-042, XP-043, XP-044, GCZ-005, GCZ-006 |
 | Artifact Registry repositories and their Docker images | artifactregistry.locations.list, artifactregistry.repositories.list, artifactregistry.repositories.getIamPolicy, artifactregistry.dockerimages.list (artifactregistry.googleapis.com) | GCM-001, GCM-002, GCM-003, GCM-004, GCR-001 |
+| Vertex AI endpoints and whether they log requests and answers (never the log itself) | aiplatform.locations.list, aiplatform.endpoints.list (aiplatform.googleapis.com) | GCV-001 |
 | Security Command Center's active findings about the project (none where it isn't activated) | securitycenter.findings.list (securitycenter.googleapis.com) | GCT-001 |
 | Pulling images from Artifact Registry, for Trivy to scan | artifactregistry.repositories.downloadArtifacts (optional; without it images are listed, not scanned) | GCM-001, GCM-002, GCM-003, GCM-004 |
 | Connecting to Artifact Registry from where Keelson runs, to pull images | A connection to each repository's host (<location>-docker.pkg.dev). A VPC Service Controls perimeter around Artifact Registry refuses others: add Keelson's address or identity to the perimeter's access level | GCM-001, GCM-002, GCM-003, GCM-004 |
@@ -428,6 +437,7 @@ permissions. An image a workload runs from a public package is scanned by the cl
 | Whether public repositories publish releases | None: a public repository's releases are public | GRL-001 |
 | Whether releases are immutable | Repository permissions → Administration: Read-only | GRL-001 |
 | Whether Dependabot alerts are on | Repository permissions → Administration: Read-only | GSC-004, GSC-007 |
+| Whether public repositories take private vulnerability reports | Repository permissions → Metadata: Read-only (always granted) | GSC-009 |
 | Whether code scanning has run | Repository permissions → Code scanning alerts: Read-only | GSC-005, GSC-008 |
 | Dependabot alerts | Repository permissions → Dependabot alerts: Read-only | GSC-004, GSC-006 |
 | Code scanning alerts | Repository permissions → Code scanning alerts: Read-only | GSC-005 |

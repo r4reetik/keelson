@@ -70,6 +70,8 @@ export const GCP_PERMISSIONS = {
     "artifactregistry.repositories.getIamPolicy",
     "artifactregistry.dockerimages.list",
   ],
+  // Vertex AI's endpoints: whether each logs its requests and answers, never the log or a prediction.
+  vertexAi: ["aiplatform.locations.list", "aiplatform.endpoints.list"],
   // Security Command Center's active findings about the project (what it says, never data the project holds).
   securityCommandCenter: ["securitycenter.findings.list"],
 } as const satisfies Record<string, readonly string[]>;
@@ -111,6 +113,7 @@ export const GCP_APIS = {
   run: "run.googleapis.com",
   dns: "dns.googleapis.com",
   registries: "artifactregistry.googleapis.com",
+  vertexAi: "aiplatform.googleapis.com",
   securityCommandCenter: "securitycenter.googleapis.com",
 } as const satisfies Record<keyof typeof GCP_PERMISSIONS, string>;
 

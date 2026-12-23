@@ -9,7 +9,7 @@
 // its standard `entity_id`, NULL for an entry for every entity, for the writer to
 // place it by.
 
-import { checksOf, FRAMEWORKS, TOPICS } from "../../compliance/index.ts";
+import { checksOf, FRAMEWORKS, TOPICS, topicsOf } from "../../compliance/index.ts";
 import { CATEGORIES, CHECKS, SC_CLASSES } from "../../providers/catalog.ts";
 import { FOOTHOLD_CHECKS } from "../../shared/attack.ts";
 import { parseCidr } from "../../shared/cidr.ts";
@@ -138,6 +138,8 @@ const compliance: GlobalProjector = {
           in_scope: checksOf(c).length > 0,
           refs: textOrNull(c.refs),
           note: textOrNull(c.note),
+          by_configuration: c.configuration === true || (checksOf(c).length > 0 && !c.evidence),
+          evidence: textOrNull(c.evidence),
         });
         // A check reached through two of the control's topics is one row: the key doesn't hold the topic, so the first names it.
         const seen = new Set<string>();
@@ -147,7 +149,7 @@ const compliance: GlobalProjector = {
           seen.add(k);
           controlChecks.push({ framework_id: id, control_id: c.id, check_id: checkId, via, topic_id: topicId });
         };
-        for (const t of c.topics ?? []) for (const checkId of TOPICS[t].checks) add(checkId, "topic", t);
+        for (const t of topicsOf(c)) for (const checkId of TOPICS[t].checks) add(checkId, "topic", t);
         for (const checkId of c.checks ?? []) add(checkId, "check", null);
       });
     }

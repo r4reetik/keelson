@@ -149,6 +149,7 @@ export async function collectAlibaba(client: AlibabaClient, onProgress: (p: Prog
     readCloudFirewall(client),
     readSecurityAlerts(client),
   ]);
+  await readTrailRetention(client, trails, buckets);
   for (const r of regions) r.clusters = clusters ? clusters.filter((c) => c.region === r.name) : null;
   const dangling = domains ? await lookupAlidns(client, domains) : null;
 
@@ -646,7 +647,12 @@ async function readRegion(client: AlibabaClient, region: string): Promise<Alibab
       });
     }),
     Promise.all([
-      client.readIn("databases", [] as AlibabaDatabase[], () => readDatabases(client, region)),
+      client
+        .readIn("databases", [] as AlibabaDatabase[], () => readDatabases(client, region))
+        .then(async (list) => {
+          if (list) await Promise.all([readLogBackups(client, region, list), readPlacements(client, region, list)]);
+          return list;
+        }),
       client.readIn("redis", [] as AlibabaDatabase[], () => readRedis(client, region)),
       client.readIn("mongodb", [] as AlibabaDatabase[], () => readMongo(client, region)),
     ]).then((parts) => (parts.every((p) => p === null) ? null : parts.flatMap((p) => p ?? []))),
@@ -828,6 +834,7 @@ async function readDatabases(client: AlibabaClient, region: string): Promise<Ali
       id,
       name: str(db.DBInstanceDescription),
       service: "rds",
+      kind: str(db.DBInstanceType),
       engine: String(db.Engine ?? "database"),
       publicEndpoint: listOf<Json>(net?.DBInstanceNetInfos?.DBInstanceNetInfo).some((i) => i.IPType === "Public") || db.DBInstanceNetType === "Internet",
       openWhitelist: everyone(entries),
@@ -837,6 +844,68 @@ async function readDatabases(client: AlibabaClient, region: string): Promise<Ali
     });
   });
   return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** RDS's word for an instance that can't answer a question (its engine or state doesn't have it): unknown, not a missing permission. */
+const NOT_ANSWERED = /^(InvalidEngine|OperationDenied|IncorrectDBInstance|InvalidDBInstance|Order\.)/;
+
+/** Asks about each primary RDS instance: null for one that is gone or can't answer, and any other failure is the source's gap. */
+async function askPrimaries(
+  client: AlibabaClient,
+  source: "databaseBackups" | "databaseZones",
+  databases: AlibabaDatabase[],
+  ask: (db: AlibabaDatabase) => Promise<void>,
+): Promise<void> {
+  await client.readIn(source, undefined, () =>
+    pool(
+      databases.filter((db) => db.kind === "Primary"),
+      ITEM_CONCURRENCY,
+      (db) =>
+        ask(db).catch((e) => {
+          if (!(e instanceof AlibabaError) || !(e.notFound || NOT_ANSWERED.test(e.code))) throw e;
+        }),
+    ),
+  );
+}
+
+/** Whether each primary RDS instance backs up its logs, which is what restoring to a point in time needs. */
+const readLogBackups = (client: AlibabaClient, region: string, databases: AlibabaDatabase[]) =>
+  askPrimaries(client, "databaseBackups", databases, async (db) => {
+    db.logBackup = null;
+    const p = await client.rpc("rds", region, "DescribeBackupPolicy", { DBInstanceId: db.id, BackupPolicyMode: "LogBackupPolicy" });
+    db.logBackup = logBackupOn(p, db.engine);
+  });
+
+/**
+ * SQL Server says "Disabled" for log backups taken less often than every five minutes, and gives how often in
+ * BackupInterval, so its "Disabled" alone says nothing.
+ */
+export function logBackupOn(p: Json, engine: string): boolean | null {
+  const said = String(p?.BackupLog ?? p?.EnableBackupLog ?? "");
+  if (/^(enabled?|1)$/i.test(said)) return true;
+  if (!/^(disabled?|0)$/i.test(said)) return null;
+  if (!/^sqlserver$/i.test(engine)) return false;
+  return Number(p?.BackupInterval) > 0 ? true : null;
+}
+
+/** Whether each primary RDS instance has a standby, and in which zone. */
+const readPlacements = (client: AlibabaClient, region: string, databases: AlibabaDatabase[]) =>
+  askPrimaries(client, "databaseZones", databases, async (db) => {
+    db.placement = null;
+    const d = await client.rpc("rds", region, "DescribeDBInstanceAttribute", { DBInstanceId: db.id });
+    db.placement = placementOf(listOf<Json>(d?.Items?.DBInstanceAttribute)[0]);
+  });
+
+/** Basic editions are one node; any other is placed by its own zone and its standbys' (or its cluster's nodes'), and unknown without them. */
+export function placementOf(a: Json): AlibabaDatabase["placement"] {
+  if (/^(serverless_)?basic$/i.test(String(a?.Category ?? ""))) return "one node";
+  const others = [
+    ...listOf<Json>(a?.SlaveZones?.SlaveZone).map((z) => str(z.ZoneId)),
+    ...listOf<Json>(a?.DBClusterNodes?.DBClusterNode).map((n) => str(n.NodeZoneId)),
+  ].filter(Boolean);
+  const own = str(a?.ZoneId);
+  if (!own || !others.length) return null;
+  return new Set([own, ...others]).size > 1 ? "several zones" : "one zone";
 }
 
 /** Whitelist entries that admit every address. */
@@ -1354,6 +1423,7 @@ async function readTrails(client: AlibabaClient, regions: string[]): Promise<Ali
           logging: String(t.Status ?? "").toLowerCase() === "enable",
           delivers: !!(t.OssBucketName || t.SlsProjectArn),
           ossBucket: str(t.OssBucketName),
+          ossPrefix: str(t.OssKeyPrefix),
           organization: t.IsOrganizationTrail === true,
         });
     } catch (e) {
@@ -1363,6 +1433,54 @@ async function readTrails(client: AlibabaClient, regions: string[]): Promise<Ali
   });
   if (!read && failure) throw failure;
   return [...seen.values()];
+}
+
+/** How long the buckets in this account keep each trail's logs. A trail that delivers to another account's bucket, or only to Log Service, isn't judged. */
+async function readTrailRetention(client: AlibabaClient, trails: AlibabaTrail[] | null, buckets: AlibabaBucket[] | null): Promise<void> {
+  if (!trails || !buckets) return;
+  await client.read("trailRetention", () =>
+    pool(trails, ITEM_CONCURRENCY, async (t) => {
+      const bucket = buckets.find((b) => b.name === t.ossBucket);
+      if (!bucket) return;
+      try {
+        t.keptDays = daysKept(await client.oss({ name: bucket.name, region: bucket.region }, { lifecycle: "" }), t.ossPrefix ?? null, Date.now());
+      } catch (e) {
+        // No rules: nothing deletes the logs. A bucket deleted meanwhile is unknown.
+        if (e instanceof AlibabaError && e.code === "NoSuchLifecycle") t.keptDays = null;
+        else if (!(e instanceof AlibabaError && e.notFound)) throw e;
+      }
+    }),
+  );
+}
+
+/**
+ * How many days of a trail's logs a bucket's lifecycle rules leave; null when none deletes them. ActionTrail writes to
+ * "<prefix>/AliyunLogs/Actiontrail/…". undefined: can't tell, as a short rule is only for files of some sizes. A rule counts when it covers those files or some of them; one limited to tagged
+ * files doesn't (ActionTrail tags none), nor one that leaves the logs' prefix out. A rule that deletes what was written
+ * before a date leaves the days since.
+ */
+export function daysKept(doc: XmlNode, prefix: string | null, now: number): number | null | undefined {
+  let unsure = false;
+  const logs = `${prefix ? `${prefix.replace(/\/+$/, "")}/` : ""}AliyunLogs/Actiontrail/`;
+  const kept = items(find(doc, "LifecycleConfiguration")).flatMap((rule) => {
+    if (rule.name !== "Rule" || text(rule, "Status") !== "Enabled" || rule.children.some((c) => c.name === "Tag")) return [];
+    const covers = text(rule, "Prefix") ?? "";
+    if (!logs.startsWith(covers) && !covers.startsWith(logs)) return [];
+    const spared = items(rule, "Filter").some((n) => {
+      const not = n.name === "Not" && !n.children.some((c) => c.name === "Tag") ? text(n, "Prefix") : null;
+      return !!not && logs.startsWith(not);
+    });
+    if (spared) return [];
+    const after = Number(text(rule, "Expiration", "Days") ?? Number.NaN);
+    const before = Date.parse(text(rule, "Expiration", "CreatedBeforeDate") ?? "");
+    const days = Number.isFinite(after) ? after : Number.isFinite(before) ? Math.max(0, Math.floor((now - before) / 86_400_000)) : null;
+    if (days == null) return [];
+    if (!items(rule, "Filter").some((n) => /^ObjectSize(Greater|Less)Than$/.test(n.name))) return [days];
+    if (days < 365) unsure = true;
+    return [];
+  });
+  const soonest = kept.length ? Math.min(...kept) : null;
+  return unsure && (soonest == null || soonest >= 365) ? undefined : soonest;
 }
 
 /**

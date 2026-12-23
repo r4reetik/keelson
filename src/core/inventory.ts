@@ -92,6 +92,7 @@ export async function collectInventory(
     accountIpRules: cf.list<CF.IpAccessRule>("accountIpRules", accountPath("firewall/access_rules/rules"), { perPage: 100, max: 2000 }),
     mtlsCertificates: cf.get<CF.ExpiringCertificate[]>("mtlsCertificates", accountPath("mtls_certificates")),
     lbPools: cf.get<CF.LbPool[]>("lbPools", accountPath("load_balancers/pools")),
+    aiGateways: cf.list<Api>("aiGateways", accountPath("ai-gateway/gateways")),
     accountRulesets: collect(
       Object.fromEntries(
         ACCOUNT_PHASES.map((ph) => [ph, cf.getOptional<CF.Ruleset>("accountRulesets", accountPath(`rulesets/phases/${ph}/entrypoint`), [notEntitled])]),
@@ -216,6 +217,14 @@ export async function collectInventory(
     accountIpRules: a.accountIpRules,
     mtlsCertificates: a.mtlsCertificates,
     lbPools: a.lbPools,
+    // Everything else in the answer (Logpush's key, where telemetry goes, guardrails) is dropped here.
+    aiGateways:
+      a.aiGateways?.map((g) => ({
+        id: String(g.id),
+        authentication: flag(g.authentication),
+        collectLogs: flag(g.collect_logs),
+        logpush: flag(g.logpush),
+      })) ?? null,
     accessLogins: logins,
     traffic,
     resolved,
@@ -224,6 +233,9 @@ export async function collectInventory(
     takeover,
   };
 }
+
+/** A setting Cloudflare left out is unknown, not off. */
+const flag = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
 
 async function collectZone(cf: CloudflareClient, z: Api): Promise<ZoneInventory> {
   const id = z.id;

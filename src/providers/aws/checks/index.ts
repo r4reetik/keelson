@@ -27,6 +27,7 @@ import secrets from "./secrets.ts";
 import stored from "./stored.ts";
 import messaging from "./messaging.ts";
 import logging from "./logging.ts";
+import governance from "./governance.ts";
 import web from "./web.ts";
 import apis from "./apis.ts";
 import detectors from "./detectors.ts";
@@ -56,6 +57,7 @@ export const AWS_MODULES = [
   monitoring,
   detectors,
   logging,
+  governance,
   cloudflareLinks,
   githubActions,
   gitlabCi,

@@ -15,6 +15,7 @@ import { GCP_APIS } from "../../shared/gcp.ts";
 import type { ProgressEvent } from "../../core/types.ts";
 import type {
   GcpAddress,
+  GcpAiEndpoint,
   GcpApiKey,
   GcpBinding,
   GcpBucket,
@@ -207,6 +208,7 @@ export async function collectGcp(c: GcpClient, onProgress: (p: ProgressEvent) =>
     hmacKeys: null,
     sql: null,
     redis: null,
+    aiEndpoints: null,
     datasets: null,
     topics: null,
     kmsKeys: null,
@@ -292,11 +294,12 @@ export async function collectGcp(c: GcpClient, onProgress: (p: ProgressEvent) =>
     where("secrets", () => readSecrets(c), []).then((x) => (inv.secrets = x)),
   ]);
 
-  onProgress({ phase: "Reading GKE, Cloud Run and DNS" });
+  onProgress({ phase: "Reading GKE, Cloud Run, Vertex AI and DNS" });
   await Promise.all([
     where("gke", () => readClusters(c), []).then((x) => (inv.clusters = x)),
     where("functions", () => readFunctions(c), []).then((x) => (inv.functions = x)),
     where("run", () => readRun(c), []).then((x) => (inv.runServices = x)),
+    where("vertexAi", () => readAiEndpoints(c), []).then((x) => (inv.aiEndpoints = x)),
     where("dns", () => readDns(c), []).then((x) => (inv.dnsZones = x)),
     where("registries", () => readRegistries(c, inv), []).then((x) => (inv.registries = x)),
   ]);
@@ -310,7 +313,14 @@ export async function collectGcp(c: GcpClient, onProgress: (p: ProgressEvent) =>
 
   const regions = new Set<string>();
   for (const i of inv.instances ?? []) regions.add(i.region);
-  for (const x of [...(inv.sql ?? []), ...(inv.redis ?? []), ...(inv.functions ?? []), ...(inv.runServices ?? []), ...(inv.clusters ?? [])])
+  for (const x of [
+    ...(inv.sql ?? []),
+    ...(inv.redis ?? []),
+    ...(inv.aiEndpoints ?? []),
+    ...(inv.functions ?? []),
+    ...(inv.runServices ?? []),
+    ...(inv.clusters ?? []),
+  ])
     regions.add(x.region);
   inv.regions = [...regions].filter(Boolean).sort();
   inv.unreadable = [...c.coverage.values()].filter((x) => !x.ok).map((x) => x.key);
@@ -909,9 +919,44 @@ async function readSql(c: GcpClient): Promise<GcpSqlInstance[] | null> {
         backups: !!i.settings?.backupConfiguration?.enabled,
         flags: Object.fromEntries((i.settings?.databaseFlags ?? []).map((f: Json) => [String(f.name), String(f.value ?? "")])),
         replica: i.instanceType === "READ_REPLICA_INSTANCE" || !!i.masterInstanceName,
+        regional:
+          i.instanceType === "CLOUD_SQL_INSTANCE" && !i.masterInstanceName
+            ? ({ REGIONAL: true, ZONAL: false }[String(i.settings?.availabilityType)] ?? null)
+            : null,
       };
     }) ?? null
   );
+}
+
+/**
+ * Vertex AI endpoints. They are listed per location, each at its own host, so the locations the project may use are asked
+ * for first. A location that has no endpoints service (400, 404) is empty; a refusal is a gap.
+ */
+async function readAiEndpoints(c: GcpClient): Promise<GcpAiEndpoint[] | null> {
+  const locations = await c.list<Json>("vertexAi", `https://aiplatform.googleapis.com/v1/projects/${c.project}/locations?pageSize=200`, "locations");
+  if (!locations) return null;
+  let failed = false;
+  // "global" serves Google's own models and holds no endpoints of the project's.
+  const ids = [...new Set(locations.map((l) => String(l.locationId ?? "")))].filter((l) => /^[a-z0-9-]+$/.test(l) && l !== "global");
+  const lists = await Promise.all(
+    ids.map(async (region) => {
+      const list = await c
+        .pages(`https://${region}-aiplatform.googleapis.com/v1/projects/${c.project}/locations/${region}/endpoints?pageSize=100`, "endpoints")
+        .catch((e) => {
+          if (e instanceof GcpError && (e.status === 400 || e.status === 404)) return [];
+          failed = true;
+          return gap(c, "vertexAi", [] as Json[])(e);
+        });
+      return list.map((e) => ({
+        id: last(e.name),
+        name: e.displayName ? String(e.displayName) : null,
+        region,
+        serving: Array.isArray(e.deployedModels) && e.deployedModels.length > 0,
+        logging: e.predictRequestResponseLoggingConfig?.enabled === true,
+      }));
+    }),
+  );
+  return failed ? null : lists.flat();
 }
 
 async function readRedis(c: GcpClient): Promise<GcpRedisInstance[] | null> {

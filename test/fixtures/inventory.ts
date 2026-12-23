@@ -170,6 +170,7 @@ export function inventory(extra: Partial<Inventory> = {}): Inventory {
     accountIpRules: [],
     mtlsCertificates: [],
     lbPools: [],
+    aiGateways: [{ id: "assistant", authentication: true, collectLogs: true, logpush: false }],
     accessLogins: [],
     traffic: { "zone-example.com": { requests: 5_000_000, cachedRequests: 1_000_000, threats: 10, bytes: 1 } },
     resolved: {},

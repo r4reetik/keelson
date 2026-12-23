@@ -91,7 +91,19 @@ export function region(extra: Partial<AlibabaRegion> = {}): AlibabaRegion {
     launchTemplates: [{ id: "lt-1", name: "web", metadataTokens: true, userDataSecret: null }],
     vpcs: [{ id: VPC, flowLogs: true }],
     databases: [
-      { id: "rm-1", name: "orders", service: "rds", engine: "MySQL", publicEndpoint: false, openWhitelist: [], ssl: true, tde: true },
+      {
+        id: "rm-1",
+        name: "orders",
+        service: "rds",
+        engine: "MySQL",
+        publicEndpoint: false,
+        openWhitelist: [],
+        ssl: true,
+        tde: true,
+        kind: "Primary",
+        logBackup: true,
+        placement: "several zones",
+      },
       {
         id: "r-1",
         name: "sessions",
@@ -161,7 +173,19 @@ export function alibabaInventory(extra: Partial<AlibabaInventory> = {}): Alibaba
     regions: [region()],
     regionNames: { [R]: "China (Hangzhou)" },
     skippedRegions: [],
-    trails: [{ name: "main", homeRegion: R, allRegions: true, allEvents: true, logging: true, delivers: true, ossBucket: "trail-logs", organization: false }],
+    trails: [
+      {
+        name: "main",
+        homeRegion: R,
+        allRegions: true,
+        allEvents: true,
+        logging: true,
+        delivers: true,
+        ossBucket: "trail-logs",
+        keptDays: null,
+        organization: false,
+      },
+    ],
     protectedInstances: new Set(["i-1"]),
     cdnDomains: [
       { name: "cdn.example.com", cname: "cdn.example.com.w.kunlunsl.com", origins: ["assets.oss-cn-hangzhou.aliyuncs.com"], https: true, online: true },
@@ -281,6 +305,9 @@ export const ALIBABA_CASES: Record<AlibabaCheckId, () => AlibabaInventory> = {
   "LDB-003": () => withRegion({ databases: [{ ...region().databases![0], tde: false }] }),
   "LDB-004": () => withRegion({ databases: [{ ...region().databases![1], passwordFree: true }] }),
 
+  "LDB-005": () => withRegion({ databases: [{ ...region().databases![0], logBackup: false }] }),
+  "LDB-006": () => withRegion({ databases: [{ ...region().databases![0], placement: "one zone" }] }),
+
   "LCN-001": () => withRegion({ clusters: [{ id: "c-1", name: "prod", region: R, version: "1.32.1", publicEndpoint: true }] }),
   "LCN-002": () =>
     withRegion({
@@ -327,6 +354,7 @@ export const ALIBABA_CASES: Record<AlibabaCheckId, () => AlibabaInventory> = {
   "LMO-001": () => alibabaInventory({ trails: [] }),
   "LMO-002": () => withRegion({ vpcs: [{ id: VPC, flowLogs: false }] }),
   "LMO-003": () => alibabaInventory({ protectedInstances: new Set() }),
+  "LMO-005": () => alibabaInventory({ trails: [{ ...alibabaInventory().trails![0], keptDays: 90 }] }),
   "LMO-004": () =>
     alibabaInventory({
       securityAlerts: [

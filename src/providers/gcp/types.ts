@@ -276,6 +276,19 @@ export interface GcpSqlInstance {
   flags: Record<string, string>;
   /** A read replica: it follows its primary's users and flags. */
   replica: boolean;
+  /** A primary's standby in another zone (availabilityType REGIONAL); null when unknown or not a primary Cloud SQL runs. Absent in older scans. */
+  regional?: boolean | null;
+}
+
+/** A Vertex AI endpoint: its name and ID, and nothing of its description, labels or models. */
+export interface GcpAiEndpoint {
+  id: string;
+  name: string | null;
+  region: string;
+  /** A model is deployed on it. */
+  serving: boolean;
+  /** Request-response logging is on. */
+  logging: boolean;
 }
 
 export interface GcpRedisInstance {
@@ -467,6 +480,8 @@ export interface GcpInventory {
   hmacKeys: GcpHmacKey[] | null;
   sql: GcpSqlInstance[] | null;
   redis: GcpRedisInstance[] | null;
+  /** Vertex AI endpoints; absent in fixtures made before they were read. */
+  aiEndpoints?: GcpAiEndpoint[] | null;
   datasets: GcpDataset[] | null;
   topics: GcpTopic[] | null;
   kmsKeys: GcpKmsKey[] | null;

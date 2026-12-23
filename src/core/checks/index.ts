@@ -12,6 +12,7 @@ import wafRules from "./waf-rules.ts";
 import dns from "./dns.ts";
 import email from "./email.ts";
 import platform from "./platform.ts";
+import aiGateway from "./ai-gateway.ts";
 import monitoring from "./monitoring.ts";
 import changeRisk from "./change-risk.ts";
 import cost from "./cost.ts";
@@ -32,6 +33,7 @@ export const MODULES = [
   dns,
   email,
   platform,
+  aiGateway,
   monitoring,
   attackSurface,
   traffic,

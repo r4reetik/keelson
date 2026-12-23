@@ -80,6 +80,33 @@ describe("full scan against a mocked Cloudflare API", () => {
     assert.equal(snap.checks["TLS-001"], undefined, "edge checks were skipped");
   });
 
+  test("AI Gateway settings: the mock's open gateway is found, only its own checks need the permission, and none of its keys or logs are read", async () => {
+    const asked: string[] = [];
+    const scan = async (deny: RegExp[] = []) => {
+      const restore = installMockCloudflare({ deny, onRequest: (u) => asked.push(u.pathname) });
+      try {
+        const { repo, scanner } = setup();
+        const [{ scanId }] = await scanner.start("test").done;
+        const failing = repo.findings.forScan(scanId, repo.settings.get().slaDays).filter((f) => f.checkId.startsWith("CAI-"));
+        return { snapshot: String(repo.scans.latest(MOCK_ACCOUNT)!.snapshot), failing: failing.map((f) => `${f.checkId} ${f.resource}`).sort() };
+      } finally {
+        restore();
+      }
+    };
+    const read = await scan();
+    assert.deepEqual(read.failing, ["CAI-001 AI Gateway support-bot", "CAI-002 AI Gateway support-bot"]);
+    assert.ok(!read.snapshot.includes("mock-logpush-public-key"));
+
+    const denied = await scan([/\/ai-gateway\//]);
+    assert.deepEqual(denied.failing, []);
+    const gaps = JSON.parse(denied.snapshot).coverage.filter((c: { ok: boolean }) => !c.ok);
+    assert.deepEqual(
+      gaps.map((c: { key: string }) => c.key),
+      ["aiGateways"],
+    );
+    assert.deepEqual([...new Set(asked.filter((p) => p.includes("/ai-gateway/")))], [`/client/v4/accounts/${MOCK_ACCOUNT}/ai-gateway/gateways`]);
+  });
+
   test("a second concurrent start joins the running scan", async () => {
     const restore = installMockCloudflare();
     after(restore);

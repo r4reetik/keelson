@@ -101,6 +101,7 @@ describe("the API", () => {
     const paths = [
       "/api/session",
       "/api/overview",
+      "/api/overview/changes",
       "/api/findings",
       "/api/zones",
       "/api/value",

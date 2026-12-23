@@ -591,7 +591,7 @@ The compliance frameworks Keelson's checks give an indication for.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `framework_id` | text | iso27001 or pci-dss. Values: `iso27001`, `pci-dss`. |
+| `framework_id` | text | Its ID, such as iso27001 or pci-dss. Values: `iso27001`, `pci-dss`, `soc2`, `iso42001`, `nist-csf`, `cis`, `hipaa`. |
 | `name` | text | Its full name. |
 | `short_name` | text | Its short name. |
 | `version` | text | The version Keelson maps. |
@@ -607,13 +607,15 @@ Every control of each framework, in the standard's order, with the parts Keelson
 | Column | Type | Meaning |
 |---|---|---|
 | `framework_id` | text | The framework. Joins `compliance_frameworks.framework_id`. |
-| `control_id` | text | The control's number in its framework: "8.20" for ISO/IEC 27001's Annex A, "1.2" for PCI DSS. Both frameworks use some of the same numbers, so match framework_id too. |
+| `control_id` | text | The control's number in its framework: "8.20" for ISO/IEC 27001's Annex A, "1.2" for PCI DSS. Frameworks share some numbers, so match framework_id too. |
 | `title` | text | The standard's short title. |
 | `control_group` | text | The group of controls it is in. |
 | `position` | integer | Its order in the standard, from 0. |
 | `in_scope` | boolean | Some check of Keelson's speaks to it. |
+| `by_configuration` | boolean | Its main point is configuration that Keelson's checks judge, so the Compliance page can call it compliant when they hold. Any evidence is still to show. |
 | `refs` | text or NULL | The parts of the control Keelson's checks speak to. NULL: none named. |
-| `note` | text or NULL | What Keelson can't see, in Keelson's words. NULL: none. |
+| `note` | text or NULL | How to read its checks, or what a control without any is about. NULL: none. |
+| `evidence` | text or NULL | What has to be shown outside Keelson for the whole control, in Keelson's words. NULL: its checks cover all of it. |
 
 ### compliance_topics
 
@@ -2132,7 +2134,7 @@ The ways in of each attack path: the open findings it is taken through, one row 
 Each column that names a row of another table says so under **Joins** in its table above. The rules:
 
 - **Keys Keelson makes are unique only within an account**: `image_key`, `resource_key`, `workload_key`, `lb_key`, `package_key`, and a repository's `name` (also `repository` in the code tables). Join on `account_id` as well, every time: a join on `image_key` alone looks right and is wrong, and every index starts with `account_id`.
-- **Some keys have more than one part**: a `package_key` is unique only within its repository, a `control_id` within its framework (ISO/IEC 27001 and PCI DSS share some numbers), and an origin's `name` within its kind. Join on every part: the **On** column below names each one.
+- **Some keys have more than one part**: a `package_key` is unique only within its repository, a `control_id` within its framework (frameworks share some numbers), and an origin's `name` within its kind. Join on every part: the **On** column below names each one.
 - **Fingerprints are unique across Keelson** (they include the account), but join on `account_id` too: on PostgreSQL every index starts with it.
 - **Some columns name another account of the same entity**, and say which column holds it: `image_builders.builder_account_id` with `builder_repository` to `repositories`, `workload_containers.image_account_id` with `image_key` to `images`, and `surface_lb_hosts.lb_account_id` with `lb_key` to `load_balancers`. Join on `entity_id` as well: rows of different entities never belong together.
 - **Global tables join by their IDs**: `check_id` to `checks`, `category` to `categories`, `framework_id` and `control_id` to the compliance tables, `severity` to `sla_days`, `platform` to `platforms`.

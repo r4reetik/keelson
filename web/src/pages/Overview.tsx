@@ -1,10 +1,10 @@
-// The first screen: what to fix first, and whether things are getting better.
-// Order: attack paths, the four numbers that matter, the most urgent problems
-// (grouped by check), what changed since the last scan, trends, categories,
-// and with several accounts, how each account compares.
+// The first screen, read top to bottom until you know enough. The top answers "how are we, and is it getting better?":
+// a verdict, the numbers with their change, the checks that got worse and better, and the score of each area and
+// platform. The details are below it: the failing checks to fix first, attack paths, each new and resolved finding,
+// and with several accounts, how they compare. One period (?since=) drives every change on the page.
 
 import { useState } from "react";
-import { Banner, Button, Table, Tabs, Link } from "@cloudflare/kumo";
+import { Banner, Button, Table, Tabs, Link, cn } from "@cloudflare/kumo";
 import { ArrowRightIcon, ArrowsClockwiseIcon, FileTextIcon, WarningIcon } from "@phosphor-icons/react";
 import { useScanStatusPart, useScopedApi, useShell } from "../shell.tsx";
 import {
@@ -26,6 +26,12 @@ import {
   withScope,
   PROVIDER_INFO,
   withProvider,
+  DEFAULT_PERIOD,
+  isPeriod,
+  OVERVIEW_PERIODS,
+  setParams,
+  useLocation,
+  type OverviewPeriod,
   coverageFix,
   coverageNeed,
 } from "../lib.ts";
@@ -39,13 +45,14 @@ import {
   PageState,
   AccountName,
   ProviderIcon,
-  Row,
   ScoreMeter,
   SeverityBadge,
   Stat,
   PlatformMark,
 } from "../components/ui.tsx";
 import { TrendCharts } from "../components/charts.tsx";
+import { ChangedChecks, Delta, findingsList, VerdictCard, withDelta } from "../components/progress.tsx";
+import { MoreLink, useFullList } from "../components/full-list.tsx";
 import { AttackChainSteps } from "../components/attack-paths.tsx";
 
 const TITLE = "Overview";
@@ -56,7 +63,11 @@ export function OverviewPage() {
   // phase begins, not on every status check.
   const scanning = useScanStatusPart((s) => (s?.running && s.inScope ? (s.phase ?? "") : null));
   const running = useScanStatusPart((s) => !!s?.running);
-  const { data, error, loading, reload } = useScopedApi<Overview>("/api/overview");
+  const asked = useLocation().params.get("since");
+  const picked: OverviewPeriod = isPeriod(asked) ? asked : DEFAULT_PERIOD;
+  const openList = useFullList();
+  // The numbers stay on screen, dimmed, while another period's are fetched, and are named by their own until then.
+  const { data, error, loading, reload, stale } = useScopedApi<Overview>(`/api/overview?since=${picked}`, null, { keep: "overview" });
   const [since, setSince] = useState<"new" | "resolved">("new");
   const description = multi
     ? `Security posture of ${view.kind === "all" ? "every account in All accounts" : view.kind === "selection" && !view.entity ? `the ${plural(view.accounts.length, "account")} ticked in the view` : `the ${plural(view.accounts.length, "account")} in ${view.label}`}, from each account's latest scan.`
@@ -88,8 +99,8 @@ export function OverviewPage() {
     );
   }
 
-  const prev = data.trend.length > 1 ? data.trend[data.trend.length - 2] : null;
-  const delta = prev?.score != null && data.score != null ? Math.round(data.score - prev.score) : null;
+  const change = data.change;
+  const period = change?.period ?? picked;
   const gaps = data.coverage.filter((c) => !c.ok);
   const gapAccounts = [...new Set(gaps.flatMap((g) => (g.notReadableIn || []).map((a) => a.name)))];
   const skipped = new Set(gaps.flatMap((g) => g.skippedChecks || []));
@@ -98,19 +109,178 @@ export function OverviewPage() {
   const categories = Object.entries(data.categoryScores)
     .filter((e): e is [string, number] => e[1] != null)
     .sort((a, b) => a[1] - b[1]);
-  const sinceRows = since === "new" ? data.newSince : data.resolvedSince;
+  const sinceRows = (since === "new" ? change?.newFindings : change?.resolvedFindings) ?? [];
+  const sinceTotal = (since === "new" ? change?.added : change?.resolved) ?? 0;
+  const paths = data.attackPathCounts;
+  const pathTotal = ATTACK_RATINGS.reduce((n, r) => n + paths[r], 0);
 
   return (
     <Page
       title={TITLE}
       description={description}
       actions={
-        // The print-ready report for this view; a new tab, so the dashboard stays where it was.
-        <Button variant="secondary" icon={<FileTextIcon />} onClick={() => window.open(withScope("/report", view.key), "_blank", "noopener")}>
-          Audit report
-        </Button>
+        <>
+          <Tabs
+            size="sm"
+            value={picked}
+            onValueChange={(v) => setParams({ since: v === DEFAULT_PERIOD ? null : String(v) })}
+            tabs={Object.entries(OVERVIEW_PERIODS).map(([value, p]) => ({ value, label: p.tab }))}
+          />
+          {/* The print-ready report for this view; a new tab, so the dashboard stays where it was. */}
+          <Button variant="secondary" icon={<FileTextIcon />} onClick={() => window.open(withScope("/report", view.key), "_blank", "noopener")}>
+            Audit report
+          </Button>
+        </>
       }
     >
+      <div aria-busy={stale} className={cn("flex min-w-0 flex-col gap-6", stale && "opacity-60")}>
+        <VerdictCard change={change} />
+
+        {/* Two to a row on a phone, so the numbers still fit one screen; four where the page has the width, whatever the sidebar takes. */}
+        <div className="@container">
+          <div className="grid grid-cols-2 gap-3 @lg:gap-4 @4xl:grid-cols-4">
+            <Stat
+              label="Posture score"
+              hint={
+                multi
+                  ? "Average of the accounts' scores, out of 100, so a small account counts as much as a large one. Accepted risks and false positives don't count against it."
+                  : "Average of the category scores, out of 100. Accepted risks and false positives don't count against it."
+              }
+              value={
+                <>
+                  {score(data.score)}
+                  <span className="text-base font-normal text-kumo-subtle"> / 100</span>
+                </>
+              }
+              note={change ? <Delta value={change.score} good="up" /> : "Changes show after the next scan"}
+            />
+            <Stat
+              label="Critical and high"
+              value={num(data.counts.critical + data.counts.high)}
+              note={withDelta(<Delta value={change?.urgent} good="down" />, `${num(data.counts.critical)} critical, ${num(data.counts.high)} high`)}
+              onClick={() => navigate("/findings?severity=critical,high")}
+            />
+            <Stat
+              label="Failing checks"
+              hint="Keelson's checks with at least one open finding, of the ones that had something to judge. Accepted risks and false positives don't count."
+              value={num(data.checks.failing)}
+              note={withDelta(
+                <Delta value={change?.failing} good="down" />,
+                `of ${num(data.checks.ran)} that ran${data.checks.skipped ? `, ${num(data.checks.skipped)} couldn't` : ""}`,
+              )}
+              onClick={() => navigate("/findings")}
+            />
+            <Stat
+              label="Attack paths"
+              hint="Ways from outside to something that can do more in your accounts, rated from who can start, how sure the way in is and what it reaches."
+              value={num(pathTotal)}
+              note={pathTotal ? `${num(paths.critical)} critical, ${num(paths.high)} high` : "None found"}
+              onClick={() => navigate("/attack-paths")}
+            />
+            <Stat
+              label="New"
+              value={change ? num(change.added) : "—"}
+              note={
+                change
+                  ? `Findings ${OVERVIEW_PERIODS[period].since}${change.firstResults ? `, ${num(change.firstResults)} from first results` : ""}`
+                  : "After the next scan"
+              }
+              onClick={change?.added ? () => openList(findingsList("new", period, view.key)) : undefined}
+            />
+            <Stat
+              label="Resolved"
+              hint="Open then, and no longer found by a scan that looked again. Accepted risks and findings whose check gave no result this time aren't counted."
+              value={change ? num(change.resolved) : "—"}
+              note={change ? `Findings ${OVERVIEW_PERIODS[period].since}` : "After the next scan"}
+              onClick={change?.resolved ? () => openList(findingsList("resolved", period, view.key)) : undefined}
+            />
+            <Stat
+              label="Overdue"
+              hint="Past their due date, or open longer than the SLA for their severity (set in Settings)."
+              value={num(data.triage.overdue)}
+              note={data.triage.overdue ? "Past their due date or SLA" : "Nothing past its due date"}
+              onClick={() => navigate("/findings?status=overdue")}
+            />
+            <Stat
+              label="Without an owner"
+              value={num(data.triage.unowned)}
+              note="Critical and high findings"
+              onClick={() => navigate("/findings?status=unowned&severity=critical,high")}
+            />
+          </div>
+        </div>
+
+        {change && <ChangedChecks change={change} scope={view.key} />}
+      </div>
+
+      <Card title="Score by area" actions={<Aside>Lowest first</Aside>}>
+        <div className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-2 xl:grid-cols-3">
+          {categories.map(([cat, v]) => {
+            const c = data.categoryCounts[cat];
+            const n = totalScored(c);
+            return (
+              <a
+                key={cat}
+                {...link(`/findings?category=${encodeURIComponent(cat)}`)}
+                className="group rounded focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
+              >
+                <ScoreMeter
+                  label={cat}
+                  value={v}
+                  note={withDelta(
+                    change?.categories[cat] ? <Delta value={change.categories[cat]} good="up" /> : null,
+                    <span className="group-hover:text-kumo-link">
+                      {n ? `${plural(n, "open finding")}${c.critical + c.high ? ` · ${num(c.critical + c.high)} critical or high` : ""}` : "No open findings"}
+                    </span>,
+                  )}
+                />
+              </a>
+            );
+          })}
+        </div>
+      </Card>
+
+      {/* With several platforms in view, each one's score; clicking narrows the view to it. */}
+      {data.byProvider.length > 0 && (
+        <Card title="Score by platform" actions={<Aside>Click one to see only it</Aside>}>
+          <div className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-2 xl:grid-cols-3">
+            {data.byProvider.map((p) => (
+              <button
+                key={p.provider}
+                type="button"
+                onClick={() => setScope(withProvider(view.key, p.provider))}
+                className="group flex min-w-0 items-start gap-2.5 rounded text-left focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
+              >
+                <ProviderIcon provider={p.provider} className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1">
+                  {p.score == null ? (
+                    <span className="flex justify-between gap-2 text-sm text-kumo-subtle">
+                      <span>{PROVIDER_INFO[p.provider].label}</span>
+                      <span>Nothing to score yet</span>
+                    </span>
+                  ) : (
+                    <ScoreMeter
+                      label={PROVIDER_INFO[p.provider].label}
+                      value={p.score}
+                      note={withDelta(
+                        change?.providers[p.provider] ? <Delta value={change.providers[p.provider]} good="up" /> : null,
+                        <span className="group-hover:text-kumo-link">
+                          {plural(p.accounts, PROVIDER_INFO[p.provider].account)} · {num(p.counts.critical + p.counts.high)} critical or high
+                        </span>,
+                      )}
+                    />
+                  )}
+                </span>
+              </button>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      <TrendCharts points={data.trend} latest={data.counts} Card={Card} />
+
+      <h2 className="m-0 mt-2 text-xl font-semibold text-kumo-default">Details</h2>
+
       {gaps.length > 0 && (
         <Banner
           variant="alert"
@@ -125,144 +295,53 @@ export function OverviewPage() {
         />
       )}
 
-      {data.attackPaths.length > 0 && <AttackPaths data={data} entities={!view.entity} />}
-
-      <Row cols={4}>
-        <Stat
-          label="Posture score"
-          hint={
-            multi
-              ? "Average of the accounts' scores, out of 100, so a small account counts as much as a large one. Accepted risks and false positives don't count against it."
-              : "Average of the category scores, out of 100. Accepted risks and false positives don't count against it."
-          }
-          value={
-            <>
-              {score(data.score)}
-              <span className="text-base font-normal text-kumo-subtle"> / 100</span>
-            </>
-          }
-          note={
-            delta == null
-              ? "Trend starts with the next scan"
-              : delta === 0
-                ? "No change since the previous scan"
-                : `${delta > 0 ? "+" : ""}${delta} since the previous scan`
-          }
-        />
-        <Stat
-          label="Critical and high"
-          value={num(data.counts.critical + data.counts.high)}
-          note={`${num(data.counts.critical)} critical, ${num(data.counts.high)} high`}
-          onClick={() => navigate("/findings?severity=critical,high")}
-        />
-        <Stat
-          label="Overdue"
-          hint="Past their due date, or open longer than the SLA for their severity (set in Settings)."
-          value={num(data.triage.overdue)}
-          note={data.triage.overdue ? "Past their due date or SLA" : "Nothing past its due date"}
-          onClick={() => navigate("/findings?status=overdue")}
-        />
-        <Stat
-          label="Without an owner"
-          value={num(data.triage.unowned)}
-          note="Critical and high findings"
-          onClick={() => navigate("/findings?status=unowned&severity=critical,high")}
-        />
-      </Row>
-
-      {/* With several providers in view, each one's score; clicking narrows the view to it. */}
-      {data.byProvider.length > 0 && (
-        <Row cols={data.byProvider.length >= 4 ? 4 : data.byProvider.length === 3 ? 3 : 2}>
-          {data.byProvider.map((p) => (
-            <Stat
-              key={p.provider}
-              label={`${PROVIDER_INFO[p.provider].label} score`}
-              hint={`Average of the ${PROVIDER_INFO[p.provider].label} ${PROVIDER_INFO[p.provider].accounts}' scores in this view. Click to show only ${PROVIDER_INFO[p.provider].label}.`}
-              value={
-                <span className="inline-flex items-center gap-2">
-                  <ProviderIcon provider={p.provider} className="h-5 w-5" />
-                  {score(p.score)}
-                  <span className="text-base font-normal text-kumo-subtle"> / 100</span>
-                </span>
-              }
-              note={`${plural(p.accounts, PROVIDER_INFO[p.provider].account)} · ${num(p.counts.critical + p.counts.high)} critical and high`}
-              onClick={() => setScope(withProvider(view.key, p.provider))}
-            />
-          ))}
-        </Row>
-      )}
-
       <ListCard
-        title="Fix these first"
+        title="Failing checks to fix first"
         actions={
-          <Button size="sm" variant="ghost" icon={<ArrowRightIcon />} onClick={() => navigate("/findings?severity=critical,high")}>
-            All critical and high
+          <Button size="sm" variant="ghost" icon={<ArrowRightIcon />} onClick={() => navigate("/findings")}>
+            All failing checks
           </Button>
         }
       >
         {data.fixFirst.length ? <GroupTable rows={data.fixFirst} multi={multi} /> : <NoRows>No open critical or high findings.</NoRows>}
       </ListCard>
 
-      {data.previousAt && (
+      {data.attackPaths.length > 0 && <AttackPaths data={data} entities={!view.entity} />}
+
+      {change && (
         <ListCard
-          title={multi ? "Since each account's previous scan" : `Since the previous scan · ${dateTime(data.previousAt)}`}
+          title={`Findings ${OVERVIEW_PERIODS[period].since}`}
           actions={
-            <>
-              <Tabs
-                size="sm"
-                value={since}
-                onValueChange={(v) => setSince(v as "new" | "resolved")}
-                tabs={[
-                  { value: "new", label: `New ${num(data.newSinceCount)}` },
-                  { value: "resolved", label: `Resolved ${num(data.resolvedSince.length)}` },
-                ]}
-              />
-              {since === "new" && data.newSinceCount > data.newSince.length && (
-                <Button size="sm" variant="ghost" icon={<ArrowRightIcon />} onClick={() => navigate("/findings?status=new")}>
-                  All {num(data.newSinceCount)}
-                </Button>
-              )}
-            </>
+            <Tabs
+              size="sm"
+              value={since}
+              onValueChange={(v) => setSince(v as "new" | "resolved")}
+              tabs={[
+                { value: "new", label: `New ${num(change.added)}` },
+                { value: "resolved", label: `Resolved ${num(change.resolved)}` },
+              ]}
+            />
           }
-          footer={data.triage.reopened ? <span>{plural(data.triage.reopened, "open finding")} came back after being resolved.</span> : undefined}
+          footer={
+            sinceTotal > sinceRows.length || data.triage.reopened ? (
+              <>
+                {sinceTotal > sinceRows.length && <MoreLink list={() => findingsList(since, period, view.key)}>All {plural(sinceTotal, "finding")}</MoreLink>}
+                {data.triage.reopened > 0 && <span>{plural(data.triage.reopened, "open finding")} came back after being resolved.</span>}
+              </>
+            ) : undefined
+          }
         >
           {sinceRows.length ? (
-            <BriefTable rows={sinceRows} linked={since === "new"} multi={multi} />
+            <BriefTable rows={sinceRows} multi={multi} />
           ) : (
-            <NoRows>{since === "new" ? "Nothing new since the previous scan." : "Nothing was resolved since the previous scan."}</NoRows>
+            <NoRows>
+              {since === "new" ? "Nothing is new" : "Nothing was resolved"} {OVERVIEW_PERIODS[period].since}.
+            </NoRows>
           )}
         </ListCard>
       )}
 
-      <TrendCharts points={data.trend} latest={data.counts} Card={Card} />
-
-      <Card title="Score by category" actions={<Aside>Lowest first</Aside>}>
-        <div className="grid grid-cols-1 gap-x-10 gap-y-5 md:grid-cols-2 xl:grid-cols-3">
-          {categories.map(([cat, v]) => {
-            const c = data.categoryCounts[cat];
-            const n = totalScored(c);
-            return (
-              <a
-                key={cat}
-                {...link(`/findings?category=${encodeURIComponent(cat)}`)}
-                className="group rounded focus-visible:ring-2 focus-visible:ring-kumo-brand focus-visible:outline-none"
-              >
-                <ScoreMeter
-                  label={cat}
-                  value={v}
-                  note={
-                    <span className="group-hover:text-kumo-link">
-                      {n ? `${plural(n, "open finding")}${c.critical + c.high ? ` · ${num(c.critical + c.high)} critical or high` : ""}` : "No open findings"}
-                    </span>
-                  }
-                />
-              </a>
-            );
-          })}
-        </div>
-      </Card>
-
-      {multi && <AccountsCard rows={data.accounts} unscanned={data.unscanned} showEntity={!view.entity} />}
+      {multi && <AccountsCard rows={data.accounts} change={change?.accounts} unscanned={data.unscanned} showEntity={!view.entity} />}
 
       <p className="text-sm text-kumo-subtle">
         {multi
@@ -340,7 +419,18 @@ function AttackPaths({ data, entities }: { data: OverviewData; entities: boolean
   );
 }
 
-function AccountsCard({ rows, unscanned, showEntity }: { rows: AccountSummary[]; unscanned: { id: string; name: string }[]; showEntity: boolean }) {
+function AccountsCard({
+  rows,
+  change,
+  unscanned,
+  showEntity,
+}: {
+  rows: AccountSummary[];
+  /** Each compared account's change in score. */
+  change: Record<string, number> | undefined;
+  unscanned: { id: string; name: string }[];
+  showEntity: boolean;
+}) {
   const { setScope } = useShell();
   const sorted = [...rows].sort((a, b) => (a.score ?? 101) - (b.score ?? 101));
   return (
@@ -360,6 +450,7 @@ function AccountsCard({ rows, unscanned, showEntity }: { rows: AccountSummary[];
             <Table.Head>Account</Table.Head>
             {showEntity && <Table.Head>Entity</Table.Head>}
             <Table.Head className="w-48">Score</Table.Head>
+            <Table.Head className="text-right">Change</Table.Head>
             <Table.Head className="text-right whitespace-nowrap">Critical and high</Table.Head>
             <Table.Head className="text-right whitespace-nowrap">Open findings</Table.Head>
             <Table.Head className="whitespace-nowrap">Last scan</Table.Head>
@@ -375,6 +466,7 @@ function AccountsCard({ rows, unscanned, showEntity }: { rows: AccountSummary[];
               </Table.Cell>
               {showEntity && <Table.Cell className="max-w-48 truncate text-kumo-subtle">{a.entity}</Table.Cell>}
               <Table.Cell>{a.score == null ? "—" : <ScoreMeter label="Score" value={a.score} />}</Table.Cell>
+              <Table.Cell className="text-right whitespace-nowrap">{change?.[a.id] == null ? "—" : <Delta value={change[a.id]} good="up" />}</Table.Cell>
               <Table.Cell className="text-right tabular-nums">{num(a.counts.critical + a.counts.high)}</Table.Cell>
               <Table.Cell className="text-right tabular-nums">{num(totalScored(a.counts))}</Table.Cell>
               <Table.Cell className="whitespace-nowrap text-kumo-subtle">{ago(a.finishedAt)}</Table.Cell>
@@ -384,7 +476,7 @@ function AccountsCard({ rows, unscanned, showEntity }: { rows: AccountSummary[];
             <Table.Row key={a.id}>
               <Table.Cell className="max-w-64 truncate">{a.name}</Table.Cell>
               {showEntity && <Table.Cell />}
-              <Table.Cell colSpan={4} className="text-kumo-subtle">
+              <Table.Cell colSpan={5} className="text-kumo-subtle">
                 Not scanned yet
               </Table.Cell>
             </Table.Row>
@@ -440,7 +532,7 @@ function GroupTable({ rows, multi }: { rows: FindingGroup[]; multi: boolean }) {
   );
 }
 
-function BriefTable({ rows, linked, multi }: { rows: FindingBrief[]; linked: boolean; multi: boolean }) {
+function BriefTable({ rows, multi }: { rows: FindingBrief[]; multi: boolean }) {
   return (
     <Table layout="auto">
       <Table.Header variant="compact">
@@ -462,13 +554,9 @@ function BriefTable({ rows, linked, multi }: { rows: FindingBrief[]; linked: boo
               <span className="mr-2 inline-flex align-middle empty:hidden">
                 <PlatformMark provider={f.provider} spans={f.spans} />
               </span>
-              {linked ? (
-                <Link variant="plain" href={`/findings/${f.fingerprint}`}>
-                  {f.title}
-                </Link>
-              ) : (
-                <span className="text-kumo-default">{f.title}</span>
-              )}
+              <Link variant="plain" className="inline!" href={`/findings/${f.fingerprint}`}>
+                {f.title}
+              </Link>
             </Table.Cell>
             <Table.Cell className="max-w-sm truncate text-kumo-subtle">
               {f.resource}

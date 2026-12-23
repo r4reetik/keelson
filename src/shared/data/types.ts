@@ -107,7 +107,7 @@ export const PROJECTOR_VERSIONS: Record<TableGroup, number> = {
   core: 1,
   findings: 2,
   history: 1,
-  reference: 2,
+  reference: 3,
   inventory: 1,
   code: 1,
   images: 2,

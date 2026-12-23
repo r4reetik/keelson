@@ -69,6 +69,8 @@ const DEFS = {
   pages: { label: "Pages projects", permission: "Account · Cloudflare Pages · Read", probe: account("pages/projects") },
   // An account that never enabled R2 answers 403 "Please enable R2" (error 10042): it has no buckets.
   r2: { label: "R2", permission: "Account · Workers R2 Storage · Read", probe: account("r2/buckets"), absent: [/enable R2/i] },
+  // Settings only. The same permission can read a gateway's logs, which hold prompts: they are never asked for.
+  aiGateways: { label: "AI Gateway settings", permission: "Account · AI Gateway · Read", probe: account("ai-gateway/gateways?per_page=1") },
   accountRulesets: { label: "Account rulesets", permission: "Account · Account Rulesets · Read", probe: account("rulesets") },
   accountIpRules: {
     label: "Account IP access rules",

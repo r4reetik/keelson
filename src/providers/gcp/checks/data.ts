@@ -100,6 +100,15 @@ export default defineChecks(
       why: "The topic's IAM policy gives a role to allUsers or allAuthenticatedUsers. Anyone can publish messages that your subscribers will act on, or attach a subscription and read everything published.",
       fix: "Remove allUsers and allAuthenticatedUsers from the topic's permissions, and grant publisher and subscriber roles to the service accounts that use it.",
     },
+    "GCD-010": {
+      category: "Platform",
+      severity: "low",
+      docs: "https://cloud.google.com/sql/docs/mysql/high-availability",
+      requires: ["sql"],
+      title: "Cloud SQL databases run in a single zone",
+      why: "A Cloud SQL instance without high availability runs in one zone. When that zone has an outage, the database and everything that depends on it are down until the zone is back or somebody restores a backup elsewhere.",
+      fix: "For the databases that have to stay up, edit the instance and set its availability to Multiple zones (highly available). It restarts the instance and roughly doubles its cost, so accept the risk for development and test databases.",
+    },
   },
   ({ inv, d, internal }, report) => {
     for (const s of inv.sql ?? []) {
@@ -134,6 +143,21 @@ export default defineChecks(
       ];
       if (s.engine === "mysql" || s.engine === "sqlserver")
         report("GCD-004", { ...where, pass: !flags.length, detail: flags.length ? `${list(flags)} on` : "" });
+    }
+
+    // One finding per region: primaries only, since a replica follows its primary. One whose setting is unknown never makes a pass.
+    const primaries = (inv.sql ?? []).filter((s) => !s.replica);
+    for (const region of new Set(primaries.map((s) => s.region))) {
+      const here = primaries.filter((s) => s.region === region);
+      const single = here.filter((s) => s.regional === false).map((s) => s.name);
+      if (!single.length && here.some((s) => s.regional == null)) continue;
+      report("GCD-010", {
+        zone: region,
+        resource: region,
+        pass: !single.length,
+        detail: single.length ? `In one zone: ${list(single)}` : "",
+        link: d.sqlInstances,
+      });
     }
 
     for (const r of inv.redis ?? []) {

@@ -579,7 +579,7 @@ describe("findings say whose addresses a rule lets in", () => {
       const web = aliRows.find((r) => r.kind === "Security group" && r.id.includes("web"))!;
       assert.deepEqual(web.admits?.labels, ["Zero trust egress", BUILT_IN.private, BUILT_IN.internet]);
       assert.equal(web.ranges, undefined, "the ranges come back as labels only");
-      assert.ok(aliRows.find((r) => r.kind === "RDS")?.admits?.labels.includes("Partner bank"));
+      assert.ok(aliRows.some((r) => r.kind === "RDS" && r.admits?.labels.includes("Partner bank")));
       assert.ok(
         aliRows.some((r) => r.kind === "ECS instance" && hasLabel(r.admits, "zero trust egress")),
         "an instance lets in what its groups do",

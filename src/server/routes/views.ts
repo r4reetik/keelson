@@ -4,7 +4,6 @@
 import type { AppContext } from "../env.ts";
 import type { Routes } from "../router.ts";
 import { displayName, type Repo, type Scope } from "../../store/repo.ts";
-import { CHECK_BY_ID } from "../../providers/catalog.ts";
 import { countBySeverity, emptyCounts, type SeverityCounts } from "../../shared/severity.ts";
 import { badRequest, notFound } from "../errors.ts";
 import { FINGERPRINT, param, readJson } from "../validate.ts";
@@ -14,9 +13,10 @@ import { locate } from "../locate.ts";
 import { sightingsFor, withSightings } from "../sightings.ts";
 import { changesFor, withLastChange } from "../changes.ts";
 import { attackPaths } from "../attack-paths.ts";
+import { changeSince } from "../progress.ts";
+import { DEFAULT_PERIOD, isPeriod, OVERVIEW_PERIODS, type OverviewChanges, type OverviewPeriod } from "../../shared/overview.ts";
 import {
   activity,
-  brief,
   checkStats,
   coverage,
   admitsOf,
@@ -41,7 +41,6 @@ import type {
   ActivityResponse,
   ScanRequest,
   Finding,
-  FindingBrief,
   FindingDetail,
   LocatedResponse,
   FindingsResponse,
@@ -62,47 +61,25 @@ import type {
 } from "../../shared/api.ts";
 import type { AttackRating } from "../../shared/attack.ts";
 
-const NEW_SINCE_SHOWN = 15;
 /** The worst attack paths the Overview lists first: critical and high only, so a quiet view's first screen stays quiet. */
 const ATTACK_PATHS_SHOWN = 5;
 const OVERVIEW_ATTACK: AttackRating[] = ["critical", "high"];
 
-/** Findings new since, and resolved since, each account's previous scan. */
-function sinceLastScan(repo: Repo, scans: AccountScan[], findings: Finding[]) {
-  const added: Finding[] = [],
-    resolved: FindingBrief[] = [];
-  let previousAt: string | null = null;
-  for (const { account, scan } of scans) {
+/** Findings that weren't in their account's previous scan; none for an account with a single scan. */
+function newSincePreviousScan(repo: Repo, scans: AccountScan[], findings: Finding[]): string[] {
+  return scans.flatMap(({ account, scan }) => {
     const prev = repo.scans.previous(account.id, scan.id);
-    if (!prev) continue;
-    if (!previousAt || String(prev.finished_at) > previousAt) previousAt = prev.finished_at;
-    const mine = findings.filter((f) => f.accountId === account.id);
-    const before = repo.scans.fingerprints(prev.id);
-    const beforeSet = new Set(before.map((r) => r.fingerprint));
-    const now = new Set(mine.map((f) => f.fingerprint));
-    added.push(...mine.filter((f) => !beforeSet.has(f.fingerprint)));
-    resolved.push(
-      ...before
-        .filter((r) => !now.has(r.fingerprint))
-        .map(
-          (r): FindingBrief => ({
-            fingerprint: r.fingerprint,
-            checkId: r.check_id,
-            title: r.title,
-            resource: r.resource,
-            severity: r.severity as FindingBrief["severity"],
-            zone: r.zone,
-            category: r.category,
-            accountId: account.id,
-            provider: account.provider,
-            spans: CHECK_BY_ID[r.check_id]?.spans ?? [],
-            account: displayName(account),
-            confidence: (r.confidence as FindingBrief["confidence"]) || null,
-          }),
-        ),
-    );
-  }
-  return { added, resolved, previousAt };
+    if (!prev) return [];
+    const before = new Set(repo.scans.fingerprints(prev.id).map((r) => r.fingerprint));
+    return findings.filter((f) => f.accountId === account.id && !before.has(f.fingerprint)).map((f) => f.fingerprint);
+  });
+}
+
+/** The period the Overview compares with (?since=), a week unless asked otherwise. */
+function periodOf(v: string | undefined): OverviewPeriod {
+  if (v === undefined) return DEFAULT_PERIOD;
+  if (!isPeriod(v)) throw badRequest(`Unknown period. Use ${Object.keys(OVERVIEW_PERIODS).join(", ")}.`);
+  return v;
 }
 
 export function viewRoutes(r: Routes, { repo, scanner, version, data }: AppContext) {
@@ -169,12 +146,13 @@ export function viewRoutes(r: Routes, { repo, scanner, version, data }: AppConte
 
   r.get("/api/overview", (c) => {
     const scope = c.get("scope");
+    const period = periodOf(c.req.query("since"));
     const { scans, findings } = load(scope);
     const unscanned = scope.accounts.filter((a) => !scans.some((s) => s.account.id === a.id)).map((a) => ({ id: a.id, name: displayName(a) }));
     if (!scans.length) return c.json({ scan: null, unscanned } satisfies Overview);
     const score = scores(scans, findings);
     const open = findings.filter((f) => !f.settled);
-    const since = sinceLastScan(repo, scans, findings);
+    const covered = coverage(scans);
     const categoryCounts: Record<string, SeverityCounts> = {};
     for (const f of open) (categoryCounts[f.category] ||= emptyCounts())[f.severity]++;
     const points = trend(
@@ -212,23 +190,37 @@ export function viewRoutes(r: Routes, { repo, scanner, version, data }: AppConte
         reopened: open.filter((f) => f.reopened).length,
       },
       trend: points,
-      previousAt: since.previousAt,
+      change: changeSince(repo, scans, findings, score, period),
+      checks: {
+        failing: new Set(open.filter((f) => f.source === "custom" && f.severity !== "info").map((f) => f.checkId)).size,
+        ran: Object.keys(checkStats(scans)).length,
+        skipped: new Set(covered.filter((g) => !g.ok).flatMap((g) => g.skippedChecks ?? [])).size,
+      },
       fixFirst: fixFirst(open),
       attackPaths: paths.paths.filter((p) => OVERVIEW_ATTACK.includes(p.rating)).slice(0, ATTACK_PATHS_SHOWN),
       attackPathCounts: paths.counts,
-      newSince: since.added.slice(0, NEW_SINCE_SHOWN).map(brief),
-      newSinceCount: since.added.length,
-      resolvedSince: since.resolved.slice(0, NEW_SINCE_SHOWN),
-      coverage: coverage(scans),
+      coverage: covered,
       securityCenter: securityCenter(scans),
       valueCounts: value(scans)?.counts,
     } satisfies Overview);
   });
 
+  // Every row behind the Overview's short lists, when someone opens one in full.
+  r.get("/api/overview/changes", (c) => {
+    const period = periodOf(c.req.query("since"));
+    const { scans, findings } = load(c.get("scope"));
+    const all = changeSince(repo, scans, findings, scores(scans, findings), period, { every: true });
+    return c.json({
+      worse: all?.worse ?? [],
+      better: all?.better ?? [],
+      newFindings: all?.newFindings ?? [],
+      resolvedFindings: all?.resolvedFindings ?? [],
+    } satisfies OverviewChanges);
+  });
+
   r.get("/api/findings", (c) => {
     const { scans, findings } = load(c.get("scope"));
-    const { added } = sinceLastScan(repo, scans, findings);
-    return c.json({ scan: scanMeta(scans), findings, newFingerprints: added.map((f) => f.fingerprint) } satisfies FindingsResponse);
+    return c.json({ scan: scanMeta(scans), findings, newFingerprints: newSincePreviousScan(repo, scans, findings) } satisfies FindingsResponse);
   });
 
   r.get("/api/triaged", (c) => {

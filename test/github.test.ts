@@ -110,6 +110,7 @@ describe("GitHub scan against the mocked API", () => {
       "GSC-006",
       "GSC-007",
       "GSC-008",
+      "GSC-009",
       "GAC-001",
       "GAC-002",
       "GAC-003",

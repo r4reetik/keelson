@@ -67,6 +67,10 @@ const DEFS = {
   releases: { label: "Whether public repositories publish releases", permission: "None: a public repository's releases are public" },
   immutableReleases: { label: "Whether releases are immutable", permission: REPO_ADMIN },
   dependabotSetup: { label: "Whether Dependabot alerts are on", permission: REPO_ADMIN },
+  privateReporting: {
+    label: "Whether public repositories take private vulnerability reports",
+    permission: "Repository permissions → Metadata: Read-only (always granted)",
+  },
   codeScanningSetup: { label: "Whether code scanning has run", permission: "Repository permissions → Code scanning alerts: Read-only" },
   dependabot: {
     label: "Dependabot alerts",

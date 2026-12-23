@@ -13,6 +13,7 @@ import type { SightingsView } from "./sightings.ts";
 import type { ChangesView, LastChange } from "./changes.ts";
 import type { AttackChain, AttackRating, IdentityReach } from "./attack.ts";
 import type { SignInOptions, UserIdentity } from "./sso.ts";
+import type { OverviewChange } from "./overview.ts";
 import type { GithubOidcJob } from "./workflows.ts";
 import type { HostVulnLink } from "./hosts.ts";
 import type { ExploitFileRow } from "./exploitation.ts";
@@ -456,16 +457,16 @@ export interface OverviewData {
   counts: SeverityCounts;
   triage: TriageCounts;
   trend: TrendPoint[];
-  previousAt: string | null;
+  /** What changed over the period asked for (src/shared/overview.ts); null until an account in view has an earlier scan. */
+  change: OverviewChange | null;
+  /** Checks of Keelson's with an open finding, the ones that gave a result, and the ones that couldn't run. */
+  checks: { failing: number; ran: number; skipped: number };
   /** Open critical and high findings grouped by check, most urgent first. */
   fixFirst: FindingGroup[];
   /** The worst attack paths in view (src/shared/attack.ts), critical and high only, worst first. */
   attackPaths: AttackChain[];
   /** Every attack path in view, by rating. */
   attackPathCounts: Record<AttackRating, number>;
-  newSince: FindingBrief[];
-  newSinceCount: number;
-  resolvedSince: FindingBrief[];
   coverage: Coverage[];
   securityCenter: { imported: number; corroborated: number; total: number | null };
   valueCounts: ValueCounts | undefined;

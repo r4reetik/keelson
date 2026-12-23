@@ -45,6 +45,7 @@ export const dash = {
   launchTemplates: (region: string) => ecs(region, "launchTemplate"),
   vpc: (region: string, id: string) => `https://vpc.console.alibabacloud.com/vpc/${region}/vpcs/${id}`,
   flowLogs: (region: string) => `https://vpc.console.alibabacloud.com/sflowlog/${region}/flowlogs`,
+  databases: (region: string) => `https://rdsnext.console.alibabacloud.com/rdsList/${region}/basic`,
   database: (region: string, id: string, service: "rds" | "redis" | "mongodb" = "rds") =>
     service === "redis"
       ? `https://kvstore.console.alibabacloud.com/Redis/instance/${region}/${id}/info`

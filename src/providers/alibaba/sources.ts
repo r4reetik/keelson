@@ -44,6 +44,7 @@ const LABELS: Record<Key, { label: string; probe?: AlibabaSource["probe"]; regio
   ossAccount: { label: "OSS Block Public Access for the account", probe: (c) => c.optional(() => c.oss(null, { publicAccessBlock: "" })) },
   ossBuckets: { label: "OSS buckets", probe: (c) => c.oss(null, { "max-keys": "1" }) },
   ossBucketAccess: { label: "OSS bucket ACLs and Block Public Access" },
+  trailRetention: { label: "Lifecycle rules of the OSS buckets ActionTrail delivers to" },
   bucketPolicies: { label: "OSS bucket policies (reduced to who they allow, never stored)" },
   regions: { label: "Enabled regions", probe: (c) => c.rpc("ecs", HOME_REGION, "DescribeRegions") },
   securityGroups: {
@@ -84,6 +85,8 @@ const LABELS: Record<Key, { label: string; probe?: AlibabaSource["probe"]; regio
     probe: (c) => c.rpc("rds", HOME_REGION, "DescribeDBInstances", { PageSize: "30" }),
     regional: true,
   },
+  databaseBackups: { label: "ApsaraDB RDS instances' log backup settings", regional: true },
+  databaseZones: { label: "ApsaraDB RDS instances' editions and the zones they run in", regional: true },
   redis: {
     label: "Tair (Redis) instances: endpoints, whitelists, password-free access and TLS",
     probe: (c) => c.rpc("kvstore", HOME_REGION, "DescribeInstances", { PageSize: "1" }),

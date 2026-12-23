@@ -321,6 +321,8 @@ async function readTrails(client: AwsClient, region: string): Promise<AwsTrail[]
         own: arn.split(":")[4] === client.accountId,
         logging: await cache!.get(arn)!,
         validation: t.LogFileValidationEnabled === true,
+        bucket: str(t.S3BucketName),
+        prefix: str(t.S3KeyPrefix),
       };
     }),
   );

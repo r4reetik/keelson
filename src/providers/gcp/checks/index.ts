@@ -12,6 +12,7 @@ import data from "./data.ts";
 import keys from "./keys.ts";
 import gke from "./gke.ts";
 import workloads from "./workloads.ts";
+import ai from "./ai.ts";
 import images from "./images.ts";
 import dns from "./dns.ts";
 import dangling from "./dangling.ts";
@@ -32,6 +33,7 @@ export const GCP_MODULES = [
   keys,
   gke,
   workloads,
+  ai,
   images,
   dns,
   dangling,

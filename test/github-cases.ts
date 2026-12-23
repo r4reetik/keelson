@@ -39,6 +39,7 @@ export function repo(extra: Partial<GithubRepo> = {}): GithubRepo {
     runners: [],
     releases: true,
     immutableReleases: true,
+    privateReporting: true,
     ...extra,
   };
 }
@@ -315,6 +316,7 @@ export const GITHUB_CASES: Record<GithubCheckId, () => GithubInventory> = {
   "GSC-006": () => ({ ...withRepo({ security: { secretScanning: true, pushProtection: true, dependabotUpdates: false } }), dependabot: base.dependabot }),
   "GSC-007": () => withRepo({ dependabotAlerts: false }),
   "GSC-008": () => withRepo({ codeScanning: false }),
+  "GSC-009": () => withRepo({ privateReporting: false }),
 
   "GAC-001": () => githubInventory({ actions: { ...base.actions!, defaultWorkflowPermissions: "write" } }),
   "GAC-002": () => githubInventory({ actions: { ...base.actions!, canApprovePullRequests: true } }),

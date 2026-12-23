@@ -2,6 +2,7 @@ import { test, describe } from "node:test";
 import assert from "node:assert/strict";
 import { evaluate } from "../src/core/engine.ts";
 import { CHECKS } from "../src/core/catalog.ts";
+import type { AiGateway } from "../src/core/types.ts";
 import { inventory, zone, record, opts, goodSettings } from "./fixtures/inventory.ts";
 
 import { evaluated, failIds, failing } from "./helpers/checks.ts";
@@ -223,6 +224,17 @@ describe("platform, monitoring, cost", () => {
 });
 
 describe("options and Security Center", () => {
+  test("AI Gateways: a setting Cloudflare left out, or logs that may go out through Logpush, are not judged", () => {
+    const judged = (g: Partial<AiGateway>) =>
+      evaluate(inventory({ aiGateways: [{ id: "chat", authentication: null, collectLogs: null, logpush: null, ...g }] }), opts())
+        .results.filter((r) => r.checkId.startsWith("CAI-"))
+        .map((r) => `${r.checkId} ${r.pass}`);
+    assert.deepEqual(judged({}), []);
+    assert.deepEqual(judged({ collectLogs: false, logpush: true }), []);
+    assert.deepEqual(judged({ collectLogs: false }), []);
+    assert.deepEqual(judged({ authentication: false, collectLogs: true }), ["CAI-001 false", "CAI-002 true"]);
+  });
+
   test("disabled checks are dropped; severity overrides apply", () => {
     const inv = inventory({ account: { settings: { enforce_twofactor: false } } });
     assert.ok(!failIds(inv, opts({ disabledChecks: new Set(["IAM-005"]) })).has("IAM-005"));

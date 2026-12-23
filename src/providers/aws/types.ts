@@ -286,6 +286,10 @@ export interface AwsDatabase {
   vpcId: string | null;
   securityGroups: string[];
   port: number | null;
+  /** RDS keeps a standby in another Availability Zone. null when AWS didn't say. A cluster is judged by its instances' zones. */
+  multiAz?: boolean | null;
+  /** The Availability Zone it is in. */
+  zone?: string | null;
   /** The subnets of its subnet group: its interface is in one of them. Absent in older scans. */
   subnets?: string[];
 }
@@ -408,6 +412,32 @@ export interface AwsTrail {
   /** null: its status couldn't be read (an organization trail, from a member account). */
   logging: boolean | null;
   validation: boolean;
+  /** The bucket its logs go to, and the prefix they are under there. */
+  bucket?: string | null;
+  prefix?: string | null;
+  /** The soonest the bucket's lifecycle rules delete its logs (governance.ts). null: no rule does. undefined: not known. */
+  expiry?: AwsLogExpiry | null;
+}
+
+/** When a lifecycle rule deletes a trail's logs: their age in days, or for a rule with a date, the days until it and the date. */
+export interface AwsLogExpiry {
+  days: number;
+  date: string | null;
+}
+
+/** Amazon Bedrock in a region, reduced: never an agent's instructions or prompts. */
+export interface AwsBedrock {
+  /** What is set up, in words ("2 agents", "1 guardrail"). Empty: Bedrock isn't in use beyond calling its models. */
+  uses: string[];
+  /** Whether model invocations are logged; null when nothing is set up (not asked) or the answer doesn't say. */
+  logging: boolean | null;
+  /** Agents that can answer. `guardrail`: whether the agent names one; null when it couldn't be told. */
+  agents: { id: string; name: string; guardrail: boolean | null }[];
+}
+
+/** The guardrail the account enforces on Bedrock's invocations in a region: for every model, for some, or none. null: unknown. */
+export interface AwsGuardrails {
+  enforced: "all" | "some" | "none" | null;
 }
 
 /** A customer managed KMS key. AWS managed keys rotate themselves and aren't kept. */
@@ -782,6 +812,8 @@ export interface AwsRegion {
   accessAnalysis?: AwsAccessAnalysis | null;
   // Every field below is null when it couldn't be read, and empty where the service isn't offered.
   trails?: AwsTrail[] | null;
+  bedrock?: AwsBedrock | null;
+  guardrails?: AwsGuardrails | null;
   /** Whether AWS Config is recording. */
   configRecording?: boolean | null;
   keys?: AwsKey[] | null;
@@ -915,6 +947,8 @@ export interface AwsInventory {
   /** Enabled regions that refused the access key (a service control policy, usually): nothing there was evaluated. */
   skippedRegions: string[];
   distributions: AwsDistribution[] | null;
+  /** Whether AWS has an alternate contact for security; null when unknown. Who it is is never kept. */
+  securityContact?: boolean | null;
   /** IAM server certificates (for load balancers and CloudFront before ACM). */
   serverCertificates?: { name: string; expiresAt: number | null }[] | null;
   hostedZones: AwsHostedZone[] | null;

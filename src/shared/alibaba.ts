@@ -16,6 +16,8 @@ export const ALIBABA_ACTIONS = {
   ossAccount: ["oss:GetPublicAccessBlock"],
   ossBuckets: ["oss:ListBuckets"],
   ossBucketAccess: ["oss:GetBucketAcl", "oss:GetBucketPublicAccessBlock"],
+  // Only of the buckets ActionTrail delivers to: when their rules delete the logs.
+  trailRetention: ["oss:GetBucketLifecycle"],
   bucketPolicies: ["oss:GetBucketPolicy"],
   regions: ["ecs:DescribeRegions"],
   securityGroups: ["ecs:DescribeSecurityGroups", "ecs:DescribeSecurityGroupAttribute"],
@@ -47,6 +49,9 @@ export const ALIBABA_ACTIONS = {
     "rds:DescribeDBInstanceSSL",
     "rds:DescribeDBInstanceTDE",
   ],
+  // Sources of their own, so a policy made before them leaves only their own checks unjudged.
+  databaseBackups: ["rds:DescribeBackupPolicy"],
+  databaseZones: ["rds:DescribeDBInstanceAttribute"],
   redis: [
     "kvstore:DescribeInstances",
     "kvstore:DescribeInstanceAttribute",

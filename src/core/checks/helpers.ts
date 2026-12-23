@@ -13,6 +13,7 @@ export function dash(inv: Pick<Inventory, "accountId">) {
     accountConfig: `${base}/configurations`,
     apiTokens: `${base}/api-tokens`,
     notifications: `${base}/notifications`,
+    aiGateway: `${base}/ai/ai-gateway`,
     ipRules: `${base}/configurations/lists`,
     zone: (z: string, path = "") => `${base}/${z}${path ? "/" + path : ""}`,
     worker: (name: string) => `${base}/workers/services/view/${encodeURIComponent(name)}/production/settings`,

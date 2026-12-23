@@ -35,8 +35,31 @@ export default defineChecks(
       why: "Security Center's agent, included for free, detects brute-force logins, web shells and known vulnerabilities on the instance. Without it, a compromise of this server raises no alert.",
       fix: "In the Security Center console → Assets → Servers, install the agent on the instance (one click for ECS), or with Cloud Assistant across many instances.",
     },
+    "LMO-005": {
+      category: "Monitoring",
+      severity: "low",
+      docs: "https://www.alibabacloud.com/help/en/oss/user-guide/overview-54",
+      requires: ["actiontrail", "ossBuckets", "trailRetention"],
+      title: "ActionTrail's logs are deleted before a year",
+      why: "A lifecycle rule on the bucket the trail delivers to deletes its files in under a year. Break-ins are often found months later, and by then the record of how they started is gone. Several standards ask for a year of audit logs.",
+      fix: "In the OSS console → the bucket → Data Management → Lifecycle, change the rule that covers the trail's files to expire them after 365 days or more, or leave their prefix out of it. Move older files to Infrequent Access or Archive to save cost.",
+    },
   },
   ({ inv, d }, report) => {
+    for (const t of inv.trails ?? []) {
+      if (!t.logging || t.keptDays === undefined) continue;
+      const short = t.keptDays !== null && t.keptDays < 365;
+      report("LMO-005", {
+        zone: GLOBAL,
+        resource: t.name,
+        pass: !short,
+        // Versioning isn't read: in a bucket that has it, an expired file's earlier version may still be there.
+        confidence: short ? "likely" : undefined,
+        detail: short ? `A lifecycle rule on bucket ${t.ossBucket} keeps its logs for ${t.keptDays} day${t.keptDays === 1 ? "" : "s"}` : "",
+        link: d.actiontrail,
+      });
+    }
+
     if (inv.trails) {
       const good = inv.trails.filter((t) => t.allRegions && t.allEvents && t.logging && t.delivers);
       const best = inv.trails.find((t) => t.allRegions) ?? inv.trails[0];

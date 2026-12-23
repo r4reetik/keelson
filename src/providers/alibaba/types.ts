@@ -260,6 +260,12 @@ export interface AlibabaDatabase {
    * apply or is unknown.
    */
   passwordFree?: boolean | null;
+  /** RDS: "Primary", "Readonly", "Guard" (disaster recovery) or "Temp"; null when the list didn't say. */
+  kind?: string | null;
+  /** A primary RDS instance backs up its logs, so it can be restored to a point in time. null: unknown. Absent: not judged. */
+  logBackup?: boolean | null;
+  /** Where a primary RDS instance runs. null: unknown. Absent: not judged. */
+  placement?: "one node" | "one zone" | "several zones" | null;
 }
 
 export interface AlibabaListener {
@@ -347,7 +353,14 @@ export interface AlibabaTrail {
   /** Delivers its events to OSS or Log Service, where they outlive the console's 90 days. */
   delivers: boolean;
   ossBucket: string | null;
+  /** What its files' names start with in the bucket, before "/AliyunLogs/"; null when none was set. */
+  ossPrefix?: string | null;
   organization: boolean;
+  /**
+   * How many days of logs the lifecycle rules of its bucket leave; null: no rule deletes them. Absent: not judged (the
+   * bucket is another account's, or its rules couldn't be read).
+   */
+  keptDays?: number | null;
 }
 
 export interface AlibabaKey {

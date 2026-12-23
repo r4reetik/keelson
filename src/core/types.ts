@@ -159,6 +159,16 @@ export interface WorkerInfo {
   bindings?: CF.WorkerBinding[] | null;
 }
 
+/** An AI Gateway's settings. One Cloudflare didn't return is null. */
+export interface AiGateway {
+  id: string;
+  /** Requests must carry a Cloudflare token. */
+  authentication: boolean | null;
+  collectLogs: boolean | null;
+  /** Logs are exported with Logpush. */
+  logpush: boolean | null;
+}
+
 export interface Inventory {
   accountId: string;
   accountName: string | null;
@@ -208,6 +218,8 @@ export interface Inventory {
   accountIpRules: CF.IpAccessRule[] | null;
   mtlsCertificates: CF.ExpiringCertificate[] | null;
   lbPools: CF.LbPool[] | null;
+  /** AI Gateways, by the settings the checks read; null when unreadable. */
+  aiGateways: AiGateway[] | null;
   accessLogins: AccessLoginStats[] | null;
   traffic: Record<string, { requests: number; cachedRequests: number; threats: number; bytes: number }>;
   resolved: Record<string, { status: number; answers: { type: number; data: string }[] }>;

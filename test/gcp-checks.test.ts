@@ -237,3 +237,12 @@ test("Security Command Center: threats are listed on their own, its misconfigura
   assert.deepEqual(run(osLogin).findings.find((f) => f.checkId === "GCC-006")?.alsoReported, [{ by: "security_command_center", what: "OS_LOGIN_DISABLED" }]);
   assert.deepEqual(run(GCP_CASES["GCT-001"]()).categories, run(gcpInventory()).categories, "never scored");
 });
+
+test("Cloud SQL's zones: one finding a region, replicas left out, and an unknown setting never passes", () => {
+  const db = gcpInventory().sql![0];
+  const at = (...sql: (typeof db)[]) => by(run(gcpInventory({ sql })), "GCD-010").map((r) => [r.zone, r.pass, r.detail]);
+  const R = db.region;
+  assert.deepEqual(at(db, { ...db, name: "a", regional: false }, { ...db, name: "b", regional: false }), [[R, false, "In one zone: a, b"]]);
+  assert.deepEqual(at(db, { ...db, name: "replica", replica: true, regional: null }), [[R, true, ""]]);
+  assert.deepEqual(at(db, { ...db, name: "odd", regional: null }), [], "not a pass while one is unknown");
+});

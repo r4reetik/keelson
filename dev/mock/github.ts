@@ -648,6 +648,7 @@ export function installMockGithub(o: MockOptions = {}): () => void {
     if (rest === "/pages") return PAGES[r.name] ? json(PAGES[r.name]) : fail(404, "Not Found");
     if (rest === "/actions/runners") return paged(url, REPO_RUNNERS[r.name] ?? [], "runners");
     if (rest === "/releases") return paged(url, RELEASES[r.name] ?? []);
+    if (rest === "/private-vulnerability-reporting") return json({ enabled: r.name === "handbook" });
     if (rest === "/immutable-releases") return fail(404, "Not Found");
     if (rest === "/languages") return json(LANGUAGES[r.name] ?? {});
     if (rest === `/git/trees/${r.default_branch}`) {

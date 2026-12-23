@@ -144,6 +144,11 @@ export const READ_ACTIONS: Record<string, readonly string[]> = {
   // addresses. All in SecurityAudit (lightsail:GetInstances, lightsail:GetStaticIps, globalaccelerator:List*).
   lightsail: ["GetInstances", "GetStaticIps"],
   globalaccelerator: ["ListAccelerators"],
+  // Bedrock's agents and knowledge bases, by name and status, and whether the account has a security contact (its name,
+  // email address and phone number are in the answer and dropped as it is read). All in SecurityAudit; these REST-JSON
+  // APIs answer them only as POST (restPost()).
+  "bedrock-agent": ["ListAgents", "ListKnowledgeBases"],
+  account: ["GetAlternateContact"],
 };
 
 /**
@@ -156,7 +161,11 @@ export const REST_POSTS: Record<string, Record<string, string>> = {
   // A {name} is filled from restPost()'s `at`, one path segment each.
   guardduty: { ListFindings: "/detector/{detectorId}/findings", GetFindings: "/detector/{detectorId}/findings/get" },
   "access-analyzer": { ListFindings: "/finding", ListFindingsV2: "/findingv2" },
+  "bedrock-agent": { ListAgents: "/agents/", ListKnowledgeBases: "/knowledgebases/" },
+  account: { GetAlternateContact: "/getAlternateContact" },
 };
+/** REST-JSON services whose requests are signed under another service's name than their host's. */
+const SIGNED_AS: Record<string, string> = { "bedrock-agent": "bedrock" };
 
 /** Which REST_POSTS action a POST to this path is, or null: a {name} stands for any one segment. */
 export function restPostAction(service: string, pathname: string): string | null {
@@ -274,7 +283,7 @@ export class AwsClient {
    * segment of `path` is encoded, unless `encoded` says the caller did (a segment holding an ARN, whose "/" is part of it).
    */
   async json(service: string, region: string, path: string, query: Record<string, string> = {}, encoded = false): Promise<Json> {
-    const body = await this.#send({ service, region, host: `${service}.${region}.amazonaws.com`, path, query, encoded });
+    const body = await this.#send({ service: SIGNED_AS[service] ?? service, region, host: `${service}.${region}.amazonaws.com`, path, query, encoded });
     return body ? JSON.parse(body) : null;
   }
 
@@ -320,7 +329,7 @@ export class AwsClient {
       return v;
     });
     const body = await this.#send({
-      service,
+      service: SIGNED_AS[service] ?? service,
       region,
       host: `${service}.${region}.amazonaws.com`,
       path,

@@ -12,10 +12,20 @@ import { ALIBABA_CHECKS } from "../src/providers/alibaba/catalog.ts";
 import { ALIBABA_MODULES } from "../src/providers/alibaba/checks/index.ts";
 import { ALIBABA_SOURCES } from "../src/providers/alibaba/sources.ts";
 import { bucketPolicy, escalationPaths, grantsEverything, trustOf } from "../src/providers/alibaba/policy.ts";
-import { collectAlibaba, secretInUserData, toFirewallRule, toNetworkAcl, toSecurityGroup } from "../src/providers/alibaba/inventory.ts";
+import {
+  collectAlibaba,
+  daysKept,
+  logBackupOn,
+  placementOf,
+  secretInUserData,
+  toFirewallRule,
+  toNetworkAcl,
+  toSecurityGroup,
+} from "../src/providers/alibaba/inventory.ts";
 import { alibabaLinks, ownAddresses, ownEndpoints, resourceView } from "../src/providers/alibaba/views.ts";
 import { firewallFor } from "../src/providers/alibaba/paths.ts";
 import { accountOf } from "../src/providers/alibaba/checks/define.ts";
+import { parseXml } from "../src/core/xml.ts";
 import { alibabaEndpointOf } from "../src/core/links.ts";
 import { CATEGORIES } from "../src/core/categories.ts";
 import { providerOfUrl } from "../src/shared/providers.ts";
@@ -545,4 +555,50 @@ test("dangling records name what can be claimed: an OSS bucket is medium, a load
   // Another Alibaba Cloud account in the entity that hasn't shared its list could be the owner: nothing is judged.
   const unknown = run(ALIBABA_CASES["LDN-001"](), { related: { unknown: ["alibabaEndpoints"] } });
   assert.equal(by(unknown, "LDN-001").length, 0);
+});
+
+test("how long a trail's logs are kept: the rules that cover its files, and only those", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  const kept = (rules: string, prefix: string | null = null) => daysKept(parseXml(`<LifecycleConfiguration>${rules}</LifecycleConfiguration>`), prefix, now);
+  const rule = (inner: string, status = "Enabled") => `<Rule><ID>r</ID>${inner}<Status>${status}</Status></Rule>`;
+  const days = (n: number) => `<Expiration><Days>${n}</Days></Expiration>`;
+  assert.equal(kept(rule(`<Prefix/>${days(90)}`)), 90, "an empty prefix is the whole bucket");
+  assert.equal(kept(rule(days(400)) + rule(days(180))), 180, "the shortest decides");
+  assert.equal(kept(rule(days(90), "Disabled")), null);
+  assert.equal(kept(rule(`<Prefix>tmp/</Prefix>${days(1)}`)), null, "another prefix");
+  assert.equal(kept(rule(`<Prefix>audit</Prefix>${days(30)}`), "audit-logs"), 30);
+  assert.equal(kept(rule(`<Prefix>AliyunLogs/</Prefix>${days(30)}`), "audit-logs"), null, "the trail's files are under its own prefix");
+  assert.equal(kept(rule(`<Prefix>AliyunLogs/Actiontrail/cn-hangzhou/</Prefix>${days(30)}`)), 30, "part of the logs");
+  assert.equal(kept(rule(`<Tag><Key>a</Key><Value>b</Value></Tag>${days(30)}`)), null, "ActionTrail tags nothing");
+  assert.equal(kept(rule(`<Filter><Not><Prefix>AliyunLogs/</Prefix></Not></Filter>${days(30)}`)), null, "left out by the rule");
+  assert.equal(kept(rule("<Expiration><CreatedBeforeDate>2026-11-01T00:00:00.000Z</CreatedBeforeDate></Expiration>")), 30);
+  assert.equal(kept(rule("<Transition><Days>30</Days><StorageClass>IA</StorageClass></Transition>")), null, "moved, not deleted");
+  const bySize = "<Filter><ObjectSizeGreaterThan>1073741824</ObjectSizeGreaterThan></Filter>";
+  assert.equal(kept(rule(bySize + days(30))), undefined, "by size: can't tell");
+  assert.equal(kept(rule(bySize + days(30)) + rule(days(90))), 90);
+});
+
+test("RDS: log backup and zones are concluded only from what the API says", () => {
+  assert.equal(logBackupOn({ BackupLog: "Enable" }, "MySQL"), true);
+  assert.equal(logBackupOn({ EnableBackupLog: "0" }, "PostgreSQL"), false);
+  assert.equal(logBackupOn({}, "MySQL"), null);
+  assert.equal(logBackupOn({ BackupLog: "Disabled", BackupInterval: "30" }, "SQLServer"), true, "every 30 minutes reads as Disabled");
+  assert.equal(logBackupOn({ BackupLog: "Disabled" }, "SQLServer"), null);
+
+  const slaves = (...z: string[]) => ({ SlaveZone: z.map((ZoneId) => ({ ZoneId })) });
+  assert.equal(placementOf({ Category: "Basic", ZoneId: "a" }), "one node");
+  assert.equal(placementOf({ Category: "HighAvailability", ZoneId: "a", SlaveZones: slaves("a") }), "one zone");
+  assert.equal(placementOf({ Category: "HighAvailability", ZoneId: "a", SlaveZones: slaves("b") }), "several zones");
+  assert.equal(
+    placementOf({ Category: "cluster", ZoneId: "a", DBClusterNodes: { DBClusterNode: [{ NodeZoneId: "a" }, { NodeZoneId: "b" }] } }),
+    "several zones",
+  );
+  assert.equal(placementOf({ Category: "HighAvailability", ZoneId: "a" }), null, "no standby's zone given");
+  assert.equal(placementOf(undefined), null);
+
+  const db = region().databases![0];
+  const at = (...databases: AlibabaDatabase[]) => by(run(alibabaInventory({ regions: [region({ databases })] })), "LDB-006").map((r) => [r.pass, r.detail]);
+  assert.deepEqual(at(db, { ...db, id: "rm-2", name: "old", placement: "one node" }), [[false, "old (one node)"]]);
+  assert.deepEqual(at(db, { ...db, id: "rm-2", placement: null }), [], "not a pass while one is unknown");
+  assert.deepEqual(at({ ...db, placement: undefined }), [], "a read-only instance isn't judged");
 });

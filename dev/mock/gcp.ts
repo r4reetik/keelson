@@ -255,6 +255,7 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
         "iam",
         "sqladmin",
         "redis",
+        "aiplatform",
         "bigquery",
         "pubsub",
         "cloudkms",
@@ -526,6 +527,7 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
             sslMode: "ALLOW_UNENCRYPTED_AND_ENCRYPTED",
           },
           backupConfiguration: { enabled: true },
+          availabilityType: "ZONAL",
         },
       },
       // Reached only from what the entity holds: the AWS account's private subnets through their NAT gateway, GitHub's
@@ -550,9 +552,26 @@ function routes(path: string, q: URLSearchParams, host: string): unknown | undef
             sslMode: "TRUSTED_CLIENT_CERTIFICATE_REQUIRED",
           },
           backupConfiguration: { enabled: true },
+          availabilityType: "REGIONAL",
         },
       },
     ]);
+  // Vertex AI: one endpoint that logs nothing, one that logs, and one with no model on it.
+  if (host === "aiplatform.googleapis.com" && path === `/v1/projects/${MOCK_GCP_PROJECT}/locations`)
+    return list(
+      "locations",
+      ["global", R, "europe-west4"].map((l) => ({ name: `projects/${MOCK_GCP_PROJECT}/locations/${l}`, locationId: l })),
+    );
+  if (host === `${R}-aiplatform.googleapis.com` && path === `/v1/projects/${MOCK_GCP_PROJECT}/locations/${R}/endpoints`) {
+    const at = `projects/${MOCK_GCP_NUMBER}/locations/${R}/endpoints`;
+    const deployedModels = [{ id: "1", model: `projects/${MOCK_GCP_NUMBER}/locations/${R}/models/mock-model-7`, displayName: "mock-model" }];
+    return list("endpoints", [
+      { name: `${at}/1001`, displayName: "support-assistant", description: "Mock endpoint description", labels: { owner: "mock-label" }, deployedModels },
+      { name: `${at}/1002`, displayName: "fraud-score", deployedModels, predictRequestResponseLoggingConfig: { enabled: true, samplingRate: 1 } },
+      { name: `${at}/1003`, displayName: "retired" },
+    ]);
+  }
+  if (host === "europe-west4-aiplatform.googleapis.com") return {};
   if (host === "redis.googleapis.com")
     return list("instances", [
       {

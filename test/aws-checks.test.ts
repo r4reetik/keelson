@@ -12,6 +12,8 @@ import { AWS_CHECKS } from "../src/providers/aws/catalog.ts";
 import { AWS_MODULES } from "../src/providers/aws/checks/index.ts";
 import { AWS_SOURCES } from "../src/providers/aws/sources.ts";
 import { DEPRECATED_RUNTIMES } from "../src/providers/aws/checks/compute.ts";
+import { expiryOf } from "../src/providers/aws/governance.ts";
+import { parseXml } from "../src/core/xml.ts";
 import { grantsEverything, trustOf } from "../src/providers/aws/inventory.ts";
 import { addressHistory, ownEndpoints, awsLinks, hostVulnLinks } from "../src/providers/aws/views.ts";
 import { awsEndpointOf } from "../src/core/links.ts";
@@ -731,3 +733,83 @@ describe("AWS's own detectors", () => {
 
 const by2 = (r: ReturnType<typeof run>, id: string) => r.findings.filter((x) => x.checkId === id);
 const withRegion = (extra: Parameters<typeof region>[0]) => awsInventory({ regions: [region(extra)] });
+
+test("databases in one Availability Zone are one finding per region, with clusters judged by their instances' zones", () => {
+  const db = region().databases![0];
+  const judge = (databases: (typeof db)[]) => by(run(awsInventory({ regions: [region({ databases })] })), "ADB-015");
+  const member = (id: string, zone: string | null) => ({ ...db, id, cluster: "shop", engine: "aurora-postgresql", multiAz: false, zone });
+  assert.equal(judge([db])[0].pass, true);
+  assert.equal(judge([member("a", "eu-west-1a"), member("b", "eu-west-1b")])[0].pass, true, "an Aurora cluster across two zones");
+  const mixed = judge([{ ...db, id: "one", multiAz: false }, { ...db, id: "two", multiAz: false }, db, member("a", "eu-west-1a")]);
+  assert.equal(mixed.length, 1, "one finding for the region");
+  assert.equal(mixed[0].detail, "In one Availability Zone: one, two, shop (a cluster with one instance)");
+  assert.match(judge([member("a", "eu-west-1a"), member("b", "eu-west-1a")])[0].detail!, /shop \(a cluster with every instance in eu-west-1a\)/);
+  // Nothing to say: only a replica, RDS Custom, no databases, or what AWS didn't say.
+  assert.equal(judge([]).length, 0);
+  assert.equal(judge([{ ...db, replica: true, multiAz: false }]).length, 0);
+  assert.equal(judge([{ ...db, engine: "custom-oracle-ee", multiAz: false }]).length, 0);
+  assert.equal(judge([db, { ...db, id: "unknown", multiAz: null }]).length, 0, "a database AWS said nothing about never passes");
+  assert.equal(judge([member("a", "eu-west-1a"), member("b", null)]).length, 0);
+});
+
+test("a Bedrock agent passes with its own guardrail or one enforced for every model, and isn't judged when that is unknown", () => {
+  const judge = (guardrail: boolean | null, enforced: "all" | "some" | "none" | null) =>
+    by(
+      run(
+        awsInventory({
+          regions: [region({ bedrock: { uses: ["1 agent"], logging: true, agents: [{ id: "A", name: "bot", guardrail }] }, guardrails: { enforced } })],
+        }),
+      ),
+      "AAI-002",
+    ).map((r) => r.pass);
+  assert.deepEqual(judge(true, "none"), [true]);
+  assert.deepEqual(judge(true, null), [true]);
+  assert.deepEqual(judge(false, "all"), [true]);
+  assert.deepEqual(judge(null, "all"), [true]);
+  assert.deepEqual(judge(false, "none"), [false]);
+  assert.deepEqual(judge(null, "none"), []);
+  assert.deepEqual(judge(false, "some"), []);
+  assert.deepEqual(judge(false, null), []);
+  // Logging is judged only where something is set up.
+  const idle = run(awsInventory({ regions: [region({ bedrock: { uses: [], logging: null, agents: [] } })] }));
+  assert.equal(by(idle, "AAI-001").length, 0);
+});
+
+test("a lifecycle rule counts against a trail only when it deletes that trail's logs", () => {
+  const now = Date.parse("2026-06-01T00:00:00Z");
+  const rule = (inner: string, status = "Enabled") => `<Rule>${inner}<Status>${status}</Status></Rule>`;
+  const expiry = (rules: string, trail: { prefix?: string | null; organization?: boolean } = {}) =>
+    expiryOf(parseXml(`<LifecycleConfiguration>${rules}</LifecycleConfiguration>`), { prefix: null, organization: false, ...trail }, "111122223333", now);
+  const days = (n: number) => `<Expiration><Days>${n}</Days></Expiration>`;
+  assert.deepEqual(expiry(rule(`<Filter></Filter>${days(90)}`)), { days: 90, date: null }, "the whole bucket");
+  assert.deepEqual(expiry(rule(`<Prefix></Prefix>${days(400)}`) + rule(`<Filter><Prefix>AWSLogs/</Prefix></Filter>${days(30)}`)), { days: 30, date: null });
+  assert.deepEqual(expiry(rule(`<Filter><Prefix>AWSLogs/111122223333/CloudTrail/eu-west-1/</Prefix></Filter>${days(30)}`)), { days: 30, date: null });
+  assert.deepEqual(expiry(rule(`<Filter><Prefix>audit/</Prefix></Filter>${days(30)}`), { prefix: "audit" }), { days: 30, date: null });
+  for (const [what, rules] of Object.entries({
+    disabled: rule(days(30), "Disabled"),
+    "another prefix": rule(`<Filter><Prefix>tmp/</Prefix></Filter>${days(30)}`),
+    "digests only": rule(`<Filter><Prefix>AWSLogs/111122223333/CloudTrail-Digest/</Prefix></Filter>${days(30)}`),
+    "tagged objects": rule(`<Filter><Tag><Key>k</Key><Value>v</Value></Tag></Filter>${days(30)}`),
+    "older versions only": rule("<Filter></Filter><NoncurrentVersionExpiration><NoncurrentDays>30</NoncurrentDays></NoncurrentVersionExpiration>"),
+    "a move to colder storage": rule("<Filter></Filter><Transition><Days>30</Days><StorageClass>GLACIER</StorageClass></Transition>"),
+    "delete markers": rule("<Filter></Filter><Expiration><ExpiredObjectDeleteMarker>true</ExpiredObjectDeleteMarker></Expiration>"),
+  }))
+    assert.equal(expiry(rules), null, what);
+  assert.deepEqual(expiry(rule("<Filter></Filter><Expiration><Date>2026-01-01T00:00:00.000Z</Date></Expiration>")), { days: 0, date: "2026-01-01" });
+  assert.equal(expiry(rule(`<Filter><ObjectSizeGreaterThan>500</ObjectSizeGreaterThan></Filter>${days(30)}`)), undefined, "by size: can't tell");
+  // An organization's trail writes below the organization's ID, then each account's.
+  const org = (prefix: string) => expiry(rule(`<Filter><Prefix>${prefix}</Prefix></Filter>${days(30)}`), { organization: true });
+  for (const prefix of [
+    "AWSLogs/",
+    "AWSLogs/o-abc123",
+    "AWSLogs/o-abc123/",
+    "AWSLogs/o-abc123/1111",
+    "AWSLogs/o-abc123/111122223333/",
+    "AWSLogs/o-abc123/111122223333/CloudTrail/eu-west-1/",
+  ])
+    assert.deepEqual(org(prefix), { days: 30, date: null }, prefix);
+  for (const prefix of ["AWSLogs/o-abc123/111122223333/CloudTrail-Digest/", "AWSLogs/o-abc123/111122223333/Config/"]) assert.equal(org(prefix), null, prefix);
+  // A trail whose bucket is another account's isn't judged.
+  const trail = { ...region().trails![0], expiry: undefined };
+  assert.equal(by(run(awsInventory({ regions: [region({ trails: [trail] })] })), "AMO-009").length, 0);
+});

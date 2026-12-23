@@ -274,6 +274,7 @@ describe("users limited to some entities", () => {
     // Every way of naming the other entity is unknown.
     for (const path of [
       `/api/overview?scope=e:${other}`,
+      `/api/overview/changes?scope=e:${other}`,
       `/api/findings?scope=a:${MOCK_ACCOUNT_2}`,
       `/api/report?scope=e:${other}`,
       `/api/scans?scope=a:${MOCK_ACCOUNT_2}`,
@@ -304,6 +305,7 @@ describe("users limited to some entities", () => {
     const sql = body({ sql: "SELECT * FROM findings", scope: "all" });
     for (const [path, status, init] of [
       ["/api/overview?scope=all", 200],
+      ["/api/overview/changes?scope=all", 200],
       ["/api/findings?scope=all", 200],
       ["/api/report?scope=all", 200],
       ["/api/scans?scope=all", 200],

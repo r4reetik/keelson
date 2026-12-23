@@ -62,6 +62,12 @@ const DEFS = {
     permission: "s3:GetAccountPublicAccessBlock",
     probe: (c) => c.optional(() => c.s3Control("/v20180820/configuration/publicAccessBlock")),
   },
+  securityContact: {
+    label: "Whether the account has a security contact (never who it is)",
+    permission: "account:GetAlternateContact",
+    // An account without one answers "not found", which is an answer.
+    probe: (c) => c.optional(() => c.restPost("account", HOME_REGION, "GetAlternateContact", { AlternateContactType: "SECURITY" })),
+  },
   s3Buckets: { label: "S3 buckets", permission: "s3:ListAllMyBuckets, s3:GetBucketLocation", probe: (c) => c.s3(HOME_REGION, "/", {}) },
   s3BucketAccess: {
     label: "S3 bucket access settings",
@@ -224,6 +230,10 @@ const DEFS = {
     permission: "cloudtrail:DescribeTrails, cloudtrail:GetTrailStatus",
     probe: (c) => c.rpc("cloudtrail", HOME_REGION, "DescribeTrails", {}),
     regional: true,
+  },
+  logRetention: {
+    label: "Lifecycle rules of the buckets CloudTrail logs to (how long logs are kept)",
+    permission: "s3:GetLifecycleConfiguration",
   },
   config: {
     label: "AWS Config recorders",
@@ -409,6 +419,19 @@ const DEFS = {
     label: "App Runner services' environment variables and commands (scanned for credentials, never stored)",
     permission: "apprunner:ListServices, apprunner:DescribeService",
     probe: (c) => c.rpc("apprunner", HOME_REGION, "ListServices", { MaxResults: 1 }),
+    regional: true,
+  },
+  bedrock: {
+    label: "Amazon Bedrock: model invocation logging, and which agents, knowledge bases, guardrails and models are set up",
+    permission:
+      "bedrock:GetModelInvocationLoggingConfiguration, bedrock:ListAgents, bedrock:ListKnowledgeBases, bedrock:ListGuardrails, bedrock:ListCustomModels, bedrock:ListProvisionedModelThroughputs",
+    probe: (c) => c.json("bedrock", HOME_REGION, "/logging/modelinvocations"),
+    regional: true,
+  },
+  bedrockGuardrails: {
+    label: "Bedrock agents' guardrails, and the guardrail the account enforces",
+    permission: "bedrock:GetAgent, bedrock:ListEnforcedGuardrailsConfiguration",
+    probe: (c) => c.json("bedrock", HOME_REGION, "/enforcedGuardrailsConfiguration"),
     regional: true,
   },
   eventBuses: {

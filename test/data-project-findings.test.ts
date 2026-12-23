@@ -497,15 +497,19 @@ describe("rows the pages answer", () => {
       );
       const controls = rowsOf(tables, "compliance_controls").filter((r) => r.framework_id === id);
       assert.deepEqual(
-        controls.map((r) => [r.control_id, r.title, r.control_group, r.refs, r.note, r.in_scope]),
-        page.controls.map((c: { id: string; title: string; group: string; refs: string | null; note: string | null; status: string }) => [
-          c.id,
-          c.title,
-          c.group,
-          c.refs,
-          c.note,
-          c.status !== "out_of_scope",
-        ]),
+        controls.map((r) => [r.control_id, r.title, r.control_group, r.refs, r.note, r.in_scope, r.evidence, r.by_configuration]),
+        page.controls.map(
+          (c: { id: string; title: string; group: string; refs: string | null; note: string | null; evidence: string | null; reason: string }) => [
+            c.id,
+            c.title,
+            c.group,
+            c.refs,
+            c.note,
+            c.reason !== "out_of_scope",
+            c.evidence,
+            FRAMEWORKS[id].controls.some((d) => d.id === c.id && checksOf(d).length > 0 && (d.configuration || !d.evidence)),
+          ],
+        ),
         `${id}: its controls, in order`,
       );
       assert.deepEqual(
