@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.27.6
+
 - **Attack paths' labels stay inside their boxes.** On the Overview, the Attack paths page and an image's page, a long label such as "Remote administration or a database open" ran past the edge of its step and over the arrow. A step's box now has room for it, and a label too long for its box wraps. Steps also keep their outline when you point at a row.
 - **Pages fit a tablet or a small window with the sidebar open.** The layout followed the window's width and didn't count the sidebar. Settings, Networks and Users squeezed their text into a column a few letters wide, Triaged drew its columns over each other, buttons left their card's or page's edge, and the account and platform pickers in the top bar overlapped, also while a scan ran. Each of these now follows the room it really has.
 - **Long names no longer run out of the page on a phone**: a resource's name under a finding's title, an account's on an image's page, and an entity's in a list's filters.
