@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.27.7
+
 - **The Overview tells you at a glance how things are and whether they got better.** It opens with one line saying whether the accounts in view improved or got worse, and in which areas. Below it are the score, critical and high findings, failing checks and attack paths, with what is new, resolved, overdue and unowned. The first three show their change, as does the score of each area, platform and account. Compare with the last scan, 7 days (the default), 30 or 90 days ago.
 - **Checks that got worse and checks that improved** are listed on the Overview, with how many open findings each had then and has now. The lists of what to fix, attack paths, and new and resolved findings moved below, under Details, and every list opens in full with Copy and CSV.
 - **Only a real fix counts as an improvement.** A finding that left the list because someone accepted the risk, or because its check was turned off or couldn't run, is said separately and is never counted as resolved on the Overview. In the same way, findings from a check that ran for the first time, for example after an upgrade, are new but don't count as getting worse.
