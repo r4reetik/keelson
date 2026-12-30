@@ -6,7 +6,7 @@
 // certificates. The internet's counterpart of Zones and Regions. Rows can be
 // picked to copy their names, addresses or open ports, or download them.
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Badge, Button, Dialog, Select, Switch, Table, Tabs, Link } from "@cloudflare/kumo";
 import { BroadcastIcon } from "@phosphor-icons/react";
 import { useScopedApi, useShell } from "../shell.tsx";
@@ -26,6 +26,7 @@ import {
   totalScored,
   useLocation,
   type AdmitsView,
+  type AssetScopeResponse,
   type Coverage,
   type SeverityCounts,
   type SurfaceView,
@@ -36,6 +37,7 @@ import {
 } from "../lib.ts";
 import { Card, DialogHeader, ListCard, NoRows, Page, PageState, SeverityBadge, unreadableText } from "../components/ui.tsx";
 import { MoreNames } from "../components/full-list.tsx";
+import { AssetScopeButton } from "../components/asset-scope.tsx";
 import { AdmitsLabels, LabelBadge } from "../components/admits.tsx";
 import { CopyMenu, DownloadCsvButton, SelectPage, SelectRow, SelectionBar, downloadCsv, useSelection, type CopyItem } from "../components/selection.tsx";
 import { SearchBox } from "../components/search.tsx";
@@ -235,13 +237,16 @@ const findingsHref = (resource: string, accountId?: string) =>
 export function SurfacePage() {
   const { view: shellView, can } = useShell();
   const { data, error, loading, reload } = useScopedApi<SurfaceResponse>("/api/surface");
+  // From the accounts themselves, so it is offered before Sonar watches too.
+  const scope = useScopedApi<AssetScopeResponse>("/api/export/asset-scope");
+  const actions = <AssetScopeButton scopes={scope.data?.entities ?? null} />;
   // Before Sonar watches any entity in view, this page is where it's offered.
   const watched = shellView.accounts.some((a) => PROVIDER_INFO[a.provider].perEntity);
   if (!watched) {
     const entity = shellView.accounts.length ? shellView.accounts[0].entityId : null;
     const one = new Set(shellView.accounts.map((a) => a.entityId)).size === 1;
     return (
-      <Page title={TITLE} description={DESCRIPTION}>
+      <Page title={TITLE} description={DESCRIPTION} actions={actions}>
         <Card
           title="Sonar isn't watching this view yet"
           description="Sonar starts from the domains, DNS records and addresses your connected accounts already have. It finds more hostnames in certificate transparency logs and Shodan, and asks Shodan what it has seen open on your addresses. It sends nothing to your hosts. A Shodan API key is optional: it adds products, versions and subdomains."
@@ -266,6 +271,7 @@ export function SurfacePage() {
       <PageState
         title={TITLE}
         description={DESCRIPTION}
+        actions={actions}
         error={error}
         loading={!data && loading}
         empty={!!data}
@@ -274,7 +280,7 @@ export function SurfacePage() {
       />
     );
   }
-  return <SurfaceLists surface={data.surface} coverage={data.coverage} />;
+  return <SurfaceLists surface={data.surface} coverage={data.coverage} actions={actions} />;
 }
 
 const byFindings = <T extends { findings: SeverityCounts }>(a: T, b: T) => totalScored(b.findings) - totalScored(a.findings);
@@ -283,7 +289,7 @@ const byFindings = <T extends { findings: SeverityCounts }>(a: T, b: T) => total
  * The four lists. Each holds every row that matches, for its count, its selection and its CSV, and draws fifty: an
  * entity has thousands of hostnames, and every one used to be drawn, with a tick box, for each key typed in the search.
  */
-function SurfaceLists({ surface: s, coverage }: { surface: SurfaceView; coverage: Coverage[] }) {
+function SurfaceLists({ surface: s, coverage, actions }: { surface: SurfaceView; coverage: Coverage[]; actions: ReactNode }) {
   const { multi } = useShell();
   const { params } = useLocation();
   const [open, setOpen] = useState<{ host?: string; lb?: string; accountId?: string } | null>(null);
@@ -455,7 +461,7 @@ function SurfaceLists({ surface: s, coverage }: { surface: SurfaceView; coverage
     })[view]();
 
   return (
-    <Page title={TITLE} description={DESCRIPTION}>
+    <Page title={TITLE} description={DESCRIPTION} actions={actions}>
       <div>
         <Tabs
           value={view}

@@ -243,7 +243,7 @@ export function hostedDnsOf(ns: string[]): string | null {
 }
 
 /** The zone lists the entity's accounts publish. */
-const ZONE_LISTS = ["cloudflareZones", "route53Zones", "alidnsZones", "gcpDnsZones"] as const satisfies readonly LinkKey[];
+export const ZONE_LISTS = ["cloudflareZones", "route53Zones", "alidnsZones", "gcpDnsZones"] as const satisfies readonly LinkKey[];
 
 /** Every zone the entity's connected accounts serve, the scanned account's own with them; null when an account hasn't shared its list. */
 export function entityZones(own: string[], related: Related): Set<string> | null {

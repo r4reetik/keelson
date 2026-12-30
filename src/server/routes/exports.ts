@@ -1,13 +1,16 @@
-// Findings exports. They take the Findings page's filters, so an export
+// Exports. The findings ones take the Findings page's filters, so an export
 // contains what the user was looking at; `fp` (repeatable) exports a selection.
+// The asset scope is each entity's own domains and addresses (../asset-scope.ts).
 
 import type { Context } from "hono";
 import type { AppContext, AppEnv } from "../env.ts";
 import type { Routes } from "../router.ts";
 import { latestScans, scanMeta, scopeFindings } from "../scope.ts";
 import { csvCell, slug } from "../present.ts";
+import { assetScopes } from "../asset-scope.ts";
 import { filterFindings, filtersFromParams } from "../../shared/filters.ts";
 import type { Finding } from "../../shared/api.ts";
+import type { AssetScopeResponse } from "../../shared/asset-scope.ts";
 import { sightingsLine } from "../../shared/sightings.ts";
 import { changeLine } from "../../shared/changes.ts";
 
@@ -77,4 +80,6 @@ export function exportRoutes(r: Routes, { repo }: AppContext) {
     const csv = [CSV_COLUMNS.join(","), ...findings.map((f) => CSV_COLUMNS.map((k) => csvCell(cell(f, k))).join(","))].join("\r\n");
     return new Response("﻿" + csv, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="${name}.csv"` } });
   });
+
+  r.get("/api/export/asset-scope", (c) => c.json({ entities: assetScopes(repo, c.get("scope")) } satisfies AssetScopeResponse));
 }

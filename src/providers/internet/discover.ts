@@ -510,6 +510,8 @@ const SHARED = [
   "onrender.com",
   "railway.app",
   "myshopify.com",
+  // Google adds an alias under this to every Workspace organization, for testing mail.
+  "test-google-a.com",
 ];
 export const sharedPlatformName = (host: string) => SHARED.some((d) => host === d || host.endsWith(`.${d}`));
 

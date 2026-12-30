@@ -37,6 +37,7 @@ export * from "../../src/shared/map-layout.ts";
 export * from "../../src/shared/reach.ts";
 export * from "../../src/shared/route-layout.ts";
 export * from "../../src/shared/finder.ts";
+export * from "../../src/shared/asset-scope.ts";
 export * from "../../src/shared/attack.ts";
 export * from "../../src/shared/overview.ts";
 

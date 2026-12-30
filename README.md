@@ -301,6 +301,15 @@ surface** page lists every hostname with what serves it and its path into the cl
 targets, every address with its open ports, known vulnerabilities and what its security groups let anyone reach, and
 every domain with where its DNS lives and who issues its certificates.
 
+**Copy asset scope**, on the same page, copies an entity's own domains and public addresses, one per line, to paste into
+a tool that takes a list of assets to test or discover, such as ARTEX's "Asset scope" box. It reads the entity's
+accounts, so it works without Sonar. Such tools test every line, and take a hostname as its whole domain, so the list
+holds only domains whose DNS an account hosts or Google Workspace verified, and addresses a cloud account holds. What
+was left out, and why, is shown on request: a domain a Vercel project or Pages site serves (it may be a customer's), a
+zone that isn't active, a subdomain's zone without its parent, an account whose last scan was incomplete. A DNS zone in
+your account counts as yours, so delete zones of domains you no longer own. Addresses are the ones held at the last
+scan: copy the list again before each test, and check that you are allowed to test what is in it.
+
 | Area | Examples |
 |---|---|
 | Attack surface | Databases and caches Shodan has seen open (Redis, MongoDB, Elasticsearch and others that need no password by default are critical), remote administration open to the internet (SSH, Remote Desktop, VNC, SMB, the Docker API, Kubelet), software with known vulnerabilities on the entity's addresses, the origin of a Cloudflare-proxied hostname that anyone can find by searching Shodan for the hostname, a load balancer's target that anyone can reach without the load balancer (critical when the rule signs visitors in first), a load balancer that still routes a hostname no DNS record points at it |
