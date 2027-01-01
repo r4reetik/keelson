@@ -35,7 +35,7 @@ RUN npm run build \
 # address PyPI serves every file of a version under, checked against the sum PyPI
 # lists for it. Downloading runs on the build machine's platform: nothing in this
 # stage executes them.
-FROM --platform=$BUILDPLATFORM alpine:3.24 AS scanners
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS scanners
 ARG TARGETARCH
 ARG SYFT_VERSION=1.57.2 \
     SYFT_AMD64=ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b \
@@ -95,7 +95,7 @@ RUN set -eu; mkdir -p /out; \
 # so the binary and the libraries installed there come from the same release.
 FROM node:26-alpine3.24 AS node
 
-FROM alpine:3.24
+FROM alpine:3.25
 LABEL org.opencontainers.image.source="https://github.com/r4reetik/keelson" \
       org.opencontainers.image.description="One place for the security of your whole infrastructure. Self-hosted and read-only: checks your cloud, edge and hosting platforms, finds the risks between them, and tracks every finding until it's fixed." \
       org.opencontainers.image.licenses="MIT"
